@@ -195,3 +195,26 @@ func TestIgnoredBatterySourceBlocksPublication(t *testing.T) {
 		t.Fatal(after, err)
 	}
 }
+
+func TestDoctorRejectsInvalidInventory(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/inventory", []string{"mail"}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ installed, removed []string }{
+		{[]string{"mail", "mail"}, nil}, {[]string{"mail"}, nil}, {[]string{"jobs", "mail"}, []string{"mail"}}, {[]string{"jobs", "mail"}, []string{"ai", "ai"}},
+	} {
+		m.Installed, m.Removed = tc.installed, tc.removed
+		if err := saveManifest(dir, m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Doctor(t.Context(), dir); Code(err) != 2 {
+			t.Fatalf("invalid inventory %v/%v: %v", tc.installed, tc.removed, err)
+		}
+	}
+}

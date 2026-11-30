@@ -62,8 +62,23 @@ func integrity(dir string, m Manifest) error {
 	if err != nil {
 		return pre(err)
 	}
-	if len(order) != len(m.Installed) {
-		return pre(errors.New("manifest has missing or repeated dependencies"))
+	inventory := make(map[string]string)
+	for _, name := range m.Installed {
+		if inventory[name] != "" {
+			return pre(fmt.Errorf("duplicate installed battery: %s", name))
+		}
+		inventory[name] = "installed"
+	}
+	for _, b := range order {
+		if inventory[b.Name] != "installed" {
+			return pre(fmt.Errorf("missing installed dependency: %s", b.Name))
+		}
+	}
+	for _, name := range m.Removed {
+		if status := inventory[name]; status != "" {
+			return pre(fmt.Errorf("removed battery %s already listed as %s", name, status))
+		}
+		inventory[name] = "removed"
 	}
 	files, err := catalog.Render(m.Module, m.App, m.Lockset, order)
 	if err != nil {
