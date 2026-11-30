@@ -20,11 +20,23 @@ import (
 )
 
 func load(dir string) (Manifest, error) {
-	var m Manifest
 	data, err := fs.ReadFile(os.DirFS(dir), "gobatt.toml")
 	if err != nil {
-		return m, pre(err)
+		return Manifest{}, pre(err)
 	}
+	return parseManifest(data)
+}
+
+func manifestAt(ctx context.Context, dir, head string) (Manifest, error) {
+	data, err := command(ctx, dir, "git", "show", head+":gobatt.toml")
+	if err != nil {
+		return Manifest{}, pre(err)
+	}
+	return parseManifest([]byte(data))
+}
+
+func parseManifest(data []byte) (Manifest, error) {
+	var m Manifest
 	if err := toml.Unmarshal(data, &m); err != nil {
 		return m, pre(err)
 	}

@@ -150,11 +150,33 @@ func upgradeReport(dir string, m Manifest) (string, error) {
 	return strings.Join(append(lines, diffs...), "\n"), nil
 }
 
-func Upgrade(ctx context.Context, dir, mode string) (string, error) {
+func Upgrade(ctx context.Context, dir, mode string) (summary string, err error) {
+	if mode != "--check" {
+		lock, e := mutationLock(ctx, dir)
+		if e != nil {
+			return "", e
+		}
+		defer func() {
+			closeErr := lock.Close()
+			if closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}()
+	}
 	if mode == "--continue" || mode == "--abort" {
 		return resume(ctx, dir, mode == "--abort")
 	}
-	m, err := load(dir)
+	head, err := command(ctx, dir, "git", "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if mode != "--check" {
+		head, err = clean(ctx, dir)
+		if err != nil {
+			return "", err
+		}
+	}
+	m, err := manifestAt(ctx, dir, head)
 	if err != nil {
 		return "", err
 	}
@@ -174,7 +196,7 @@ func Upgrade(ctx context.Context, dir, mode string) (string, error) {
 		return "", err
 	}
 	m = upgradedManifest(m)
-	err = isolated(ctx, dir, func(stage, temp string) error {
+	err = isolated(ctx, dir, head, func(stage, temp string) error {
 		fresh := filepath.Join(temp, "pristine")
 		if err := os.Mkdir(fresh, 0o750); err != nil {
 			return err

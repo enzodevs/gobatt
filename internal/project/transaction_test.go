@@ -1,12 +1,15 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/gobatt/gobatt/internal/catalog"
 )
@@ -130,5 +133,31 @@ func TestTrackedEnvNeverTornDown(t *testing.T) {
 	}
 	if strings.Contains(string(calls), "down") {
 		t.Fatalf("foreign teardown: %s", calls)
+	}
+}
+
+func TestMutationHonorsGitLock(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/lock", nil); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(dir, ".git", "gobatt.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err = Change(ctx, dir, "jobs", true, true, false)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("mutation ignored lock: %v", err)
 	}
 }

@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"golang.org/x/mod/modfile"
 
@@ -353,11 +355,32 @@ func updateSelection(ctx context.Context, dir, name string, adding, force bool, 
 	return nil
 }
 
-func isolated(ctx context.Context, dir string, fn func(string, string) error) (err error) {
-	before, err := clean(ctx, dir)
+func mutationLock(ctx context.Context, dir string) (*os.File, error) {
+	root, err := command(ctx, dir, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	f, err := os.OpenFile(filepath.Join(root, "gobatt.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.Join(err, f.Close())
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(ctx.Err(), f.Close())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func isolated(ctx context.Context, dir, before string, fn func(string, string) error) (err error) {
 	head, err := prepareChange(ctx, dir, before, fn)
 	if err != nil {
 		return err
@@ -406,12 +429,23 @@ func setupTest(ctx context.Context, dir string) error {
 	return nil
 }
 
-func Change(ctx context.Context, dir, name string, adding, force, drop bool) (string, error) {
-	m, err := load(dir)
+func Change(ctx context.Context, dir, name string, adding, force, drop bool) (summary string, err error) {
+	lock, err := mutationLock(ctx, dir)
 	if err != nil {
 		return "", err
 	}
-	if _, err := clean(ctx, dir); err != nil {
+	defer func() { err = errors.Join(err, lock.Close()) }()
+	if _, e := pending(ctx, dir); e == nil {
+		return "", pre(errors.New("upgrade pending"))
+	} else if !errors.Is(e, fs.ErrNotExist) {
+		return "", e
+	}
+	head, err := clean(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	m, err := manifestAt(ctx, dir, head)
+	if err != nil {
 		return "", err
 	}
 	if adding && slices.Contains(m.Installed, name) {
@@ -435,7 +469,7 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (st
 	if adding {
 		msg = "Add " + name
 	}
-	err = isolated(ctx, dir, func(stage, temp string) error {
+	err = isolated(ctx, dir, head, func(stage, temp string) error {
 		if adding && !force {
 			if err := setupTest(ctx, stage); err != nil {
 				return err
