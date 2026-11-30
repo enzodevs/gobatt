@@ -32,15 +32,19 @@ type Battery struct {
 	Conflicts    []string `json:"conflicts,omitempty"`
 }
 type Lockset struct {
-	ID         string
-	Toolkit    string
-	Matrix     [][]string
-	Goldens    map[string]string
-	Go         string
-	Postgres   string
-	Modules    map[string]string
-	Images     map[string]string
-	Extensions map[string]string
+	ID             string            `json:"id"`
+	Toolkit        string            `json:"toolkit"`
+	Matrix         [][]string        `json:"matrix,omitzero"`
+	Goldens        map[string]string `json:"goldens"`
+	Go             string            `json:"go"`
+	Postgres       string            `json:"postgres"`
+	Modules        map[string]string `json:"modules"`
+	Images         map[string]string `json:"images"`
+	Extensions     map[string]string `json:"extensions"`
+	Synthetic      bool              `json:"synthetic,omitempty"`
+	Services       map[string]string `json:"services"`
+	StreamReducer  string            `json:"streamReducer"`
+	CoreGateSHA256 map[string]string `json:"coreGateSHA256,omitzero"`
 }
 
 func Lock(id string) (Lockset, error) {

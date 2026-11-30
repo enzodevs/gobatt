@@ -1,11 +1,13 @@
 package project
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -280,5 +282,38 @@ func TestAdopterRegistrationSurvivesUpgrade(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dir, path))
 	if err != nil || string(got) != string(local) {
 		t.Fatalf("owner hook changed: %q, %v", got, err)
+	}
+}
+
+func TestSavedUpgradeStateRoundTrip(t *testing.T) {
+	const original = `{"Head":"abc","Paths":["go.mod"],"Conflicts":["file.go"],"Candidate":"def","Verified":"fed","Exposing":true}`
+	dir := t.TempDir()
+	if _, err := command(t.Context(), dir, "git", "init"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".git", stateName)
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := pending(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := savePending(t.Context(), dir, s); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after map[string]any
+	if err := json.Unmarshal([]byte(original), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &after); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("saved upgrade state changed: %s", data)
 	}
 }

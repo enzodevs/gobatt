@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"bytes"
+	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -92,5 +94,34 @@ func TestStandaloneMail(t *testing.T) {
 	order, err := Resolve(entries, []string{"mail"})
 	if err != nil || len(order) != 1 {
 		t.Fatalf("mail closure: %v %v", order, err)
+	}
+}
+
+func TestPublishedLocksetRoundTrip(t *testing.T) {
+	for _, id := range []string{"2026.10.0", "2026.11.5"} {
+		t.Run(id, func(t *testing.T) {
+			original, err := Files.ReadFile("locksets/" + id + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock, err := Lock(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before, after map[string]any
+			if err := json.Unmarshal(original, &before); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(encoded, &after); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(before, after) {
+				t.Fatal("published lockset keys or values changed on round trip")
+			}
+		})
 	}
 }

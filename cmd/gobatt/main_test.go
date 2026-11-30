@@ -55,7 +55,9 @@ func TestListBudgetAndShowDetails(t *testing.T) {
 	if run(t.Context(), []string{"list", "--json"}, &out, &out) != 0 || out.Len() > 3000 {
 		t.Fatalf("list response: %d bytes", out.Len())
 	}
-	var list struct{ Batteries []map[string]json.RawMessage }
+	var list struct {
+		Batteries []map[string]json.RawMessage `json:"batteries"`
+	}
 	if err := json.Unmarshal(out.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}

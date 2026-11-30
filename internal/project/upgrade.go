@@ -19,12 +19,12 @@ import (
 const stateName = "gobatt-upgrade.json"
 
 type upgradeState struct {
-	Head      string
-	Paths     []string
-	Conflicts []string
-	Candidate string
-	Verified  string
-	Exposing  bool
+	Head      string   `json:"Head"`
+	Paths     []string `json:"Paths"`
+	Conflicts []string `json:"Conflicts"`
+	Candidate string   `json:"Candidate"`
+	Verified  string   `json:"Verified"`
+	Exposing  bool     `json:"Exposing"`
 }
 
 func gitDir(ctx context.Context, dir string) (string, error) {
