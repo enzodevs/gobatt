@@ -58,4 +58,3 @@ func NewAction[I any](name, description string, validate func(I) error, execute 
 		return execute(ctx, tx, s, in)
 	}}
 }
-

@@ -99,7 +99,7 @@ func NewModels(ctx context.Context, c Config) *Models {
 		return time.Now().UTC().Format(time.RFC3339), nil
 	})
 	refs := append([]sdk.ToolRef{echo, search, clock}, displayTools(g)...) //nolint:contextcheck // Registration binds callbacks that receive the authenticated turn context at execution.
-	
+
 	return &Models{g, c, refs, actions}
 }
 
