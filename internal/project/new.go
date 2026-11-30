@@ -72,7 +72,7 @@ func command(ctx context.Context, dir string, name string, args ...string) (stri
 		if os.Getenv("GOBATT_OFFLINE") == "1" {
 			out = append(out, []byte("\nRun gobatt prefetch while online to warm the cache.")...)
 		}
-		return "", fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, out)
+		return strings.TrimSpace(string(out)), fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, out)
 	}
 	return strings.TrimSpace(string(out)), nil
 }

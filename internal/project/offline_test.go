@@ -56,7 +56,11 @@ func TestOfflineNamesMissingTransitiveModule(t *testing.T) {
 	}
 	t.Setenv("GOBATT_OFFLINE", "1")
 	err = cachedModules(t.Context(), app, sums)
-	if err == nil || !strings.Contains(err.Error(), "fixture.test/transitive") || !strings.Contains(err.Error(), "gobatt prefetch") {
+	if err == nil {
+		t.Fatal("accepted incomplete cache")
+	}
+	summary, _, _ := strings.Cut(err.Error(), "\n")
+	if !strings.Contains(summary, "fixture.test/transitive@v1.0.0") || !strings.Contains(summary, "gobatt prefetch") {
 		t.Fatalf("transitive gap: %v", err)
 	}
 }

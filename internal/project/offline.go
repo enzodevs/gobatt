@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/gobatt/gobatt/internal/catalog"
 )
@@ -34,7 +35,7 @@ func offlineReady(ctx context.Context, id string, order []catalog.Battery) error
 	}
 	for _, image := range images {
 		if _, err := command(ctx, "", "docker", "image", "inspect", "--format", "{{.Id}}", image); err != nil {
-			return fmt.Errorf("missing image %s; run gobatt prefetch: %w", image, err)
+			return fmt.Errorf("missing image %s; run `gobatt prefetch`: %w", image, err)
 		}
 	}
 	cache, err := os.UserCacheDir()
@@ -42,7 +43,7 @@ func offlineReady(ctx context.Context, id string, order []catalog.Battery) error
 		return err
 	}
 	if _, err := fs.Stat(os.DirFS(filepath.Join(cache, "gobatt", "vulndb")), "index/db.json"); err != nil {
-		return fmt.Errorf("missing vulnerability database; run gobatt prefetch: %w", err)
+		return fmt.Errorf("missing vulnerability database; run `gobatt prefetch`: %w", err)
 	}
 	return nil
 }
@@ -65,8 +66,14 @@ func cachedModules(ctx context.Context, goMod, goSum []byte) (err error) {
 	}
 	proxy := url.URL{Scheme: "file", Path: filepath.Join(cache, "cache", "download")}
 	// A file-only proxy preserves Go's missing module/version in diagnostics.
-	if _, err := command(ctx, dir, "env", "GOPROXY="+proxy.String(), "GOSUMDB=off", "GONOPROXY=none", "GOVCS=*:off", "go", "mod", "download", "all"); err != nil {
-		return fmt.Errorf("incomplete cached dependency graph: %w", err)
+	if output, err := command(ctx, dir, "env", "GOPROXY="+proxy.String(), "GOSUMDB=off", "GONOPROXY=none", "GOVCS=*:off", "go", "mod", "download", "all"); err != nil {
+		for line := range strings.SplitSeq(output, "\n") {
+			if diagnostic, ok := strings.CutPrefix(line, "go: "); ok {
+				dependency, _, _ := strings.Cut(diagnostic, ": ")
+				return fmt.Errorf("offline dependency graph: %s; run `gobatt prefetch` while online\n%w", dependency, err)
+			}
+		}
+		return fmt.Errorf("incomplete cached dependency graph; run `gobatt prefetch` while online: %w", err)
 	}
 	return nil
 }
