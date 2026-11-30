@@ -34,3 +34,28 @@ func TestCoreTemplate(t *testing.T) {
 		}
 	}
 }
+
+func TestModelAccessWithoutChat(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ai", "chat"} {
+		order, err := Resolve(entries, []string{name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := Render("example.test/split", "split", Current, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := files["internal/ai/models.go"]; !ok {
+			t.Fatal("missing model access")
+		}
+		for _, path := range []string{"internal/chat/service.go", "internal/db/migrations/chat/00303_chat.sql", "tools/reducer/package.json"} {
+			if _, ok := files[path]; ok != (name == "chat") {
+				t.Fatalf("%s owns %s: %t", name, path, ok)
+			}
+		}
+	}
+}
