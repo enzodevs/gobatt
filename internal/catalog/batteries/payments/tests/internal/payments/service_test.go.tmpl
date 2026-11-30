@@ -45,11 +45,16 @@ func TestSignedInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(database, j)
+	calls:=0
+ s, err := NewWithOptions(database,j,Options{Workspace:func(_ context.Context,account string)(uuid.UUID,error){
+ calls++
+ if account!="acct_product"{return uuid.Nil,errors.New("unknown account")}
+ return w.ID,nil
+ }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := []byte(fmt.Sprintf(`{"id":"evt_test","object":"event","api_version":%q,"type":"invoice.created","data":{"object":{"id":"in_test"}}}`, stripe.APIVersion))
+	body := []byte(fmt.Sprintf(`{"id":"evt_test","object":"event","account":"acct_product","api_version":%q,"type":"invoice.created","data":{"object":{"id":"in_test"}}}`, stripe.APIVersion))
 	h := http.Header{}
 	sig := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: key})
 	h.Set("Stripe-Signature", sig.Header)
@@ -68,6 +73,7 @@ func TestSignedInbox(t *testing.T) {
 	send(body, 400)
 	h.Set("Stripe-Signature", sig.Header)
 	send(append(bytes.Clone(body), ' '), 400)
+ if calls!=0{t.Fatal("mapped unverified payment event")}
 	send(body, 204)
 	send(body, 204)
 	var inbox, queued int

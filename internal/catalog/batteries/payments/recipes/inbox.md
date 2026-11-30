@@ -8,3 +8,5 @@ For an outbound payment intent, configure STRIPE_API_KEY and call QueueIntent in
 Test duplicate delivery and a worker retry with TestSignedInbox. For a new
 provider event type, use a signed fixture and verify its workspace mapping.
 Run `gobatt check` before committing.
+
+For Stripe Connect set `options.Payments.Workspace` in `configure` to look up the verified event account ID in your connected-account table. Return an error for an unknown account. Configure the provider webhook signing secret independently.

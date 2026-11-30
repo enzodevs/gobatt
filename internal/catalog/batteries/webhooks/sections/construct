@@ -1,1 +1,1 @@
-webhooksService,err:=webhooks.New(pool,jobService);if err!=nil{return err};mux.HandleFunc("POST /api/webhooks/standard",webhooksService.Receive)
+webhooksService,err:=webhooks.NewWithOptions(pool,jobService,options.Webhooks);if err!=nil{return err};mux.HandleFunc("POST "+options.Webhooks.Path(),webhooksService.Receive)

@@ -2,6 +2,8 @@ package webhooks
 
 import (
 	"bytes"
+"context"
+"errors"
 	"encoding/base64"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
@@ -43,7 +45,10 @@ func TestSignedInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(database, j)
+	s, err := NewWithOptions(database,j,Options{Endpoint:func(_ context.Context,id string)(Endpoint,error){
+ if id!="vendor"{return Endpoint{},errors.New("unknown endpoint")}
+ return Endpoint{Workspace:w.ID,Secret:key},nil
+ }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +69,8 @@ func TestSignedInbox(t *testing.T) {
 	send := func(data []byte, want int) {
 		t.Helper()
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", bytes.NewReader(data))
-		req.Header = h.Clone()
+		req.SetPathValue("endpoint","vendor")
+ req.Header = h.Clone()
 		rec := httptest.NewRecorder()
 		s.Receive(rec, req)
 		if rec.Code != want {

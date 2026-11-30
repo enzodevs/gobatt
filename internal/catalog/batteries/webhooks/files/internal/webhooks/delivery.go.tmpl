@@ -28,62 +28,75 @@ type DeliveryWorker struct {
 }
 
 func (s *Service) configureDelivery() error {
-	if s.cfg.DeliveryURL == "" && s.cfg.DeliverySecret == "" {
-		return nil
-	}
-	u, err := url.Parse(s.cfg.DeliveryURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-		return errors.New("webhook delivery requires an operator-configured HTTPS destination")
-	}
-	signer, err := signingKey(s.cfg.DeliverySecret)
-	if err != nil {
-		return errors.New("invalid delivery signing secret")
-	}
-	s.outbound = signer
-	s.client = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return nil
+	s.client = &http.Client{Timeout: 10*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ if s.cfg.DeliveryURL=="" && s.cfg.DeliverySecret=="" {s.outbound=nil;return nil}
+ signer,err:=validateDestination(Destination{s.cfg.DeliveryURL,s.cfg.DeliverySecret})
+ if err!=nil{return err}
+ s.outbound=signer
+ return nil
+}
+func validateDestination(d Destination)(*standard.Webhook,error){
+ u,err:=url.Parse(d.URL)
+ if err!=nil || u.Scheme!="https" || u.Hostname()=="" || u.User!=nil{return nil,errors.New("webhook delivery requires an authorized HTTPS destination")}
+ return signingKey(d.Secret)
+}
+func (s *Service) destination(ctx context.Context,workspace uuid.UUID,id string)(string,*standard.Webhook,error){
+ if s.options.Destination!=nil{
+ d,err:=s.options.Destination(ctx,workspace,id)
+ if err!=nil{return "",nil,errors.New("destination unavailable")}
+ signer,err:=validateDestination(d)
+ return d.URL,signer,err
+ }
+ if id!="default" || s.outbound==nil{return "",nil,errors.New("destination unavailable")}
+ return s.cfg.DeliveryURL,s.outbound,nil
 }
 
 // QueueDelivery records the message and the River job in the caller's transaction.
 // Callers must resolve the authorized workspace before supplying its ID.
 func (s *Service) QueueDelivery(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, body []byte) (uuid.UUID, error) {
-	if s.outbound == nil || workspace == uuid.Nil || len(body) == 0 || len(body) > 1<<20 {
+	return s.QueueTo(ctx,tx,workspace,"default",body)
+}
+func (s *Service) QueueTo(ctx context.Context,tx pgx.Tx,workspace uuid.UUID,destinationID string,body []byte)(uuid.UUID,error){
+ if destinationID=="" || len(destinationID)>255 || workspace == uuid.Nil || len(body) == 0 || len(body) > 1<<20 {
 		return uuid.Nil, errors.New("invalid or disabled delivery")
 	}
-	dest := sha256.Sum256([]byte(s.cfg.DeliveryURL))
+	endpoint,_,err:=s.destination(ctx,workspace,destinationID);if err!=nil{return uuid.Nil,err}
+ dest:=sha256.Sum256([]byte(endpoint))
 	var id uuid.UUID
-	if err := tx.QueryRow(ctx, "INSERT INTO webhook_deliveries(workspace_id,payload,destination_id) VALUES($1,$2,$3) RETURNING id", workspace, body, dest[:]).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, "INSERT INTO webhook_deliveries(workspace_id,payload,destination_id,destination_key) VALUES($1,$2,$3,$4) RETURNING id", workspace, body, dest[:],destinationID).Scan(&id); err != nil {
 		return uuid.Nil, err
 	}
-	_, err := s.jobs.Client.InsertTx(ctx, tx, DeliveryArgs{id}, nil)
+	_, err = s.jobs.Client.InsertTx(ctx, tx, DeliveryArgs{id}, nil)
 	return id, err
 }
 func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryArgs]) error {
 	s := w.Service
-	if s.outbound == nil || s.client == nil {
+	if s.client == nil {
 		return errors.New("delivery disabled")
 	}
 	id := job.Args.ID
 	var body, destination []byte
-	err := s.pool.QueryRow(ctx, "UPDATE webhook_deliveries SET attempts=attempts+1 WHERE id=$1 AND delivered_at IS NULL RETURNING payload,destination_id", id).Scan(&body, &destination)
+ var workspace uuid.UUID
+ var key string
+	err := s.pool.QueryRow(ctx, "UPDATE webhook_deliveries SET attempts=attempts+1 WHERE id=$1 AND delivered_at IS NULL RETURNING workspace_id,destination_key,payload,destination_id", id).Scan(&workspace,&key,&body, &destination)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	// The installed operator configuration authorizes one recipient. Key rotation
-	// preserves its identity. Changing the endpoint disables its queued deliveries.
-	current := sha256.Sum256([]byte(s.cfg.DeliveryURL))
+ endpoint,signer,err:=s.destination(ctx,workspace,key)
+ if err!=nil{return err}
+ current:=sha256.Sum256([]byte(endpoint))
 	if !bytes.Equal(current[:], destination) {
 		return errors.New("queued webhook destination unavailable")
 	}
 	now := time.Now()
-	sig, err := s.outbound.Sign(id.String(), now, body)
+	sig, err := signer.Sign(id.String(), now, body)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.DeliveryURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("webhook delivery %s: invalid request", id)
 	}

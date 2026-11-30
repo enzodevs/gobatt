@@ -26,7 +26,11 @@ type Config struct {
 	Secret    string `env:"STRIPE_WEBHOOK_SECRET"`
 	Workspace string `env:"STRIPE_WORKSPACE_ID"`
 }
+type Options struct{
+ Workspace func(context.Context,string)(uuid.UUID,error)
+}
 type Service struct {
+ options Options
 	pool      *pgxpool.Pool
 	jobs      *jobs.Service
 	cfg       Config
@@ -50,14 +54,17 @@ func (w *EventWorker) Work(ctx context.Context, j *river.Job[EventArgs]) error {
 	return err
 }
 func New(pool *pgxpool.Pool, jobService *jobs.Service) (*Service, error) {
-	cfg, err := env.ParseAs[Config]()
+	return NewWithOptions(pool,jobService,Options{})
+}
+func NewWithOptions(pool *pgxpool.Pool,jobService *jobs.Service,options Options)(*Service,error){
+ cfg, err := env.ParseAs[Config]()
 	if err != nil {
 		return nil, errors.New("invalid payments configuration")
 	}
-	if (cfg.Secret == "") != (cfg.Workspace == "") {
+	if options.Workspace==nil && (cfg.Secret == "") != (cfg.Workspace == "") {
 		return nil, errors.New("configure both signing secret and workspace")
 	}
-	s := &Service{cfg: cfg, pool: pool, jobs: jobService}
+	s := &Service{options:options,cfg: cfg, pool: pool, jobs: jobService}
 	if cfg.Workspace != "" {
 		id, e := uuid.Parse(cfg.Workspace)
 		if e != nil || id == uuid.Nil {
@@ -73,11 +80,11 @@ func New(pool *pgxpool.Pool, jobService *jobs.Service) (*Service, error) {
 	river.AddWorker(jobService.Workers, &EventWorker{pool: pool})
 	return s, nil
 }
-func (s *Service) verify(body []byte, r *http.Request) (string, string, error) {
+func (s *Service) verify(body []byte, r *http.Request) (string,string,string,error){
 	header := r.Header.Get("Stripe-Signature")
 	event, err := webhook.ConstructEvent(body, header, s.cfg.Secret)
 	if err != nil {
-		return "", "", errInvalidEvent
+		return "", "", "",errInvalidEvent
 	}
 	// The SDK checks the past bound. Require one signed timestamp and bound its future skew.
 	seen := false
@@ -85,15 +92,15 @@ func (s *Service) verify(body []byte, r *http.Request) (string, string, error) {
 		if value, ok := strings.CutPrefix(pair, "t="); ok {
 			timestamp, e := strconv.ParseInt(value, 10, 64)
 			if seen || e != nil || timestamp > time.Now().Add(webhook.DefaultTolerance).Unix() {
-				return "", "", errInvalidEvent
+				return "", "", "",errInvalidEvent
 			}
 			seen = true
 		}
 	}
 	if !seen {
-		return "", "", errInvalidEvent
+		return "", "", "",errInvalidEvent
 	}
-	return event.ID, string(event.Type), nil
+	return event.ID, string(event.Type), event.Account,nil
 }
 func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Secret == "" {
@@ -105,18 +112,24 @@ func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	id, kind, err := s.verify(body, r)
+	id, kind, account,err := s.verify(body, r)
 	if err != nil || id == "" || kind == "" || len(id) > 255 || len(kind) > 255 {
 		http.Error(w, "invalid event", http.StatusBadRequest)
 		return
 	}
 	ctx := r.Context()
+ workspace:=s.workspace
+ if s.options.Workspace!=nil{
+ if account==""{http.Error(w,"missing verified account",http.StatusBadRequest);return}
+ workspace,err=s.options.Workspace(ctx,account)
+ if err!=nil || workspace==uuid.Nil{http.Error(w,"account unavailable",http.StatusServiceUnavailable);return}
+ }
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		count, e := sqlc.New(tx).AcceptPaymentsEvent(ctx, sqlc.AcceptPaymentsEventParams{WorkspaceID: s.workspace, EventID: id, Kind: kind, Payload: body})
+		count, e := sqlc.New(tx).AcceptPaymentsEvent(ctx, sqlc.AcceptPaymentsEventParams{WorkspaceID: workspace, EventID: id, Kind: kind, Payload: body})
 		if e != nil || count == 0 {
 			return e
 		}
-		_, e = s.jobs.Client.InsertTx(ctx, tx, EventArgs{s.workspace, id}, nil)
+		_, e = s.jobs.Client.InsertTx(ctx, tx, EventArgs{workspace, id}, nil)
 		return e
 	})
 	if err != nil {
