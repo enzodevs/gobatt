@@ -13,6 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func confirmation() ai.Action {
+    return ai.NewAction("confirm_operation","Confirm a test operation",func(in ai.ToolInput) error{
+        if in.Text=="" {return errors.New("empty operation")}
+        return nil
+    },func(_ context.Context,_ pgx.Tx,_ ai.DecisionScope,in ai.ToolInput)(any,error){return in.Text,nil})
+}
+
 type actionModel struct {
 	scripted
 	action ai.Action

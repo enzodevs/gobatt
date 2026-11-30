@@ -131,10 +131,9 @@ func fake(ctx context.Context, r *sdk.ModelRequest, _ *struct{}, cb sdk.ModelStr
 		switch {
 		case len(r.Tools) == 1 && r.Tools[0].Name == "search_documents":
 			tool = "search_documents"
-		case strings.Contains(strings.ToLower(txt), "note") || strings.Contains(strings.ToLower(txt), "remember"):
-
-			tool = "save_memory"
-			txt = "Proposed note: " + txt
+		case strings.HasPrefix(txt, "tool:"):
+            requested, input, _ := strings.Cut(strings.TrimPrefix(txt,"tool:"), " ")
+            if slices.ContainsFunc(r.Tools,func(d *sdk.ToolDefinition) bool{return d.Name==requested}) { tool,txt=requested,input }
 		case strings.Contains(strings.ToLower(txt), "current time"):
 			tool = "current_time"
 		case fakeLibraryMatch(txt, scope.ReadyTitles) && slices.ContainsFunc(r.Tools, func(d *sdk.ToolDefinition) bool { return d.Name == "search_documents" }):

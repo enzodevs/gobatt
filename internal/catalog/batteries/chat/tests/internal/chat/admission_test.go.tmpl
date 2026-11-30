@@ -25,7 +25,7 @@ type scripted struct {
 	generate func(context.Context, []*sdk.Message, sdk.ModelStreamCallback) (*sdk.ModelResponse, error)
 }
 
-func (scripted) Approval(name string) (ai.Action, bool) { a := Actions()[0]; return a, a.Name == name }
+func (scripted) Approval(name string) (ai.Action, bool) { a := confirmation(); return a, a.Name == name }
 func (scripted) Allowed(name string) bool               { return name == "fake" }
 func (s scripted) Generate(c context.Context, _ string, h []*sdk.Message, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
 	return s.generate(c, h, cb)
@@ -114,7 +114,7 @@ func TestTurnAdmissionAndUsage(t *testing.T) {
 	if e := json.Unmarshal(usage, &steps); e != nil || !incomplete || state != "interrupted" || len(steps) != 2 || steps[0].InputTokens != 12 || steps[1] != nil {
 		t.Fatalf("ledger after cancellation: %s %s %v", state, usage, e)
 	}
-	for _, order := range [][]string{{"echo", "save_memory"}, {"save_memory", "echo"}} {
+	for _, order := range [][]string{{"echo", "confirm_operation"}, {"confirm_operation", "echo"}} {
 		s.Models = scripted{func(context.Context, []*sdk.Message, sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
 			return toolResponse(order...), nil
 		}}
@@ -160,7 +160,7 @@ func (w publicationWriter) Write(b []byte) (int, error) {
 func TestDecisionAtPublication(t *testing.T) {
 	ctx, s, path, user := fixture(t)
 	s.Models = scripted{func(context.Context, []*sdk.Message, sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
-		return toolResponse("save_memory"), nil
+		return toolResponse("confirm_operation"), nil
 	}}
 	other, e := s.Tenants.Q.CreateUser(ctx, "foreign-approver@example.test")
 	if e != nil {
@@ -187,10 +187,8 @@ func TestDecisionAtPublication(t *testing.T) {
 		if _, e := s.decide(ctx, &d); e != nil {
 			t.Fatal("early decision failed", e)
 		}
-		var notes int
-		if e := database.QueryRow(ctx, "SELECT count(*) FROM notes WHERE workspace_id=$1", path.Workspace).Scan(&notes); e != nil || notes != 0 {
-			t.Fatal("denial wrote a note", e)
-		}
+        var approved bool
+        if e:=database.QueryRow(ctx,"SELECT approved FROM approvals WHERE id=$1",d.Approval).Scan(&approved);e!=nil || approved {t.Fatal("denial was not recorded",e)}
 	}}
 	body := fmt.Sprintf(`{"id":%q,"workspace":%q,"requestId":"one","text":"test"}`, path.Conversation, path.Workspace)
 	s.Stream(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/chat", strings.NewReader(body)))

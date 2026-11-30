@@ -62,7 +62,7 @@ func TestFakeStream(t *testing.T) {
 	}
 	a.Sessions.Put(ctx, "uid", u.ID.String())
 models := ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})
- for _,action := range Actions(){models.RegisterAction(action)}
+ models.RegisterAction(confirmation())
 	svc := Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Default: "allowed", Models: models}
 	call := func(text string) string {
 		t.Helper()
@@ -117,7 +117,7 @@ models := ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})
 	if repeated := call("test echo"); strings.Contains(repeated, "text-delta") {
 		t.Fatal("duplicate submission generated again")
 	}
-	second := call("save a note")
+	second := call("tool:confirm_operation example")
 	reduce(second)
 	if !strings.Contains(second, "tool-approval-request") {
 		t.Fatal(second)
@@ -149,20 +149,6 @@ models := ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})
 	var turns int
 	if err := database.QueryRow(ctx, "SELECT count(*) FROM turns WHERE workspace_id=$1 AND conversation_id=$2", w.ID, c.ID).Scan(&turns); err != nil || turns != 2 {
 		t.Fatalf("turn attempts %d: %v", turns, err)
-	}
-	if e := q.SetInstructions(ctx, sqlc.SetInstructionsParams{ID: w.ID, Instructions: "Use short examples"}); e != nil {
-		t.Fatal(e)
-	}
-	probe := turn{s: &svc, input: request{Workspace: w.ID, ID: c.ID}}
-	if e := probe.load(ctx, "follow-up"); e != nil || probe.history[0].Role != sdk.RoleSystem || !strings.Contains(probe.history[0].Text(), "Use short examples") || !strings.Contains(probe.history[0].Text(), "Proposed note") {
-		t.Fatal("approved memory or instructions absent", e)
-	}
-	if n, e := q.Forget(ctx, sqlc.ForgetParams{WorkspaceID: w.ID, ID: id}); n != 1 || e != nil {
-		t.Fatal("forget", n, e)
-	}
-	probe.history = nil
-	if e := probe.load(ctx, "after forget"); e != nil || strings.Contains(probe.history[0].Text(), "Proposed note") {
-		t.Fatal("deleted memory in system prompt", e)
 	}
 	svc.Scope.Search = func(context.Context, uuid.UUID, string) ([]ai.Source, error) {
 		return []ai.Source{{ID: "chunk", Title: "Document", Location: "page 1", Text: "passage"}}, nil

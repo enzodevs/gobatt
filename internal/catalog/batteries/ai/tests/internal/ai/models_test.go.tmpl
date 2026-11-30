@@ -34,7 +34,7 @@ func TestWorkspaceToolScope(t *testing.T) {
 	if _, e := m.RunTool(t.Context(), "search_documents", ToolInput{"same"}); e == nil {
 		t.Fatal("unscoped lookup succeeded")
 	}
-	if _, e := m.RunTool(t.Context(), "save_memory", ToolInput{"private"}); e == nil {
+	if _, e := m.RunTool(t.Context(), "unregistered", ToolInput{"private"}); e == nil {
 		t.Fatal("direct action execution")
 	}
 }

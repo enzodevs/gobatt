@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func TestProductRoutes(t *testing.T) {
+func TestGetConversationIsolation(t *testing.T) {
 	ctx, s, p, _ := fixture(t)
 	_, _, foreign, _ := fixture(t)
 	mux := http.NewServeMux()
@@ -32,25 +32,15 @@ func TestProductRoutes(t *testing.T) {
 		return wr.Body.String()
 	}
 	thread := "/conversations/" + p.Conversation.String()
-	for _, tc := range []struct {
-		method, path, body string
-		ok                 int
-	}{{"PATCH", thread, `{"title":"renamed"}`, 204}, {"PUT", "/preferences", `{"instructions":"Keep examples short"}`, 204}, {"GET", "/preferences", "", 200}, {"GET", "/usage", "", 200}, {"DELETE", "/memories/" + uuid.NewString(), "", 404}, {"DELETE", thread, "", 204}} {
-		call(tc.method, foreign.Workspace, tc.path, tc.body, 404)
-		call(tc.method, p.Workspace, tc.path, tc.body, tc.ok)
-	}
-	call("GET", p.Workspace, thread+"/messages", "", 404)
-	if !strings.Contains(call("GET", p.Workspace, "/preferences", "", 200), "Keep examples short") {
-		t.Fatal("instructions not saved")
-	}
+	call("GET",foreign.Workspace,thread,"",404)
+	if !strings.Contains(call("GET",p.Workspace,thread,"",200),p.Conversation.String()) {t.Fatal("conversation not returned")}
+	for _,path := range []string{"/preferences","/memories","/usage"} { call("GET",p.Workspace,path,"",404) }
+
 }
 
-func TestReplaceAndMeter(t *testing.T) {
+func TestMessageReplacement(t *testing.T) {
 	ctx, s, p, _ := fixture(t)
 	s.Models = ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
-	if _, e := s.Tenants.Q.RenameChat(ctx, sqlc.RenameChatParams{WorkspaceID: p.Workspace, ID: p.Conversation, Title: "New conversation"}); e != nil {
-		t.Fatal(e)
-	}
 	run := func(text string, replace uuid.UUID, regen bool, want int) {
 		t.Helper()
 		body := fmt.Sprintf(`{"text":%q,"workspace":%q,"id":%q,"replace":%q,"regenerate":%t,"model":"fake","requestId":%q}`, text, p.Workspace, p.Conversation, replace, regen, uuid.NewString())
@@ -68,10 +58,6 @@ func TestReplaceAndMeter(t *testing.T) {
 		return rows
 	}
 	run("first turn", uuid.Nil, false, 200)
-	c, e := s.Tenants.Q.GetConversation(ctx, sqlc.GetConversationParams{WorkspaceID: p.Workspace, ID: p.Conversation})
-	if e != nil || c.Title != "first turn" {
-		t.Fatal("automatic title", c.Title, e)
-	}
 	first := history()[0].ID
 	run("next", uuid.Nil, false, 200)
 	run("first turn", first, true, 409)
@@ -85,8 +71,4 @@ func TestReplaceAndMeter(t *testing.T) {
 		t.Fatal("edit did not truncate old group")
 	}
 	run("stale", first, false, 409)
-	meter, e := s.Tenants.Q.DailyUsage(ctx, p.Workspace)
-	if e != nil || len(meter) != 1 || meter[0].Turns != 4 || meter[0].OutputTokens < 1 {
-		t.Fatal("lost usage on revision", meter, e)
-	}
 }

@@ -197,9 +197,6 @@ func (t *turn) run(ctx context.Context) error {
 			t.reason = "other"
 		}
 		if len(calls) == 0 || t.approval != nil || t.toolFailed {
-			if !t.toolFailed {
-				t.maybeTitle(ctx)
-			}
 			if err := t.settle(ctx, state); err != nil {
 				return err
 			}

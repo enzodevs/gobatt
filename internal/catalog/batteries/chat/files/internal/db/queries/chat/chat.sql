@@ -24,5 +24,3 @@ SELECT user_id FROM memberships WHERE workspace_id=$1 AND user_id=$2 FOR SHARE;
 SELECT parts,model_messages FROM messages WHERE workspace_id=$1 AND conversation_id=$2 AND id=$3 AND role='assistant' FOR UPDATE;
 -- name: UpdateAssistant :exec
 UPDATE messages SET parts=$4,model_messages=$5 WHERE workspace_id=$1 AND conversation_id=$2 AND id=$3 AND role='assistant';
--- name: SaveNote :exec
-INSERT INTO notes(id,workspace_id,body) VALUES($1,$2,$3);

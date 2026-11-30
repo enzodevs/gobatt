@@ -39,7 +39,7 @@ func TestBoundedHistoryAndScopedRelations(t *testing.T) {
 		t.Fatal("stale lease not recovered", e)
 	}
 	_, _, foreign, _ := fixture(t)
-	args := sqlc.RequireApprovalParams{ID: uuid.New(), WorkspaceID: foreign.Workspace, ConversationID: foreign.Conversation, UserID: user, ToolCallID: "c", Input: []byte(`{"text":"note"}`), ToolName: "save_memory", MessageID: large.assistant, ModelRef: "r"}
+	args := sqlc.RequireApprovalParams{ID: uuid.New(), WorkspaceID: foreign.Workspace, ConversationID: foreign.Conversation, UserID: user, ToolCallID: "c", Input: []byte(`{"text":"example"}`), ToolName: "confirm_operation", MessageID: large.assistant, ModelRef: "r"}
 	if e := s.Tenants.Q.RequireApproval(ctx, args); e == nil {
 		t.Fatal("cross-workspace assistant association accepted")
 	}
@@ -47,8 +47,5 @@ func TestBoundedHistoryAndScopedRelations(t *testing.T) {
 	args.ConversationID = path.Conversation
 	if e := s.Tenants.Q.RequireApproval(ctx, args); e != nil {
 		t.Fatal(e)
-	}
-	if e := s.Tenants.Q.SaveNote(ctx, sqlc.SaveNoteParams{ID: args.ID, WorkspaceID: foreign.Workspace, Body: "note"}); e == nil {
-		t.Fatal("cross-workspace note association accepted")
 	}
 }

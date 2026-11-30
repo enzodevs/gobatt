@@ -98,10 +98,6 @@ func (t *turn) load(ctx context.Context, text string) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load history: %w", err)
 	}
-	var instructions, memories string
-	if e := t.s.Pool.QueryRow(ctx, `SELECT instructions,coalesce((SELECT string_agg(body,E'\n') FROM (SELECT body FROM notes WHERE workspace_id=$1 ORDER BY id) m),'') FROM workspaces WHERE id=$1`, t.input.Workspace).Scan(&instructions, &memories); e != nil {
-		return fmt.Errorf("load preferences: %w", e)
-	}
 	if t.s.Titles != nil {
 		titles, e := t.s.Titles(ctx, t.input.Workspace)
 		if e != nil {
@@ -110,9 +106,6 @@ func (t *turn) load(ctx context.Context, text string) error {
 		t.library = titles
 	}
 	system := []string{ai.DisplayInstructions}
-	if instructions != "" || memories != "" {
-		system = append(system, "Workspace preferences: "+instructions+"\nApproved memories: "+memories)
-	}
 	if len(t.library) > 0 {
 		titles, err := json.Marshal(t.library)
 		if err != nil {
