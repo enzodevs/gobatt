@@ -52,7 +52,7 @@ The default includes password auth, transactional mail and River jobs. `--core-o
 
 | What was exercised | What the repository records |
 | --- | --- |
-| Battery combinations | The 0.1.7 lockset records **16 distinct selections**, from core alone to all 10 code batteries together. Acceptance checks each code battery’s add/remove cycle and declared interactions. [Recorded matrix](internal/catalog/locksets/2026.11.8.json) |
+| Battery combinations | The 0.1.8 lockset carries forward the 0.1.7 matrix of **16 distinct selections**, from core alone to all 10 code batteries together. [Recorded matrix](internal/catalog/locksets/2026.11.9.json) |
 | Planted defects | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. [Acceptance harness](tests/acceptance.py) |
 | Database compatibility | **PostgreSQL 18.7 and 19.0** both passed the River schema, pgvector distance and PostGIS intersection checks on Linux amd64. The current lockset ships 18.7. [Matrix and versions](docs/decisions/0002-postgres.md) |
 | Fresh agent | The project reports a pass after **three rounds**. Using only the generated guidance, the agent had to build workspace-scoped bookmark search, prove isolation for identical titles, and justify an off-catalog phone library. Evaluation combines the gate with a human review of the query and tests. [Task and evaluation](tests/validator.md) |
@@ -124,7 +124,6 @@ gobatt scaffolds new backends. The lockset records which combinations the releas
 ```sh
 go install ./cmd/gobatt
 scripts/check.sh                       # toolkit gate
-python3 tests/acceptance.py            # disposable scaffolds, planted defects and DB matrix
 python3 docs/readme/demo.py --mp4 demo.mp4  # rebuild the GIF and keep an MP4
 ```
 

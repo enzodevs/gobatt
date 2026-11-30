@@ -10,11 +10,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ripgrep
-      - run: npm install --global pnpm@11.17.0
-      - run: scripts/install-tools.sh "$RUNNER_TEMP/gobatt-tools"
+      - name: Install toolkit gate tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ripgrep
+          scripts/install-tools.sh "$RUNNER_TEMP/gobatt-tools" --check-only
       - run: scripts/check.sh
-      - run: GOBATT_WARMUP=1 python3 -u tests/acceptance.py

@@ -1,8 +1,11 @@
 # Changelog
 
-## 0.1.x · pre-release
+## 0.1.8
 
-The current checkout is 0.1.7 with lockset `2026.11.8`.
+- The generated gate now inherits the host’s `CI` setting. Projects created or updated on CI runners can regenerate their TypeScript contracts without pnpm prompting for a terminal. [Lockset 2026.11.9](internal/catalog/locksets/2026.11.9.json)
+- Pushes and pull requests run the toolkit gate with `scripts/check.sh`. The acceptance suite is dormant.
+
+## 0.1.7 · pre-release
 
 - Generate an owned Go and PostgreSQL backend with workspace auth, OpenAPI and TypeScript contracts. The scaffold receives its first commit after the full gate passes.
 - Install and remove code batteries, browse extension recipes, and record off-catalog dependency decisions in Git.

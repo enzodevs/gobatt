@@ -39,6 +39,8 @@ def run(args, cwd, want=0, env=None):
         cwd=cwd,
         env=os.environ | (env or {}),
         text=True,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -642,7 +644,8 @@ def suite(scratch):
         new(binary, scratch / "warm-core", ["--core-only"], limited=False)
         new(binary, scratch / "warm-rich", ["--with", "ai,rag"], limited=False)
     new(binary, core, ["--core-only"], env)
-    new(binary, rich, ["--with", "ai,rag"], env)
+    # Exercise pnpm install and the generated gate with CI set and no terminal.
+    new(binary, rich, ["--with", "ai,rag"], env | {"CI": "true"})
     assert not (core / "untracked-sentinel").exists() and not (rich / "web").exists()
     assert "non-empty" in run(
         [binary, "new", core, "--module", "example.test/again"], scratch, want=2
