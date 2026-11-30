@@ -10,6 +10,6 @@ interacts = []
 modules = ["github.com/coreos/go-oidc/v3", "github.com/go-jose/go-jose/v4", "golang.org/x/oauth2"]
 extensions = []
 compose = ""
-env = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]
+env = ["OIDC_ISSUER","OIDC_SLUG","OIDC_CLIENT_ID","OIDC_CLIENT_SECRET"]
 managed_blocks = ["agents", "env", "required"]
 e2e = ["TestGoogleBinding"]

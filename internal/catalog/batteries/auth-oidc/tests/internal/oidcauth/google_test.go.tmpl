@@ -24,7 +24,12 @@ type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func TestGoogleBinding(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	for _,provider:=range []struct{issuer,slug string}{{"https://accounts.google.com","google"},{"https://login.example.test/realm","company"}} {
+ t.Run(provider.slug,func(t *testing.T){checkProvider(t,provider.issuer,provider.slug)})
+ }
+}
+func checkProvider(t *testing.T, issuer, slug string) {
+ key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,8 +39,9 @@ func TestGoogleBinding(t *testing.T) {
 	}
 	var base, token string
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
-		if e := json.NewEncoder(w).Encode(map[string]any{"issuer": "https://accounts.google.com", "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token", "jwks_uri": base + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}}); e != nil {
+	issuerURL,err:=url.Parse(issuer);if err!=nil{t.Fatal(err)}
+ mux.HandleFunc("GET "+issuerURL.Path+"/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		if e := json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token", "jwks_uri": base + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}}); e != nil {
 			t.Error(e)
 		}
 	})
@@ -73,7 +79,7 @@ func TestGoogleBinding(t *testing.T) {
     defer func(){if provisions!=1 {t.Errorf("provision calls = %d",provisions)}}()
 	routes := http.NewServeMux()
 	ctx := oidc.ClientContext(t.Context(), client)
-	if err := (&oidcauth.Service{Service: s}).Google(ctx, routes, oidcauth.Config{ClientID: "test", ClientSecret: "unused", PublicURL: "http://localhost"}); err != nil {
+	if err := (&oidcauth.Service{Service: s}).RegisterProvider(ctx, routes, oidcauth.Config{Issuer:issuer,Slug:slug,ClientID: "test", ClientSecret: "unused", PublicURL: "http://localhost"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"state", "nonce", "email", "success", "success"} {
@@ -82,7 +88,7 @@ func TestGoogleBinding(t *testing.T) {
 			t.Fatal(e)
 		}
 		start := httptest.NewRecorder()
-		routes.ServeHTTP(start, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google", nil))
+		routes.ServeHTTP(start, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/"+slug+"", nil))
 		loc, e := url.Parse(start.Header().Get("Location"))
 		if e != nil {
 			t.Fatal(e)
@@ -95,14 +101,14 @@ func TestGoogleBinding(t *testing.T) {
 		var secondFlow url.Values
 		if mode == "success" {
 			second := httptest.NewRecorder()
-			routes.ServeHTTP(second, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google", nil))
+			routes.ServeHTTP(second, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/"+slug+"", nil))
 			loc, e := url.Parse(second.Header().Get("Location"))
 			if e != nil {
 				t.Fatal(e)
 			}
 			secondFlow = loc.Query()
 			bad := httptest.NewRecorder()
-			routes.ServeHTTP(bad, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google/callback?state=unknown", nil))
+			routes.ServeHTTP(bad, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/"+slug+"/callback?state=unknown", nil))
 			if second.Code != http.StatusSeeOther || bad.Code != http.StatusUnauthorized {
 				t.Fatal(second.Code, bad.Code)
 			}
@@ -113,28 +119,28 @@ func TestGoogleBinding(t *testing.T) {
 		if mode == "state" {
 			state = "wrong"
 		}
-		token, e = jwt.Signed(sign).Claims(map[string]any{"iss": "https://accounts.google.com", "aud": "test", "sub": "user-subject", "exp": time.Now().Add(time.Minute).Unix(), "nonce": nonce, "email": "oidc@example.test", "email_verified": mode != "email"}).Serialize()
+		token, e = jwt.Signed(sign).Claims(map[string]any{"iss": issuer, "aud": "test", "sub": "user-subject", "exp": time.Now().Add(time.Minute).Unix(), "nonce": nonce, "email": slug+"@example.test", "email_verified": mode != "email"}).Serialize()
 		if e != nil {
 			t.Fatal(e)
 		}
 		rec := httptest.NewRecorder()
-		routes.ServeHTTP(rec, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google/callback?code=test&state="+state, nil))
+		routes.ServeHTTP(rec, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/"+slug+"/callback?code=test&state="+state, nil))
 		want := http.StatusUnauthorized
 		if mode == "success" {
 			want = http.StatusSeeOther
 		}
 		if mode == "success" && rec.Code == want {
 			replay := httptest.NewRecorder()
-			routes.ServeHTTP(replay, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google/callback?code=test&state="+state, nil))
+			routes.ServeHTTP(replay, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/"+slug+"/callback?code=test&state="+state, nil))
 			if replay.Code != http.StatusUnauthorized {
 				t.Fatal("callback replay accepted")
 			}
-			token, e = jwt.Signed(sign).Claims(map[string]any{"iss": "https://accounts.google.com", "aud": "test", "sub": "user-subject", "exp": time.Now().Add(time.Minute).Unix(), "nonce": secondFlow.Get("nonce"), "email": "oidc@example.test", "email_verified": true}).Serialize()
+			token, e = jwt.Signed(sign).Claims(map[string]any{"iss": issuer, "aud": "test", "sub": "user-subject", "exp": time.Now().Add(time.Minute).Unix(), "nonce": secondFlow.Get("nonce"), "email": slug+"@example.test", "email_verified": true}).Serialize()
 			if e != nil {
 				t.Fatal(e)
 			}
 			second := httptest.NewRecorder()
-			routes.ServeHTTP(second, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google/callback?code=test&state="+secondFlow.Get("state"), nil))
+			routes.ServeHTTP(second, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/"+slug+"/callback?code=test&state="+secondFlow.Get("state"), nil))
 			if second.Code != http.StatusSeeOther {
 				t.Fatal("second tab could not finish", second.Code)
 			}
@@ -143,4 +149,11 @@ func TestGoogleBinding(t *testing.T) {
 			t.Fatalf("%s: HTTP %d", mode, rec.Code)
 		}
 	}
+}
+
+func TestProviderConfig(t *testing.T) {
+ for _,pair:=range [][2]string{{"http://id.example","login-id"},{"https://user@id.example","id"},{"https://id.example?a=b","id"},{"https://id.example","../id"},{"https://id.example","me"}} {
+ t.Setenv("OIDC_ISSUER",pair[0]);t.Setenv("OIDC_SLUG",pair[1])
+ if _,err:=oidcauth.Load();err==nil{t.Fatalf("accepted %v",pair)}
+ }
 }

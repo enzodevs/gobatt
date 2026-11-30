@@ -69,7 +69,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) (err error) {
  api:=register(mux)
  options := appOptions{}
  configure(&options)
- rawContracts(api,options)
+ if err:=rawContracts(api,options);err!=nil{return err}
  if len(args)>0 && args[0]=="openapi"{
  registerCore(api,&auth.Service{},tenancy.Service{},options)
  contracts(api,options)

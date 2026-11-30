@@ -15,8 +15,9 @@ type registries struct {
 @@registries@@
 }
 func (o appOptions) access(t tenancy.Service) tenancy.Scope {if o.WorkspaceScope!=nil{return o.WorkspaceScope(t)};return tenancy.Scope{Service:t}}
-func rawContracts(api huma.API, options appOptions){
+func rawContracts(api huma.API, options appOptions) error {
 @@rawcontracts@@
+return nil
 }
 func contracts(api huma.API, options appOptions){@@contracts@@}
 func serveBatteries(ctx context.Context,log *slog.Logger,mux *http.ServeMux,api huma.API,pool *pgxpool.Pool,accounts *auth.Service,tenants tenancy.Service,cfg config.Config,options appOptions)(err error){
