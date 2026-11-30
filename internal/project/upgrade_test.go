@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,7 +12,9 @@ import (
 	"github.com/gobatt/gobatt/internal/catalog"
 )
 
-func TestUpgradeResolution(t *testing.T) {
+func TestUpgradeResolution(t *testing.T)                               { exerciseUpgrade(t, false) }
+func TestInterruptedPublicationResumesVerifiedResolution(t *testing.T) { exerciseUpgrade(t, true) }
+func exerciseUpgrade(t *testing.T, interrupt bool) {
 	stubCommands(t)
 	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/upgrade", []string{"auth-password"}); err != nil {
@@ -80,6 +83,26 @@ func TestUpgradeResolution(t *testing.T) {
 		}
 		if err := write(dir, owned, []byte(local)); err != nil {
 			t.Fatal(err)
+		}
+		if interrupt {
+			realGit, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			marker := filepath.Join(bin, "interrupt")
+			t.Setenv("INTERRUPT_MARKER", marker)
+			t.Setenv("REAL_GIT", realGit)
+			script := "#!/bin/sh\ncase $1 in merge) touch \"$INTERRUPT_MARKER\"; exit 1;; apply) test ! -e \"$INTERRUPT_MARKER\" || exit 1;; esac\nexec \"$REAL_GIT\" \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			old := os.Getenv("PATH")
+			t.Setenv("PATH", bin+":"+old)
+			if _, err := Upgrade(t.Context(), dir, "--continue"); err == nil {
+				t.Fatal("expected interruption")
+			}
+			t.Setenv("PATH", old)
 		}
 		if _, err := Upgrade(t.Context(), dir, "--continue"); err != nil {
 			t.Fatal(err)

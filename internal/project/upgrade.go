@@ -22,6 +22,9 @@ type upgradeState struct {
 	Head      string
 	Paths     []string
 	Conflicts []string
+	Candidate string
+	Verified  string
+	Exposing  bool
 }
 
 func gitDir(ctx context.Context, dir string) (string, error) {
@@ -51,25 +54,42 @@ func savePending(ctx context.Context, dir string, state upgradeState) error {
 	if err != nil {
 		return err
 	}
-	r, err := os.OpenRoot(root)
+	f, err := os.CreateTemp(root, "gobatt-upgrade-")
 	if err != nil {
 		return err
 	}
-	file, err := r.OpenFile(stateName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	closeErr := r.Close()
-	if err != nil {
-		return errors.Join(err, closeErr)
+	name := f.Name()
+	_, writeErr := f.Write(data)
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+		return errors.Join(err, os.Remove(name))
 	}
-	_, e := file.Write(data)
-	return errors.Join(closeErr, e, file.Close())
+	if err := os.Rename(name, filepath.Join(root, stateName)); err != nil {
+		return errors.Join(err, os.Remove(name))
+	}
+	return nil
 }
 
-func clearPending(ctx context.Context, dir string) error {
+func pinCommit(ctx context.Context, dir, commit string) error {
+	_, err := command(ctx, dir, "git", "update-ref", "refs/gobatt/pending/"+commit, commit)
+	return err
+}
+
+func clearPending(ctx context.Context, dir string, state upgradeState) error {
 	root, err := gitDir(ctx, dir)
 	if err != nil {
 		return err
 	}
-	return removeFile(root, stateName)
+	if err := removeFile(root, stateName); err != nil {
+		return err
+	}
+	for _, commit := range []string{state.Candidate, state.Verified} {
+		if commit != "" {
+			if _, err := command(ctx, dir, "git", "update-ref", "-d", "refs/gobatt/pending/"+commit); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // The original AI installation included chat. Preserve that capability when upgrading.
@@ -171,7 +191,7 @@ func Upgrade(ctx context.Context, dir, mode string) (string, error) {
 			return err
 		}
 		if len(conflicts) > 0 {
-			return exposeConflicts(ctx, dir, stage, temp, conflicts)
+			return exposeConflicts(ctx, dir, stage, conflicts)
 		}
 		return finishUpgrade(ctx, stage)
 	})
@@ -201,16 +221,12 @@ func finishUpgrade(ctx context.Context, dir string) error {
 	return gitCommit(ctx, dir, "Upgrade to lockset "+catalog.Current)
 }
 
-func exposeConflicts(ctx context.Context, dir, stage, temp string, conflicts []string) error {
+func exposeConflicts(ctx context.Context, dir, stage string, conflicts []string) error {
 	if _, err := command(ctx, stage, "git", "add", "-A"); err != nil {
 		return err
 	}
 	paths, err := command(ctx, stage, "git", "diff", "--cached", "--name-only", "-z", "HEAD")
 	if err != nil {
-		return err
-	}
-	patch := filepath.Join(temp, "conflicts.patch")
-	if _, err := command(ctx, stage, "git", "diff", "--cached", "--binary", "--output="+patch, "HEAD"); err != nil {
 		return err
 	}
 	head, err := clean(ctx, dir)
@@ -225,13 +241,72 @@ func exposeConflicts(ctx context.Context, dir, stage, temp string, conflicts []s
 		return pre(errors.New("project changed during upgrade"))
 	}
 	state := upgradeState{Head: head, Paths: strings.Split(strings.TrimSuffix(paths, "\x00"), "\x00"), Conflicts: conflicts}
+	if err := gitCommit(ctx, stage, "Pending upgrade conflicts"); err != nil {
+		return err
+	}
+	state.Candidate, err = command(ctx, stage, "git", "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if err := pinCommit(ctx, dir, state.Candidate); err != nil {
+		return err
+	}
+	state.Exposing = true
 	if err := savePending(ctx, dir, state); err != nil {
 		return err
 	}
-	if _, err := command(ctx, dir, "git", "apply", "--index", "--binary", patch); err != nil {
-		return errors.Join(err, clearPending(ctx, dir))
+	if err := exposePending(ctx, dir, &state); err != nil {
+		return err
 	}
 	return &Error{Code: 4, Err: fmt.Errorf("resolve %s, then gobatt upgrade --continue (or --abort)", strings.Join(conflicts, ", "))}
+}
+
+// Limit restoration to paths in the source or current index. A restarted
+// publication may have already restored (and untracked) newly added files.
+func restorePending(ctx context.Context, dir, revision string, paths []string) error {
+	tracked, err := command(ctx, dir, "git", "ls-files", "-z")
+	if err != nil {
+		return err
+	}
+	tree, err := command(ctx, dir, "git", "ls-tree", "-rz", "--name-only", revision)
+	if err != nil {
+		return err
+	}
+	available := map[string]bool{}
+	for _, list := range []string{tracked, tree} {
+		for p := range strings.SplitSeq(list, "\x00") {
+			available[p] = true
+		}
+	}
+	args := []string{"restore", "--source=" + revision, "--staged", "--worktree", "--"}
+	for _, p := range paths {
+		if available[p] {
+			args = append(args, p)
+		}
+	}
+	if len(args) == 5 {
+		return nil
+	}
+	_, err = command(ctx, dir, "git", args...)
+	return err
+}
+
+func exposePending(ctx context.Context, dir string, state *upgradeState) error {
+	if err := restorePending(ctx, dir, state.Candidate, state.Paths); err != nil {
+		return err
+	}
+	state.Exposing = false
+	return savePending(ctx, dir, *state)
+}
+
+func publishPending(ctx context.Context, dir string, state upgradeState) (string, error) {
+	if err := restorePending(ctx, dir, state.Head, state.Paths); err != nil {
+		return "", err
+	}
+	if _, err := command(ctx, dir, "git", "merge", "--ff-only", state.Verified); err != nil {
+		return "", err
+	}
+	return "Upgraded to " + catalog.Current, clearPending(ctx, dir, state)
 }
 
 func resume(ctx context.Context, dir string, abort bool) (summary string, err error) {
@@ -243,15 +318,26 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 	if err != nil {
 		return "", err
 	}
+	if head == state.Verified {
+		return "Upgraded to " + catalog.Current, clearPending(ctx, dir, state)
+	}
 	if head != state.Head {
 		return "", pre(errors.New("HEAD changed since upgrade began"))
 	}
 	if abort {
-		args := append([]string{"restore", "--source=" + state.Head, "--staged", "--worktree", "--"}, state.Paths...)
-		if _, err := command(ctx, dir, "git", args...); err != nil {
+		if err := restorePending(ctx, dir, state.Head, state.Paths); err != nil {
 			return "", err
 		}
-		return "Upgrade aborted", clearPending(ctx, dir)
+		return "Upgrade aborted", clearPending(ctx, dir, state)
+	}
+	if state.Verified != "" {
+		return publishPending(ctx, dir, state)
+	}
+	if state.Exposing {
+		if err := exposePending(ctx, dir, &state); err != nil {
+			return "", err
+		}
+		return "", &Error{Code: 4, Err: errors.New("pending conflicts restored; resolve before continuing")}
 	}
 	for _, p := range state.Conflicts {
 		data, e := fs.ReadFile(os.DirFS(dir), p)
@@ -317,15 +403,12 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 	if !bytes.Equal(before, now) {
 		return "", pre(errors.New("resolution changed during gate"))
 	}
-	// First restore only the pending changes. A fast-forward refuses to overwrite
-	// unrelated work. Reapply the verified resolution if publication is refused.
-	restore := append([]string{"restore", "--source=" + head, "--staged", "--worktree", "--"}, state.Paths...)
-	if _, err := command(ctx, dir, "git", restore...); err != nil {
+	if err := pinCommit(ctx, dir, commit); err != nil {
 		return "", err
 	}
-	if _, err := command(ctx, dir, "git", "merge", "--ff-only", commit); err != nil {
-		_, e := command(ctx, dir, "git", "apply", "--index", patch)
-		return "", errors.Join(err, e)
+	state.Verified = commit
+	if err := savePending(ctx, dir, state); err != nil {
+		return "", err
 	}
-	return "Upgraded to " + catalog.Current, clearPending(ctx, dir)
+	return publishPending(ctx, dir, state)
 }
