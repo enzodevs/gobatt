@@ -13,6 +13,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ripgrep
       - run: npm install --global pnpm@11.17.0
       - run: scripts/install-tools.sh "$RUNNER_TEMP/gobatt-tools"
       - run: scripts/check.sh
