@@ -254,3 +254,37 @@ func TestCommandPhasesAndFailureLog(t *testing.T) {
 		t.Fatalf("progress: %s", progress.String())
 	}
 }
+
+func TestArchivedGateTreatsEnvAsData(t *testing.T) {
+	dir := t.TempDir()
+	m := Manifest{Module: "example.test/archive", App: "archive", Version: catalog.Version, Lockset: "2026.11.2"}
+	files, err := catalog.Render(m.Module, m.App, m.Lockset, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range files {
+		if err := write(dir, path, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := saveManifest(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, ".env", []byte("CHAT_SYSTEM_PROMPT=$(touch evaluated)\nexit 0\n")); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\ntouch compose-ran\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := Check(t.Context(), dir); Code(err) != 3 {
+		t.Fatalf("expected deliberate compose failure: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "compose-ran")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "evaluated")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+}

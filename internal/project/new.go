@@ -156,10 +156,56 @@ func generate(ctx context.Context, dir string) error {
 }
 
 func gate(ctx context.Context, dir string) error {
-	if _, err := command(ctx, dir, "scripts/check.sh"); err != nil {
+	m, err := load(dir)
+	if err != nil {
+		return err
+	}
+	if m.Lockset == "2026.11.1" || m.Lockset == "2026.11.2" {
+		err = archivedGate(ctx, dir, m)
+	} else {
+		_, err = command(ctx, dir, "scripts/check.sh")
+	}
+	if err != nil {
 		return &Error{Code: 3, Err: err}
 	}
 	return nil
+}
+
+// Keep the recorded gate and tool pins for pre-release checkouts. The archived
+// check and e2e scripts both sourced dotenv. Replace their loading step before
+// execution, leaving the owner's files and the archived checksum inventory intact.
+func archivedGate(ctx context.Context, dir string, m Manifest) (err error) {
+	order, err := ordered(m)
+	if err != nil {
+		return err
+	}
+	files, err := catalog.Render(m.Module, m.App, m.Lockset, order)
+	if err != nil {
+		return err
+	}
+	temp, err := os.MkdirTemp("", "gobatt-archived-gate-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
+	env, err := catalog.Files.ReadFile("core/scripts/gate-env.py")
+	if err != nil {
+		return err
+	}
+	if err := write(temp, "env.py", env); err != nil {
+		return err
+	}
+	script := strings.NewReplacer(
+		`cd "$(dirname "$0")/.." || exit 2`, "", // command already runs in the project.
+		"set -a; source .env.example; source .env; set +a", "",
+		"docker compose ", "docker compose --env-file /dev/null ",
+		"if ! scripts/e2e.sh;", "if ! go test -count=1 ./tests/e2e;",
+	).Replace(string(files["scripts/check.sh"]))
+	if err := write(temp, "check.sh", []byte(script)); err != nil {
+		return err
+	}
+	_, err = command(ctx, dir, "python3", "-I", filepath.Join(temp, "env.py"), "bash", filepath.Join(temp, "check.sh"))
+	return err
 }
 
 func gitCommit(ctx context.Context, dir, message string) error {
