@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+ "errors"
+ "strings"
 )
 
 func TestSignedDelivery(t *testing.T) {
@@ -41,7 +43,7 @@ func TestSignedDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("WEBHOOK_DELIVERY_URL", dest.URL)
+	t.Setenv("WEBHOOK_DELIVERY_URL", dest.URL+"/callback?access=sensitive")
 	t.Setenv("WEBHOOK_DELIVERY_SECRET", key)
 	j, err := jobs.New(database, slog.Default())
 	if err != nil {
@@ -73,8 +75,11 @@ func TestSignedDelivery(t *testing.T) {
 	if err := s.configureDelivery(); err != nil { t.Fatal(err) }
 	s.client.Transport = replacement.Client().Transport
 	if err := worker.Work(ctx, job); err == nil || replacementCalls != 0 { t.Fatal("queued message reached replacement",err) }
-	s.cfg.DeliveryURL = dest.URL
+	s.cfg.DeliveryURL = dest.URL+"/callback?access=sensitive"
 	if err := s.configureDelivery(); err != nil { t.Fatal(err) }
+	s.client.Transport = dest.Client().Transport
+	s.client.Transport = brokenTransport{}
+	if err:=worker.Work(ctx,job); err==nil || strings.Contains(err.Error(),"sensitive") || !strings.Contains(err.Error(),id.String()) { t.Fatal("unsafe transport diagnostic",err) }
 	s.client.Transport = dest.Client().Transport
 	for range 2 {
 		if err := worker.Work(ctx, job); err != nil {
@@ -85,3 +90,6 @@ func TestSignedDelivery(t *testing.T) {
 		t.Fatal("unstable or repeated delivery")
 	}
 }
+
+type brokenTransport struct{}
+func (brokenTransport) RoundTrip(*http.Request)(*http.Response,error){return nil,errors.New("network failure")}

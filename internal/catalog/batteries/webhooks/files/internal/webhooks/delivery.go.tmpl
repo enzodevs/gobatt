@@ -83,7 +83,7 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryArgs])
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.DeliveryURL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return fmt.Errorf("webhook delivery %s: invalid request", id)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(standard.HeaderWebhookID, id.String())
@@ -91,10 +91,10 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryArgs])
 	req.Header.Set(standard.HeaderWebhookSignature, sig)
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("deliver webhook: %w", err)
+		return fmt.Errorf("webhook delivery %s: transport failed", id)
 	}
 	if err := resp.Body.Close(); err != nil {
-		return err
+		return fmt.Errorf("webhook delivery %s: response close failed", id)
 	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("destination returned HTTP %d", resp.StatusCode)
