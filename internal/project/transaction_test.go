@@ -327,3 +327,35 @@ func TestOnlyReservedServiceIdentitiesAreCleaned(t *testing.T) {
 		}
 	}
 }
+
+func TestRegenerationPreservesAdopterSource(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/owner", nil); err != nil {
+		t.Fatal(err)
+	}
+	const hook = "cmd/server/app.go"
+	local := []byte("package main\n\n// local hook\n")
+	if err := write(dir, hook, local); err != nil {
+		t.Fatal(err)
+	}
+	bin := strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0]
+	// Simulate a formatter rewriting a file covered by its argument list.
+	formatter := `#!/bin/sh
+shift
+if [ "$#" -eq 0 ]; then echo reformatted >cmd/server/app.go; fi
+for path do
+ case "$path" in .|./...|cmd|cmd/server|cmd/server/app.go) echo reformatted >cmd/server/app.go ;; esac
+done
+`
+	if err := os.WriteFile(filepath.Join(bin, "golangci-lint"), []byte(formatter), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := regenerate(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, hook))
+	if err != nil || string(got) != string(local) {
+		t.Fatalf("formatter overwrote adopter hook: %q %v", got, err)
+	}
+}

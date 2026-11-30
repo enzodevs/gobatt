@@ -625,7 +625,19 @@ func regenerate(ctx context.Context, dir string) error {
 			}
 		}
 	}
-	return generate(ctx, dir)
+	// Pristine templates are formatted during generation. In an existing project
+	// keep the adopter's composition hook outside both formatter passes.
+	serverFiles, err := fs.Glob(os.DirFS(dir), "cmd/server/*.go")
+	if err != nil {
+		return err
+	}
+	formatPaths := []string{"internal", "tests", "cmd/migrate"}
+	for _, p := range serverFiles {
+		if p != "cmd/server/app.go" {
+			formatPaths = append(formatPaths, p)
+		}
+	}
+	return generate(ctx, dir, formatPaths...)
 }
 
 func downReview(dir, name string) error {

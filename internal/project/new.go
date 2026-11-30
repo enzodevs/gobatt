@@ -140,7 +140,7 @@ func saveManifest(dir string, m Manifest) error {
 	return write(dir, "gobatt.toml", data)
 }
 
-func generate(ctx context.Context, dir string) error {
+func generate(ctx context.Context, dir string, formatPaths ...string) error {
 	if _, err := fs.Stat(os.DirFS(dir), "tools/reducer/package.json"); err == nil {
 		if _, e := command(ctx, dir, "pnpm", "--dir", "tools/reducer", "install", "--frozen-lockfile"); e != nil {
 			return e
@@ -149,7 +149,8 @@ func generate(ctx context.Context, dir string) error {
 		return err
 	}
 
-	for _, args := range [][]string{{"sqlc", "generate"}, {"go", "mod", "tidy"}, {"pnpm", "--dir", "tools/schema", "install", "--frozen-lockfile"}, {"scripts/gen.sh"}, {"golangci-lint", "fmt"}, {"golangci-lint", "fmt"}} {
+	format := append([]string{"golangci-lint", "fmt"}, formatPaths...)
+	for _, args := range [][]string{{"sqlc", "generate"}, {"go", "mod", "tidy"}, {"pnpm", "--dir", "tools/schema", "install", "--frozen-lockfile"}, {"scripts/gen.sh"}, format, format} {
 		if _, err := command(ctx, dir, args[0], args[1:]...); err != nil {
 			return err
 		}
