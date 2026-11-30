@@ -10,6 +10,6 @@ interacts = ["mail"]
 modules = ["github.com/riverqueue/river", "github.com/riverqueue/river/riverdriver/riverpgxv5"]
 extensions = []
 compose = ""
-env = ["WORKER_IN_SERVER"]
+env = ["WORKER_IN_SERVER","JOB_CONCURRENCY"]
 managed_blocks = ["agents", "env", "required"]
 e2e = ["TestWorkerConfiguration"]

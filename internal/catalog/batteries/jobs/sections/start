@@ -1,1 +1,1 @@
-if jobService.Enabled {if err:=jobService.Client.Start(ctx);err!=nil{return err};defer func(){c,cancel:=context.WithTimeout(context.WithoutCancel(ctx),10*time.Second);defer cancel();err=errors.Join(err,jobService.Client.Stop(c))}()}
+if jobService.Enabled && jobService.HasWorkers() {if err:=jobService.Client.Start(ctx);err!=nil{return err};defer func(){c,cancel:=context.WithTimeout(context.WithoutCancel(ctx),10*time.Second);defer cancel();err=errors.Join(err,jobService.Client.Stop(c))}()}

@@ -87,8 +87,8 @@ func NewWithOptions(pool *pgxpool.Pool,jobService *jobs.Service,options Options)
 	if cfg.APIKey != "" {
 		s.intents = stripe.NewClient(cfg.APIKey).V1PaymentIntents
 	}
-	river.AddWorker(jobService.Workers, &IntentWorker{service: s})
-	river.AddWorker(jobService.Workers, &EventWorker{pool:pool,handle:options.Handle})
+	jobs.AddWorker(jobService, &IntentWorker{service: s})
+	jobs.AddWorker(jobService, &EventWorker{pool:pool,handle:options.Handle})
 	return s, nil
 }
 func (s *Service) verify(body []byte, r *http.Request) (string,string,string,error){

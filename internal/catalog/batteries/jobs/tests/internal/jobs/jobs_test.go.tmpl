@@ -22,7 +22,14 @@ func TestWorkerConfiguration(t *testing.T) {
 	if service.Enabled {
 		t.Fatal("WORKER_IN_SERVER=false enabled the worker")
 	}
-	t.Setenv("WORKER_IN_SERVER", "invalid")
+	for _,tc:=range []struct{raw string;want int}{{"4",4},{"17",17},{"0",0},{"-1",0},{"10001",0},{"bad",0}}{
+ t.Setenv("JOB_CONCURRENCY",tc.raw)
+ cfg,err:=Load()
+ if (err==nil)!=(tc.want>0) || (err==nil && cfg.Concurrency!=tc.want){t.Fatalf("concurrency %q: %d %v",tc.raw,cfg.Concurrency,err)}
+ }
+ t.Setenv("JOB_CONCURRENCY","4")
+ if service.HasWorkers(){t.Fatal("jobs alone registered a worker")}
+ t.Setenv("WORKER_IN_SERVER", "invalid")
 	if _, err := New(pool, slog.Default()); err == nil {
 		t.Fatal("invalid worker configuration accepted")
 	}
