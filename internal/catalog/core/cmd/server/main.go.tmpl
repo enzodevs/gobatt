@@ -59,13 +59,19 @@ func register(mux *http.ServeMux) huma.API {
 	return api
 }
 
+func registerCore(api huma.API, accounts *auth.Service, tenants tenancy.Service, options appOptions) {
+    accounts.Register(api)
+    if !options.HideWorkspaceRoutes {tenants.Register(api)}
+}
+
 func run(ctx context.Context, log *slog.Logger, args []string) (err error) {
  mux:=http.NewServeMux()
  api:=register(mux)
+ options := appOptions{}
+ configure(&options)
  rawContracts(api)
  if len(args)>0 && args[0]=="openapi"{
- (&auth.Service{}).Register(api)
- (tenancy.Service{}).Register(api)
+ registerCore(api,&auth.Service{},tenancy.Service{},options)
  contracts(api)
  return json.NewEncoder(os.Stdout).Encode(api.OpenAPI())
  }
@@ -76,7 +82,8 @@ func run(ctx context.Context, log *slog.Logger, args []string) (err error) {
  accounts:=auth.NewWithContext(ctx,pool,cfg.Secure)
  defer func(){shutdown,cancel:=context.WithTimeout(context.WithoutCancel(ctx),5*time.Second);defer cancel();err=errors.Join(err,accounts.Shutdown(shutdown))}()
  tenants:=tenancy.Service{Auth:accounts,Q:sqlc.New(pool)}
- accounts.Register(api);tenants.Register(api)
+ if options.Provision!=nil {accounts.Provision=options.Provision}
+ registerCore(api,accounts,tenants,options)
  mux.HandleFunc("GET /ready",func(w http.ResponseWriter,r *http.Request){if e:=pool.Ping(r.Context());e!=nil{http.Error(w,"database unavailable",http.StatusServiceUnavailable);return};w.WriteHeader(http.StatusNoContent)})
- return serveBatteries(ctx,log,mux,api,pool,accounts,tenants,cfg)
+ return serveBatteries(ctx,log,mux,api,pool,accounts,tenants,cfg,options)
 }

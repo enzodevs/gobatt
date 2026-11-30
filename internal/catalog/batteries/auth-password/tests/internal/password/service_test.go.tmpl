@@ -2,6 +2,9 @@ package password_test
 
 import (
 	"bytes"
+"context"
+"errors"
+"github.com/jackc/pgx/v5"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -92,7 +95,10 @@ func TestAccountLifecycle(t *testing.T) {
 	}
 	credentials := `{"email":"alice@example.test","password":"some-test-password"}`
 	call("/api/auth/resend-verification", "{}", 401)
-	call("/api/auth/register", credentials, 200)
+	s.Provision = func(context.Context, pgx.Tx, uuid.UUID) error {return errors.New("invitation required")}
+    call("/api/auth/register", credentials, 409)
+    s.Provision = auth.PersonalWorkspace
+    call("/api/auth/register", credentials, 200)
 	call("/api/auth/login", credentials, 200)
 	var acct struct {
 		ID uuid.UUID `json:"id"`

@@ -75,11 +75,7 @@ func (s *Service) register(ctx context.Context, in *Credentials) (*auth.AccountO
 		if e := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: u.ID, Encoded: encoded}); e != nil {
 			return e
 		}
-		ws, e := q.CreateWorkspace(ctx, "Personal")
-		if e != nil {
-			return e
-		}
-		if e := q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: ws.ID, UserID: u.ID}); e != nil {
+		if e := s.Provision(ctx,tx,u.ID); e != nil {
 			return e
 		}
 		_, e = s.Jobs.InsertTx(ctx, tx, EmailArgs{User: u.ID, Purpose: "verify"}, nil)

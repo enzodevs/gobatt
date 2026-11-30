@@ -18,7 +18,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type ProvisionFunc func(context.Context, pgx.Tx, uuid.UUID) error
+
+func PersonalWorkspace(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+    q := sqlc.New(tx)
+    workspace, err := q.CreateWorkspace(ctx, "Personal")
+    if err != nil {return err}
+    return q.AddMember(ctx,sqlc.AddMemberParams{WorkspaceID:workspace.ID,UserID:user})
+}
+
 type Service struct {
+    Provision ProvisionFunc
 	Pool     *pgxpool.Pool
 	Sessions *scs.SessionManager
 	Q        *sqlc.Queries
@@ -45,7 +55,7 @@ func NewWithContext(parent context.Context, p *pgxpool.Pool, secure bool) *Servi
 		},
 	}
 	ctx, cancel := context.WithCancel(parent)
-	service := &Service{Pool: p, Sessions: s, Q: sqlc.New(p), done: make(chan struct{}), stop: sync.OnceFunc(func() { cancel(); store.StopCleanup() })}
+	service := &Service{Provision:PersonalWorkspace,Pool: p, Sessions: s, Q: sqlc.New(p), done: make(chan struct{}), stop: sync.OnceFunc(func() { cancel(); store.StopCleanup() })}
 	go service.cleanup(ctx)
 	return service
 }

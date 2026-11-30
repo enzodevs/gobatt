@@ -143,11 +143,7 @@ func (s *Service) identity(ctx context.Context, subject, email string) (uuid.UUI
 		if e := q.VerifyUser(ctx, uid); e != nil {
 			return e
 		}
-		w, e := q.CreateWorkspace(ctx, "Personal")
-		if e != nil {
-			return e
-		}
-		return q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: w.ID, UserID: uid})
+		return s.Provision(ctx, tx, uid)
 	})
 	if err != nil {
 		return uuid.Nil, 0, fmt.Errorf("resolve identity: %w", err)

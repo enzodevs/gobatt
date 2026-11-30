@@ -2,6 +2,9 @@ package oidcauth_test
 
 import (
 	"crypto/rand"
+"context"
+"github.com/jackc/pgx/v5"
+"github.com/google/uuid"
 	"crypto/rsa"
 	"encoding/json"
 	"net/http"
@@ -62,6 +65,12 @@ func TestGoogleBinding(t *testing.T) {
 	})}
 	s := auth.New(pool, false)
 	defer s.Close()
+    provisions := 0
+    s.Provision = func(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+        provisions++
+        return auth.PersonalWorkspace(ctx,tx,user)
+    }
+    defer func(){if provisions!=1 {t.Errorf("provision calls = %d",provisions)}}()
 	routes := http.NewServeMux()
 	ctx := oidc.ClientContext(t.Context(), client)
 	if err := (&oidcauth.Service{Service: s}).Google(ctx, routes, oidcauth.Config{ClientID: "test", ClientSecret: "unused", PublicURL: "http://localhost"}); err != nil {
