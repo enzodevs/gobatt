@@ -15,9 +15,23 @@ import (
 	
 )
 
+func validateMigrationIDs(files fs.FS) error {
+ paths,err:=fs.Glob(files,"*/*.sql")
+ if err!=nil{return err}
+ seen:=make(map[int64]string,len(paths))
+ for _,path:=range paths{
+ id,err:=goose.NumericComponent(path)
+ if err!=nil{return fmt.Errorf("migration %s: %w",path,err)}
+ if prior,ok:=seen[id];ok{return fmt.Errorf("duplicate migration ID %d: %s and %s",id,prior,path)}
+ seen[id]=path
+ }
+ return nil
+}
+
 // Migrate bootstraps the extension before any connection requests vector codecs.
 func Migrate(ctx context.Context, url string) (err error) {
-	pool, err := pgxpool.New(ctx, url)
+	if err:=validateMigrationIDs(migrations.Files);err!=nil{return err}
+ pool, err := pgxpool.New(ctx, url)
 	if err != nil {
 		return fmt.Errorf("migration pool: %w", err)
 	}

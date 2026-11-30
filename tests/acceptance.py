@@ -282,6 +282,18 @@ def data(binary, core, scratch):
     print("migration resume, retained row and external consumer: passed", flush=True)
 
 
+def migration_collision(core, scratch):
+    app = clone(core, scratch / "duplicate-migration")
+    retained = app / "internal/db/migrations/retired/1_owner.sql"
+    retained.parent.mkdir()
+    retained.write_text("-- +goose Up\nSELECT 1;\n")
+    # No server is reachable. Validation must finish before any SQL connection.
+    out = run(["go", "run", "./cmd/migrate"], app, want=1,
+              env={"DATABASE_URL": "postgres://localhost:1/missing?connect_timeout=1"})
+    assert "core/00001_accounts.sql" in out and "retired/1_owner.sql" in out, out
+    print("duplicate migration in retained directory: rejected", flush=True)
+
+
 def doctor(binary, core, scratch):
     app = clone(core, scratch / "health")
     assert "gate integrity verified" in run([binary, "doctor"], app)
@@ -363,6 +375,7 @@ def suite(scratch):
     batteries = [b["name"] for b in entries if b["kind"] == "code"]
     new(binary, all_app, ["--with", ",".join(batteries)], limited=False)
     covered = {selection(app) for app in [core, rich, all_app]}
+    migration_collision(core, scratch)
     doctor(binary, core, scratch)
     tasks = [(lifecycle, (binary, core, b)) for b in batteries] + [
         (restore, (binary, core, scratch)),
