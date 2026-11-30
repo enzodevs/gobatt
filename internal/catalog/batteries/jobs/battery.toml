@@ -5,3 +5,11 @@ status = "ADOPT"
 summary = "River v0.51.2 (periodic = best effort)"
 license = "MPL-2.0 (unmodified dep)"
 requires = []
+conflicts = []
+interacts = ["mail"]
+modules = ["github.com/riverqueue/river", "github.com/riverqueue/river/riverdriver/riverpgxv5"]
+extensions = []
+compose = ""
+env = ["WORKER_IN_SERVER"]
+managed_blocks = ["env"]
+e2e = ["TestWorkerConfiguration"]

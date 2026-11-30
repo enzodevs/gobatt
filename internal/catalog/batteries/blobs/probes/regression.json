@@ -1,0 +1,6 @@
+{
+  "path": "internal/platform/blob/blob.go",
+  "old": "blob.OpenBucket(ctx, url)",
+  "new": "blob.OpenBucket(ctx, url+\"?unknown=1\")",
+  "test": "TestLocalBucket"
+}

@@ -1,0 +1,57 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/uistream"
+	sdk "github.com/firebase/genkit/go/ai"
+)
+
+func recordDecision(ctx context.Context, q *sqlc.Queries, in *Decision, d sqlc.DecideRow, result any) error {
+	row, err := q.LockAssistant(ctx, sqlc.LockAssistantParams{WorkspaceID: in.Workspace, ConversationID: in.Conversation, ID: d.MessageID})
+	if err != nil {
+		return fmt.Errorf("lock message: %w", err)
+	}
+	var ui []uistream.Frame
+	var model []*sdk.Message
+	if err := json.Unmarshal(row.Parts, &ui); err != nil {
+		return fmt.Errorf("decode UI: %w", err)
+	}
+	if err := json.Unmarshal(row.ModelMessages, &model); err != nil {
+		return fmt.Errorf("decode model history: %w", err)
+	}
+	found := false
+	for _, p := range ui {
+		if p["toolCallId"] != in.Body.Call || p["state"] != "approval-requested" || p["type"] != "tool-"+d.ToolName {
+			continue
+		}
+		found = true
+		p["state"] = "output-denied"
+		if in.Body.Approved {
+			p["state"] = "output-available"
+			p["output"] = result
+		}
+		p["approval"] = uistream.Frame{"id": in.Approval.String(), "approved": in.Body.Approved}
+		break
+	}
+	if !found {
+		return errors.New("missing original approval")
+	}
+	model = append(model, sdk.NewMessage(sdk.RoleTool, nil, sdk.NewToolResponsePart(&sdk.ToolResponse{Ref: d.ModelRef, Name: d.ToolName, Output: result})))
+	parts, err := json.Marshal(ui)
+	if err != nil {
+		return fmt.Errorf("encode UI: %w", err)
+	}
+	msgs, err := json.Marshal(model)
+	if err != nil {
+		return fmt.Errorf("encode model history: %w", err)
+	}
+	if err := q.UpdateAssistant(ctx, sqlc.UpdateAssistantParams{WorkspaceID: in.Workspace, ConversationID: in.Conversation, ID: d.MessageID, Parts: parts, ModelMessages: msgs}); err != nil {
+		return fmt.Errorf("save decision history: %w", err)
+	}
+	return nil
+}

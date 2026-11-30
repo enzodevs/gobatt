@@ -1,0 +1,106 @@
+package oidcauth_test
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/oidcauth"
+	"github.com/coreos/go-oidc/v3/oidc"
+	jose "github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+)
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func TestGoogleBinding(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var base, token string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		if e := json.NewEncoder(w).Encode(map[string]any{"issuer": "https://accounts.google.com", "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token", "jwks_uri": base + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}}); e != nil {
+			t.Error(e)
+		}
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if e := json.NewEncoder(w).Encode(map[string]string{"access_token": "test", "token_type": "Bearer", "id_token": token}); e != nil {
+			t.Error(e)
+		}
+	})
+	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		if e := json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, Algorithm: "RS256", Use: "sig"}}}); e != nil {
+			t.Error(e)
+		}
+	})
+	idp := httptest.NewServer(mux)
+	defer idp.Close()
+	base = idp.URL
+	dest, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		clone := r.Clone(r.Context())
+		clone.URL.Scheme = dest.Scheme
+		clone.URL.Host = dest.Host
+		return http.DefaultTransport.RoundTrip(clone)
+	})}
+	s := auth.New(pool, false)
+	defer s.Close()
+	routes := http.NewServeMux()
+	ctx := oidc.ClientContext(t.Context(), client)
+	if err := (&oidcauth.Service{Service: s}).Google(ctx, routes, oidcauth.Config{ClientID: "test", ClientSecret: "unused", PublicURL: "http://localhost"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"state", "nonce", "email", "success", "success"} {
+		session, e := s.Sessions.Load(ctx, "")
+		if e != nil {
+			t.Fatal(e)
+		}
+		start := httptest.NewRecorder()
+		routes.ServeHTTP(start, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google", nil))
+		loc, e := url.Parse(start.Header().Get("Location"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		values := loc.Query()
+		if values.Get("code_challenge_method") != "S256" {
+			t.Fatal("missing PKCE")
+		}
+		nonce, state := values.Get("nonce"), values.Get("state")
+		if mode == "nonce" {
+			nonce = "wrong"
+		}
+		if mode == "state" {
+			state = "wrong"
+		}
+		token, e = jwt.Signed(sign).Claims(map[string]any{"iss": "https://accounts.google.com", "aud": "test", "sub": "user-subject", "exp": time.Now().Add(time.Minute).Unix(), "nonce": nonce, "email": "oidc@example.test", "email_verified": mode != "email"}).Serialize()
+		if e != nil {
+			t.Fatal(e)
+		}
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google/callback?code=test&state="+state, nil))
+		want := http.StatusUnauthorized
+		if mode == "success" {
+			want = http.StatusSeeOther
+		}
+		if rec.Code != want {
+			t.Fatalf("%s: HTTP %d", mode, rec.Code)
+		}
+	}
+}

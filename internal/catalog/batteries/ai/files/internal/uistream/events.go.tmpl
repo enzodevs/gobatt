@@ -1,0 +1,150 @@
+package uistream
+
+type Start struct{ MessageID string }
+
+func (s *Stream) Start(v Start) error { return s.send("start", Frame{"messageId": v.MessageID}) }
+
+type TextStart struct{ ID string }
+
+func (s *Stream) TextStart(v TextStart) error { return s.send("text-start", Frame{"id": v.ID}) }
+
+type TextDelta struct {
+	ID    string
+	Delta string
+}
+
+func (s *Stream) TextDelta(v TextDelta) error {
+	return s.send("text-delta", Frame{"id": v.ID, "delta": v.Delta})
+}
+
+type TextEnd struct{ ID string }
+
+func (s *Stream) TextEnd(v TextEnd) error { return s.send("text-end", Frame{"id": v.ID}) }
+
+type ReasoningStart struct{ ID string }
+
+func (s *Stream) ReasoningStart(v ReasoningStart) error {
+	return s.send("reasoning-start", Frame{"id": v.ID})
+}
+
+type ReasoningDelta struct {
+	ID    string
+	Delta string
+}
+
+func (s *Stream) ReasoningDelta(v ReasoningDelta) error {
+	return s.send("reasoning-delta", Frame{"id": v.ID, "delta": v.Delta})
+}
+
+type ReasoningEnd struct{ ID string }
+
+func (s *Stream) ReasoningEnd(v ReasoningEnd) error {
+	return s.send("reasoning-end", Frame{"id": v.ID})
+}
+
+type StartStep struct{}
+
+func (s *Stream) StartStep(v StartStep) error { return s.send("start-step", Frame{}) }
+
+type FinishStep struct{}
+
+func (s *Stream) FinishStep(v FinishStep) error { return s.send("finish-step", Frame{}) }
+
+type ToolInputStart struct {
+	Call string
+	Name string
+}
+
+func (s *Stream) ToolInputStart(v ToolInputStart) error {
+	return s.send("tool-input-start", Frame{"toolCallId": v.Call, "toolName": v.Name})
+}
+
+type ToolInputDelta struct {
+	Call  string
+	Delta string
+}
+
+func (s *Stream) ToolInputDelta(v ToolInputDelta) error {
+	return s.send("tool-input-delta", Frame{"toolCallId": v.Call, "inputTextDelta": v.Delta})
+}
+
+type ToolInputAvailable struct {
+	Call  string
+	Name  string
+	Input any
+}
+
+func (s *Stream) ToolInputAvailable(v ToolInputAvailable) error {
+	return s.send("tool-input-available", Frame{"toolCallId": v.Call, "toolName": v.Name, "input": v.Input})
+}
+
+type ToolOutputAvailable struct {
+	Call   string
+	Output any
+}
+
+func (s *Stream) ToolOutputAvailable(v ToolOutputAvailable) error {
+	return s.send("tool-output-available", Frame{"toolCallId": v.Call, "output": v.Output})
+}
+
+type ToolOutputError struct {
+	Call      string
+	ErrorText string
+}
+
+func (s *Stream) ToolOutputError(v ToolOutputError) error {
+	return s.send("tool-output-error", Frame{"toolCallId": v.Call, "errorText": v.ErrorText})
+}
+
+type ToolOutputDenied struct{ Call string }
+
+func (s *Stream) ToolOutputDenied(v ToolOutputDenied) error {
+	return s.send("tool-output-denied", Frame{"toolCallId": v.Call})
+}
+
+type ToolApprovalRequest struct {
+	Call     string
+	Approval string
+}
+
+func (s *Stream) ToolApprovalRequest(v ToolApprovalRequest) error {
+	return s.send("tool-approval-request", Frame{"toolCallId": v.Call, "approvalId": v.Approval})
+}
+
+type SourceDocument struct {
+	ID        string
+	Title     string
+	MediaType string
+}
+
+func (s *Stream) SourceDocument(v SourceDocument) error {
+	return s.send("source-document", Frame{"sourceId": v.ID, "title": v.Title, "mediaType": v.MediaType})
+}
+
+type SourceURL struct {
+	ID  string
+	URL string
+}
+
+func (s *Stream) SourceURL(v SourceURL) error {
+	return s.send("source-url", Frame{"sourceId": v.ID, "url": v.URL})
+}
+
+type Data struct {
+	Name  string
+	Value any
+}
+
+func (s *Stream) Data(v Data) error { return s.send("data-"+v.Name, Frame{"data": v.Value}) }
+
+type Error struct{ Text string }
+
+func (s *Stream) Error(v Error) error { return s.send("error", Frame{"errorText": v.Text}) }
+
+type Finish struct{ Reason string }
+
+func (s *Stream) Finish(v Finish) error { return s.send("finish", Frame{"finishReason": v.Reason}) }
+
+type Abort struct{ Reason string }
+
+func (s *Stream) Abort(v Abort) error { return s.send("abort", Frame{"reason": v.Reason}) }

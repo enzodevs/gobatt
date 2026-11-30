@@ -1,0 +1,6 @@
+{
+  "path": "internal/password/password.go",
+  "old": "return ok, ok && p != current",
+  "new": "return ok, false",
+  "test": "TestPasswordPolicy"
+}

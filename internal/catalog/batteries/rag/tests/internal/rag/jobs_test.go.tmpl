@@ -1,0 +1,87 @@
+package rag
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"example.com/stack/internal/ai"
+
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/blob"
+	"example.com/stack/internal/tenancy"
+	"example.com/stack/internal/testdb"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+)
+
+var database *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { database = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+func TestRealPDF(t *testing.T) {
+	ctx := t.Context()
+	q := sqlc.New(database)
+	w, err := q.CreateWorkspace(ctx, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := blob.Open(ctx, "file://"+t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := b.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	pdf, err := os.ReadFile("testdata/mascot.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := uuid.NewString()
+	if err := b.WriteAll(ctx, key, pdf, nil); err != nil {
+		t.Fatal(err)
+	}
+	d, err := q.AddDocument(ctx, sqlc.AddDocumentParams{WorkspaceID: w.ID, ID: uuid.New(), Title: "mascot.pdf", BlobKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tika := os.Getenv("TIKA_URL")
+	if tika == "" {
+		tika = "http://127.0.0.1:9998"
+	}
+	svc := Service{Pool: database, Tenants: tenancy.Service{Q: q}, Models: ai.New(ctx, ai.Config{Fake: true}), Tika: tika, Bucket: b}
+	worker := Worker{Service: &svc}
+	job := &river.Job[Args]{Args: Args{w.ID, d.ID, 1}}
+	for range 2 {
+		if err := worker.Work(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := svc.Search(ctx, w.ID, "mascot")
+	if err != nil || len(res) != 1 || !strings.Contains(res[0].Text, "purple otter") || res[0].Location != "page 1" {
+		t.Fatalf("sources: %+v %v", res, err)
+	}
+	res, err = svc.Search(ctx, uuid.New(), "mascot")
+	if err != nil || len(res) != 0 {
+		t.Fatal("retrieval escaped workspace", res, err)
+	}
+	var src, chunk string
+	var start, end int
+	if err := database.QueryRow(ctx, `SELECT d.extracted,c.start_byte,c.end_byte,c.body FROM chunks c JOIN documents d ON (d.workspace_id,d.id,d.revision)=(c.workspace_id,c.document_id,c.revision) WHERE c.workspace_id=$1`, w.ID).Scan(&src, &start, &end, &chunk); err != nil {
+		t.Fatal(err)
+	}
+	if src[start:end] != chunk {
+		t.Fatal("incorrect citation span")
+	}
+}

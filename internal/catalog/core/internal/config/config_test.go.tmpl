@@ -1,3 +1,16 @@
 package config
+
 import "testing"
-func TestProfile(t *testing.T){t.Setenv("DATABASE_URL","test");t.Setenv("PUBLIC_URL","http://localhost");t.Setenv("APP_PROFILE","production");if _,e:=Load();e==nil{t.Fatal("accepted insecure production URL")};t.Setenv("APP_PROFILE","local");if _,e:=Load();e!=nil{t.Fatal(e)}}
+
+func TestProfile(t *testing.T) {
+	t.Setenv("DATABASE_URL", "test")
+	t.Setenv("PUBLIC_URL", "http://localhost")
+	t.Setenv("APP_PROFILE", "production")
+	if _, e := Load(); e == nil {
+		t.Fatal("accepted insecure production URL")
+	}
+	t.Setenv("APP_PROFILE", "local")
+	if _, e := Load(); e != nil {
+		t.Fatal(e)
+	}
+}

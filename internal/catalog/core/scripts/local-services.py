@@ -14,10 +14,10 @@ def configure(root, env):
     sockets = []
     try:
         ports = {}
-        for key, default in [("POSTGRES", 5432), ("TIKA", 9998)]:
+        for key in ("POSTGRES", "TIKA"):
             explicit = env.get("GOBATT_" + key + "_PORT")
-            port = int(explicit) if explicit is not None else default
-            if not 1 <= port <= 65535:
+            port = int(explicit) if explicit is not None else 0
+            if explicit is not None and not 1 <= port <= 65535:
                 raise ValueError("invalid " + key + " port")
             sock = socket.socket()
             sockets.append(sock)

@@ -1,0 +1,50 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestWorkspaceToolScope(t *testing.T) {
+	m := New(t.Context(), Config{Fake: true})
+	a, b := uuid.New(), uuid.New()
+	rows := map[uuid.UUID]string{a: "first private row", b: "second private row"}
+	scope := Scope{Search: func(_ context.Context, w uuid.UUID, query string) ([]Source, error) {
+		return []Source{{Text: rows[w] + query}}, nil
+	}}
+	for w, want := range rows {
+		out, e := m.RunTool(Scoped(t.Context(), w, scope), "search_documents", map[string]any{"text": "same"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		var hits []Source
+		wire, e := json.Marshal(out)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e := json.Unmarshal(wire, &hits); e != nil || len(hits) != 1 || hits[0].Text != want+"same" {
+			t.Fatal("wrong tenant result", out)
+		}
+	}
+	if _, e := m.RunTool(t.Context(), "search_documents", ToolInput{"same"}); e == nil {
+		t.Fatal("unscoped lookup succeeded")
+	}
+	if _, e := m.RunTool(t.Context(), "save_memory", ToolInput{"private"}); e == nil {
+		t.Fatal("direct action execution")
+	}
+}
+
+func TestFakeEmbeddingAndAllowlist(t *testing.T) {
+	m := New(t.Context(), Config{Fake: true, Models: []string{"ok"}})
+	v, e := m.Embed(t.Context(), []string{"one", "one", "two"})
+	if e != nil || len(v) != 3 || len(v[0]) != Dimensions || !slices.Equal(v[0], v[1]) || slices.Equal(v[1], v[2]) {
+		t.Fatal("fake embedding mismatch", e)
+	}
+	if !m.Allowed("ok") || m.Allowed("other") {
+		t.Fatal("allowlist ignored")
+	}
+}

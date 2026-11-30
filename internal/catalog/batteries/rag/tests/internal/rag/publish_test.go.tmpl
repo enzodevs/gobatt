@@ -1,0 +1,142 @@
+package rag
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/ai"
+
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/blob"
+	"example.com/stack/internal/tenancy"
+	"github.com/google/uuid"
+	"github.com/pgvector/pgvector-go"
+	"github.com/riverqueue/river"
+)
+
+type pausedEmbed struct {
+	entered chan struct{}
+	release chan struct{}
+	m       *ai.Models
+}
+
+func (p pausedEmbed) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	close(p.entered)
+	select {
+	case <-p.release:
+		return p.m.Embed(ctx, texts)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestDeleteWhileEmbedding(t *testing.T) {
+	ctx := t.Context()
+	q := sqlc.New(database)
+	w, e := q.CreateWorkspace(ctx, "race")
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := blob.Open(ctx, "file://"+t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() {
+		if e := b.Close(); e != nil {
+			t.Error(e)
+		}
+	})
+	key := uuid.NewString()
+	pdf, e := os.ReadFile("testdata/mascot.pdf")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := b.WriteAll(ctx, key, pdf, nil); e != nil {
+		t.Fatal(e)
+	}
+	d, e := q.AddDocument(ctx, sqlc.AddDocumentParams{ID: uuid.New(), WorkspaceID: w.ID, Title: "race", BlobKey: key})
+	if e != nil {
+		t.Fatal(e)
+	}
+	m := pausedEmbed{make(chan struct{}), make(chan struct{}), ai.New(ctx, ai.Config{Fake: true})}
+	tika := os.Getenv("TIKA_URL")
+	if tika == "" {
+		tika = "http://127.0.0.1:9998"
+	}
+	worker := Worker{Service: &Service{Pool: database, Bucket: b, Models: m, Tika: tika, Tenants: tenancy.Service{Q: q}}}
+	job := &river.Job[Args]{Args: Args{w.ID, d.ID, 1}}
+	done := make(chan error, 1)
+	go func() { done <- worker.Work(ctx, job) }()
+	select {
+	case e := <-done:
+		t.Fatalf("worker stopped early: %v", e)
+	case <-m.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("embedding did not start")
+	}
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, e = q.DeleteDocument(short, sqlc.DeleteDocumentParams{WorkspaceID: w.ID, ID: d.ID, Revision: 1})
+	close(m.release)
+	if e != nil {
+		t.Fatal("delete blocked by remote embedding", e)
+	}
+	if e := <-done; e != nil {
+		t.Fatal("superseded publish should be no-op", e)
+	}
+}
+
+func TestSkewedRecall(t *testing.T) {
+	ctx := t.Context()
+	q := sqlc.New(database)
+	models := ai.New(ctx, ai.Config{Fake: true})
+	vs, e := models.Embed(ctx, []string{"near", "distant"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	var scope uuid.UUID
+	var scopedDoc uuid.UUID
+	for i, count := range []int{7, 150} {
+		w, e := q.CreateWorkspace(ctx, uuid.NewString())
+		if e != nil {
+			t.Fatal(e)
+		}
+		d, e := q.AddDocument(ctx, sqlc.AddDocumentParams{WorkspaceID: w.ID, ID: uuid.New(), Title: "source", BlobKey: uuid.NewString()})
+		if e != nil {
+			t.Fatal(e)
+		}
+		v := vs[0]
+		if i == 0 {
+			scope = w.ID
+			scopedDoc = d.ID
+			v = vs[1]
+		}
+		if _, e := database.Exec(ctx, "UPDATE documents SET status='ready' WHERE workspace_id=$1 AND id=$2", w.ID, d.ID); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := database.Exec(ctx, "INSERT INTO chunks SELECT $1::uuid,$2::uuid,1,n,'section',0,1,'x',$3::halfvec FROM generate_series(1,$4::int)n", w.ID, d.ID, pgvector.NewHalfVector(v), count); e != nil {
+			t.Fatal(e)
+		}
+	}
+	s := Service{Pool: database, Models: models}
+	res, e := s.Search(ctx, scope, "near")
+	if e != nil || len(res) != 5 {
+		t.Fatal("underfilled top-k", res, e)
+	}
+	for i, r := range res {
+		if r.ID != scopedDoc.String()+":1:"+string(rune('1'+i)) {
+			t.Fatal("not exact ordered scoped result", r.ID)
+		}
+	}
+	var plan json.RawMessage
+	if e := database.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+scopedSearch, scope, pgvector.NewHalfVector(vs[0])).Scan(&plan); e != nil {
+		t.Fatal(e)
+	}
+	if !strings.Contains(string(plan), "CTE Scan") || strings.Contains(string(plan), "chunks_cosine") {
+		t.Fatal("global HNSW used before tenant filtering")
+	}
+}

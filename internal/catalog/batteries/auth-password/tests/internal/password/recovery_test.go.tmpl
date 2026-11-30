@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"example.com/stack/internal/auth"
-"example.com/stack/internal/password"
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/password"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -27,7 +27,7 @@ func TestConcurrentRecovery(t *testing.T) {
 	s := auth.New(pool, false)
 	defer s.Close()
 	mux := http.NewServeMux()
-	password.New(s,nil).Register(humago.New(mux, huma.DefaultConfig("test", "1")))
+	password.New(s, nil).Register(humago.New(mux, huma.DefaultConfig("test", "1")))
 	tokens := []string{"grant-one", "grant-two"}
 	for _, token := range tokens {
 		digest := sha256.Sum256([]byte(token))

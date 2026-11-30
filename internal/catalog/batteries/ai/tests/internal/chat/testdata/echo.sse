@@ -1,0 +1,24 @@
+data: {"type": "start", "messageId": "m"}
+
+data: {"type": "start-step"}
+
+data: {"type": "tool-input-available", "toolCallId": "c", "toolName": "echo", "input": {"text": "test echo"}}
+
+data: {"type": "tool-output-available", "toolCallId": "c", "output": "test echo"}
+
+data: {"type": "finish-step"}
+
+data: {"type": "start-step"}
+
+data: {"type": "text-start", "id": "p"}
+
+data: {"type": "text-delta", "id": "p", "delta": "I checked the tool result."}
+
+data: {"type": "text-end", "id": "p"}
+
+data: {"type": "finish-step"}
+
+data: {"type": "finish", "finishReason": "stop"}
+
+data: [DONE]
+

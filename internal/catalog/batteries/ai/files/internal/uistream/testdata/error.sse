@@ -1,0 +1,8 @@
+data: {"messageId":"m","type":"start"}
+
+data: {"type":"start-step"}
+
+data: {"errorText":"Could not complete the turn","type":"error"}
+
+data: [DONE]
+

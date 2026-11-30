@@ -1,0 +1,202 @@
+package chat
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/google/go-cmp/cmp"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	sdk "github.com/firebase/genkit/go/ai"
+
+	"example.com/stack/internal/ai"
+	"example.com/stack/internal/auth"
+
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/tenancy"
+	"example.com/stack/internal/testdb"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var database *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { database = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+func TestFakeStream(t *testing.T) {
+	ctx := t.Context()
+	q := sqlc.New(database)
+	a := auth.New(database, false)
+	t.Cleanup(a.Close)
+	u, err := q.CreateUser(ctx, "chat@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := q.CreateWorkspace(ctx, "chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: w.ID, UserID: u.ID}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := q.CreateConversation(ctx, sqlc.CreateConversationParams{WorkspaceID: w.ID, Title: "thread"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, err = a.Sessions.Load(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Sessions.Put(ctx, "uid", u.ID.String())
+	svc := Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Default: "allowed", Models: ai.New(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})}
+	call := func(text string) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"id":%q,"workspace":%q,"requestId":%q,"text":%q}`, c.ID, w.ID, text, text)
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/chat", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		svc.Stream(rec, r)
+		return rec.Body.String()
+	}
+	reduce := func(wire string) {
+		t.Helper()
+		rows, e := q.History(ctx, sqlc.HistoryParams{WorkspaceID: w.ID, ConversationID: c.ID})
+		if e != nil {
+			t.Fatal(e)
+		}
+		last := rows[len(rows)-1]
+		checkReducer(ctx, t, wire, last)
+	}
+	first := call("test echo")
+	reduce(first)
+	expected, e := os.ReadFile("testdata/echo.parts.json")
+	if e != nil {
+		t.Fatal(e)
+	}
+	history, e := q.History(ctx, sqlc.HistoryParams{WorkspaceID: w.ID, ConversationID: c.ID})
+	if e != nil {
+		t.Fatal(e)
+	}
+	var actual, want []map[string]any
+	if e = json.Unmarshal(history[len(history)-1].Parts, &actual); e != nil {
+		t.Fatal(e)
+	}
+	if e = json.Unmarshal(expected, &want); e != nil {
+		t.Fatal(e)
+	}
+	for _, part := range actual {
+		if id, ok := part["toolCallId"].(string); ok {
+			if _, e := uuid.Parse(id); e != nil {
+				t.Fatal(e)
+			}
+			part["toolCallId"] = "c"
+		}
+	}
+	if diff := cmp.Diff(want, actual); diff != "" {
+		t.Fatalf("persisted parts differ from reducer golden: %s", diff)
+	}
+	for _, v := range []string{"text-delta", "tool-input-available", "tool-output-available", "[DONE]"} {
+		if !strings.Contains(first, v) {
+			t.Fatalf("missing %s: %s", v, first)
+		}
+	}
+	if repeated := call("test echo"); strings.Contains(repeated, "text-delta") {
+		t.Fatal("duplicate submission generated again")
+	}
+	second := call("save a note")
+	reduce(second)
+	if !strings.Contains(second, "tool-approval-request") {
+		t.Fatal(second)
+	}
+	if follow := call("premature follow-up"); strings.Contains(follow, "text-delta") {
+		t.Fatal("unsettled tool admitted follow-up")
+	}
+	var id uuid.UUID
+	var ref string
+	if err := database.QueryRow(ctx, "SELECT id,tool_call_id FROM approvals WHERE workspace_id=$1 AND user_id=$2", w.ID, u.ID).Scan(&id, &ref); err != nil {
+		t.Fatal(err)
+	}
+	path := ConversationPath{Workspace: w.ID, Conversation: c.ID}
+	d := Decision{ConversationPath: path, Approval: id}
+	d.Body.Approved = true
+	d.Body.Call = ref
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { _, e := svc.decide(ctx, &d); results <- e }()
+	}
+	e1, e2 := <-results, <-results
+	if (e1 == nil) == (e2 == nil) {
+		t.Fatalf("one decision must win: %v %v", e1, e2)
+	}
+	rows, err := q.History(ctx, sqlc.HistoryParams{WorkspaceID: w.ID, ConversationID: c.ID})
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("history length %d: %v", len(rows), err)
+	}
+	var turns int
+	if err := database.QueryRow(ctx, "SELECT count(*) FROM turns WHERE workspace_id=$1 AND conversation_id=$2", w.ID, c.ID).Scan(&turns); err != nil || turns != 2 {
+		t.Fatalf("turn attempts %d: %v", turns, err)
+	}
+	if e := q.SetInstructions(ctx, sqlc.SetInstructionsParams{ID: w.ID, Instructions: "Use short examples"}); e != nil {
+		t.Fatal(e)
+	}
+	probe := turn{s: &svc, input: request{Workspace: w.ID, ID: c.ID}}
+	if e := probe.load(ctx, "follow-up"); e != nil || probe.history[0].Role != sdk.RoleSystem || !strings.Contains(probe.history[0].Text(), "Use short examples") || !strings.Contains(probe.history[0].Text(), "Proposed note") {
+		t.Fatal("approved memory or instructions absent", e)
+	}
+	if n, e := q.Forget(ctx, sqlc.ForgetParams{WorkspaceID: w.ID, ID: id}); n != 1 || e != nil {
+		t.Fatal("forget", n, e)
+	}
+	probe.history = nil
+	if e := probe.load(ctx, "after forget"); e != nil || strings.Contains(probe.history[0].Text(), "Proposed note") {
+		t.Fatal("deleted memory in system prompt", e)
+	}
+	svc.Scope.Search = func(context.Context, uuid.UUID, string) ([]ai.Source, error) {
+		return []ai.Source{{ID: "chunk", Title: "Document", Location: "page 1", Text: "passage"}}, nil
+	}
+	reduce(call("which document?"))
+	svc.Default = "fake"
+	svc.Models = scripted{func(ctx context.Context, h []*sdk.Message, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
+		if h[len(h)-1].Role == sdk.RoleUser {
+			return toolResponse("echo"), nil
+		}
+		parts := []*sdk.Part{sdk.NewTextPart("visible first"), sdk.NewReasoningPart("reason second", nil)}
+		if e := cb(ctx, &sdk.ModelResponseChunk{Content: parts}); e != nil {
+			return nil, e
+		}
+		return &sdk.ModelResponse{Message: sdk.NewMessage(sdk.RoleModel, nil, parts...), FinishReason: sdk.FinishReasonLength}, nil
+	}}
+	mixed := call("mixed and truncated")
+	reduce(mixed)
+	if !strings.Contains(mixed, `"finishReason":"length"`) {
+		t.Fatal("lost provider termination")
+	}
+	var incomplete bool
+	if e := database.QueryRow(ctx, "SELECT incomplete FROM turns WHERE workspace_id=$1 AND submission=$2", w.ID, "mixed and truncated").Scan(&incomplete); e != nil || !incomplete {
+		t.Fatal("missing second-step usage reported as complete", e)
+	}
+}
+
+func checkReducer(ctx context.Context, t *testing.T, wire string, last sqlc.Message) {
+	t.Helper()
+	input, e := json.Marshal(map[string]any{"wire": wire, "stored": map[string]any{"id": last.ID, "role": last.Role, "parts": json.RawMessage(last.Parts)}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	cmd := exec.CommandContext(ctx, "node", "../../tools/reducer/check-reducer.mjs")
+	cmd.Stdin = bytes.NewReader(input)
+	if out, e := cmd.CombinedOutput(); e != nil {
+		t.Fatalf("pinned reducer: %v\n%s", e, out)
+	}
+}

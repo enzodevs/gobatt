@@ -1,0 +1,16 @@
+data: {"messageId":"m","type":"start"}
+
+data: {"type":"start-step"}
+
+data: {"input":{"text":"hello"},"toolCallId":"c","toolName":"search","type":"tool-input-available"}
+
+data: {"output":"result","toolCallId":"c","type":"tool-output-available"}
+
+data: {"mediaType":"text/plain","sourceId":"s","title":"Doc — page 1","type":"source-document"}
+
+data: {"type":"finish-step"}
+
+data: {"finishReason":"stop","type":"finish"}
+
+data: [DONE]
+

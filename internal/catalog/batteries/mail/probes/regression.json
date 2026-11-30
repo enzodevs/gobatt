@@ -1,0 +1,6 @@
+{
+  "path": "internal/platform/mail/mail.go",
+  "old": "+body)",
+  "new": "+\"empty\")",
+  "test": "TestDevelopmentMailbox"
+}

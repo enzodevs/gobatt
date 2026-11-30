@@ -21,7 +21,7 @@ if cmp -s "$G/golangci.yml" .golangci.yml; then step drift pass; else
 set -a; source .env; set +a
 export AI_FAKE=1
 unset GEMINI_API_KEY GEMINI_API_KEY_FILE
-if ! docker compose up -d --wait; then step compose fail; exit 1; fi
+if ! docker compose up -d --wait; then step compose fail; docker compose logs --tail 30; exit 1; fi
 if scripts/generated-drift.sh; then step generated pass; else step generated fail; fi
 
 # Every first-party .go file must be part of a package the gate builds (build tags,

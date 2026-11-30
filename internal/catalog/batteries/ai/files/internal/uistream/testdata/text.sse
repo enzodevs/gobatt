@@ -1,0 +1,16 @@
+data: {"messageId":"m","type":"start"}
+
+data: {"type":"start-step"}
+
+data: {"id":"p","type":"text-start"}
+
+data: {"delta":"hello","id":"p","type":"text-delta"}
+
+data: {"id":"p","type":"text-end"}
+
+data: {"type":"finish-step"}
+
+data: {"finishReason":"stop","type":"finish"}
+
+data: [DONE]
+

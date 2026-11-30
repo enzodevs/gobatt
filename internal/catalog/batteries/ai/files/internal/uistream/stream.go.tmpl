@@ -1,0 +1,52 @@
+// Package uistream translates application events into UI message stream v1 SSE.
+package uistream
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+)
+
+type Stream struct {
+	w     http.ResponseWriter
+	flush func() error
+}
+
+func Open(w http.ResponseWriter) *Stream {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("x-vercel-ai-ui-message-stream", "v1")
+	return &Stream{w, http.NewResponseController(w).Flush}
+}
+
+type Frame map[string]any
+
+func (s *Stream) send(kind string, fields Frame) error {
+	if fields == nil {
+		fields = Frame{}
+	}
+	fields["type"] = kind
+	b, err := json.Marshal(fields)
+	if err != nil {
+		return fmt.Errorf("marshal stream frame: %w", err)
+	}
+	if _, err = fmt.Fprintf(s.w, "data: %s\n\n", b); err != nil {
+		return fmt.Errorf("stream frame: %w", err)
+	}
+	if err := s.flush(); err != nil {
+		return fmt.Errorf("flush stream: %w", err)
+	}
+	return nil
+}
+
+func (s *Stream) Done() error {
+	if _, err := io.WriteString(s.w, "data: [DONE]\n\n"); err != nil {
+		return fmt.Errorf("terminate stream: %w", err)
+	}
+	if err := s.flush(); err != nil {
+		return fmt.Errorf("flush terminator: %w", err)
+	}
+	return nil
+}

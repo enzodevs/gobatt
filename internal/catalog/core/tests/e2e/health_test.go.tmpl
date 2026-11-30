@@ -19,4 +19,5 @@ func TestHTTP(t *testing.T){
  deadline:=time.Now().Add(15*time.Second)
  for {r,e:=client.Do(req);if e==nil{if e=r.Body.Close();e!=nil{t.Fatal(e)};if r.StatusCode!=tc.code{t.Fatalf("%s: %d",tc.path,r.StatusCode)};break};if time.Now().After(deadline){t.Fatal(e)};time.Sleep(50*time.Millisecond)}
  }
+@@e2e@@
 }

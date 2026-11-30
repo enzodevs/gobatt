@@ -1,0 +1,6 @@
+{
+  "path": "internal/oidcauth/google.go",
+  "old": "id.Nonce != nonce",
+  "new": "id.Nonce == nonce",
+  "test": "TestGoogleBinding"
+}

@@ -1,0 +1,22 @@
+package uistream
+
+import (
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestTypedEvents(t *testing.T) {
+	w := httptest.NewRecorder()
+	s := Open(w)
+	for _, e := range []error{s.ReasoningStart(ReasoningStart{ID: "r"}), s.ReasoningDelta(ReasoningDelta{ID: "r", Delta: "thinking"}), s.ReasoningEnd(ReasoningEnd{ID: "r"}), s.ToolInputStart(ToolInputStart{Call: "c", Name: "echo"}), s.ToolInputDelta(ToolInputDelta{Call: "c", Delta: "{}"}), s.ToolOutputError(ToolOutputError{Call: "c", ErrorText: "failed"}), s.ToolOutputDenied(ToolOutputDenied{Call: "c"}), s.SourceURL(SourceURL{ID: "s", URL: "https://example.org"}), s.Data(Data{Name: "progress", Value: 1}), s.Abort(Abort{Reason: "cancelled"}), s.Done()} {
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	for _, kind := range []string{"reasoning-start", "reasoning-delta", "reasoning-end", "tool-input-start", "tool-input-delta", "tool-output-error", "tool-output-denied", "source-url", "data-progress", "abort"} {
+		if !strings.Contains(w.Body.String(), `"type":"`+kind+`"`) {
+			t.Fatal(kind)
+		}
+	}
+}

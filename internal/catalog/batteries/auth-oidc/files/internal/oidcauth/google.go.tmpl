@@ -1,0 +1,139 @@
+package oidcauth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"github.com/caarlos0/env/v11"
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/oauth2"
+)
+
+type Service struct{ *auth.Service }
+type Config struct {
+	ClientID     string `env:"GOOGLE_CLIENT_ID"`
+	ClientSecret string `env:"GOOGLE_CLIENT_SECRET"`
+	PublicURL    string
+}
+
+func New(ctx context.Context, a *auth.Service, mux *http.ServeMux, origin string) (*Service, error) {
+	c, err := env.ParseAs[Config]()
+	if err != nil || (c.ClientID == "") != (c.ClientSecret == "") {
+		return nil, errors.New("configure both OIDC credentials")
+	}
+	c.PublicURL = origin
+	s := &Service{a}
+	if err := s.Google(ctx, mux, c); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+const issuer = "https://accounts.google.com"
+
+func (s *Service) Google(ctx context.Context, mux *http.ServeMux, c Config) error {
+	if c.ClientID == "" {
+		return nil
+	}
+	provider, err := oidc.NewProvider(ctx, issuer)
+	if err != nil {
+		return fmt.Errorf("Google discovery: %w", err)
+	}
+	oauth := oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, Endpoint: provider.Endpoint(), RedirectURL: c.PublicURL + "/api/auth/google/callback", Scopes: []string{oidc.ScopeOpenID, "email"}}
+	verifier := provider.Verifier(&oidc.Config{ClientID: c.ClientID})
+	mux.HandleFunc("GET /api/auth/google", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		state, nonce, pkce := rand.Text(), rand.Text(), oauth2.GenerateVerifier()
+		s.Sessions.Put(ctx, "state", state)
+		s.Sessions.Put(ctx, "nonce", nonce)
+		s.Sessions.Put(ctx, "pkce", pkce)
+		s.Sessions.Put(ctx, "oidc_until", time.Now().Add(10*time.Minute).Unix())
+		http.Redirect(w, r, oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(pkce)), http.StatusSeeOther)
+	})
+	mux.HandleFunc("GET /api/auth/google/callback", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		state, nonce, pkce := s.Sessions.PopString(ctx, "state"), s.Sessions.PopString(ctx, "nonce"), s.Sessions.PopString(ctx, "pkce")
+		until := s.Sessions.GetInt64(ctx, "oidc_until")
+		s.Sessions.Remove(ctx, "oidc_until")
+		fail := func() { http.Error(w, "Google login failed", http.StatusUnauthorized) }
+		if time.Now().Unix() > until || state == "" || pkce == "" || nonce == "" || subtle.ConstantTimeCompare([]byte(state), []byte(r.URL.Query().Get("state"))) != 1 {
+			fail()
+			return
+		}
+		tok, e := oauth.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(pkce))
+		if e != nil {
+			fail()
+			return
+		}
+		raw, ok := tok.Extra("id_token").(string)
+		if !ok {
+			fail()
+			return
+		}
+		id, e := verifier.Verify(ctx, raw)
+		if e != nil || id.Nonce != nonce || id.Subject == "" {
+			fail()
+			return
+		}
+		var claims struct {
+			Email    string `json:"email"`
+			Verified bool   `json:"email_verified"`
+		}
+		if e := id.Claims(&claims); e != nil || !claims.Verified || claims.Email == "" {
+			fail()
+			return
+		}
+		uid, epoch, e := s.identity(ctx, id.Subject, claims.Email)
+		if e != nil {
+			fail()
+			return
+		}
+		if e := s.Establish(ctx, uid, epoch); e != nil {
+			fail()
+			return
+		}
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	})
+	return nil
+}
+
+func (s *Service) identity(ctx context.Context, subject, email string) (uuid.UUID, int64, error) {
+	var uid uuid.UUID
+	var epoch int64
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		e := tx.QueryRow(ctx, "SELECT u.id,u.credential_epoch FROM identities i JOIN users u ON u.id=i.user_id WHERE i.issuer=$1 AND i.subject=$2", issuer, subject).Scan(&uid, &epoch)
+		if !errors.Is(e, pgx.ErrNoRows) {
+			return e
+		}
+		q := sqlc.New(tx)
+		u, e := q.CreateUser(ctx, email)
+		if e != nil {
+			return e
+		}
+		uid = u.ID
+		if _, e := tx.Exec(ctx, "INSERT INTO identities(issuer,subject,user_id) VALUES($1,$2,$3)", issuer, subject, uid); e != nil {
+			return e
+		}
+		if e := q.VerifyUser(ctx, uid); e != nil {
+			return e
+		}
+		w, e := q.CreateWorkspace(ctx, "Personal")
+		if e != nil {
+			return e
+		}
+		return q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: w.ID, UserID: uid})
+	})
+	if err != nil {
+		return uuid.Nil, 0, fmt.Errorf("resolve identity: %w", err)
+	}
+	return uid, epoch, nil
+}

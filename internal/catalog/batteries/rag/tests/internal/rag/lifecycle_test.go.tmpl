@@ -1,0 +1,135 @@
+package rag
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"example.com/stack/internal/ai"
+	"example.com/stack/internal/auth"
+
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/blob"
+	"example.com/stack/internal/tenancy"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/google/uuid"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+)
+
+func TestUploadOutbox(t *testing.T) {
+	ctx := t.Context()
+	q := sqlc.New(database)
+	u, err := q.CreateUser(ctx, "upload@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := q.CreateWorkspace(ctx, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: w.ID, UserID: u.ID}); err != nil {
+		t.Fatal(err)
+	}
+	a := auth.New(database, false)
+	defer a.Close()
+	b, err := blob.Open(ctx, "file://"+t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if e := b.Close(); e != nil {
+			t.Error(e)
+		}
+	})
+	j, err := river.NewClient(riverpgxv5.New(database), &river.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Bucket: b, Jobs: j, Models: ai.New(ctx, ai.Config{Fake: true}), Tika: "http://127.0.0.1:1"}
+	mux := http.NewServeMux()
+	s.Register(humago.New(mux, huma.DefaultConfig("docs", "1")))
+	mux.HandleFunc("POST "+route, s.Upload)
+	srv := httptest.NewServer(a.Sessions.LoadAndSave(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.Sessions.Put(r.Context(), "uid", u.ID.String())
+		mux.ServeHTTP(w, r)
+	})))
+	t.Cleanup(srv.Close)
+	base := "/api/workspaces/" + w.ID.String() + "/documents"
+	call := func(method, path string, status int) {
+		t.Helper()
+		req, e := http.NewRequestWithContext(ctx, method, srv.URL+path, bytes.NewBufferString("document bytes"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		res, e := srv.Client().Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		body, e := io.ReadAll(res.Body)
+		if ce := res.Body.Close(); ce != nil {
+			t.Fatal(ce)
+		}
+		if e != nil || res.StatusCode != status {
+			t.Fatalf("%s %s: %d %s (%v)", method, path, res.StatusCode, body, e)
+		}
+	}
+	call("POST", base, 400)
+	call("POST", base+"?title=one", 202)
+	call("GET", base, 200)
+	ds, err := q.ListDocuments(ctx, w.ID)
+	if err != nil || len(ds) != 1 {
+		t.Fatal(ds, err)
+	}
+	d, err := q.GetRevision(ctx, sqlc.GetRevisionParams{ID: ds[0].ID, WorkspaceID: w.ID, Revision: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cw := CleanupWorker{Service: &s}
+	cj := &river.Job[CleanupArgs]{Args: CleanupArgs{w.ID, d.BlobKey}}
+	if e := cw.Work(ctx, cj); e != nil {
+		t.Fatal(e)
+	}
+	iw := Worker{Service: &s}
+	ij := &river.Job[Args]{JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 2}, Args: Args{w.ID, d.ID, 1}}
+	for _, status := range []string{"retrying", "failed"} {
+		if e := iw.Work(ctx, ij); e == nil {
+			t.Fatal("expected extraction failure")
+		}
+		row, e := q.GetRevision(ctx, sqlc.GetRevisionParams{ID: d.ID, WorkspaceID: w.ID, Revision: 1})
+		if e != nil || row.Status != status {
+			t.Fatal(row.Status, e)
+		}
+		ij.Attempt++
+	}
+	if _, e := database.Exec(ctx, `INSERT INTO chunks(workspace_id,document_id,revision,position,location,start_byte,end_byte,body,embedding) VALUES($1,$2,1,0,'page 1',0,1,'x',array_fill(1.0::real,ARRAY[3072])::halfvec)`, w.ID, d.ID); e != nil {
+		t.Fatal(e)
+	}
+	call("DELETE", base+"/"+d.ID.String()+"/1", 204)
+	var chunks int
+	if e := database.QueryRow(ctx, "SELECT count(*) FROM chunks WHERE workspace_id=$1 AND document_id=$2", w.ID, d.ID).Scan(&chunks); e != nil || chunks != 0 {
+		t.Fatal("chunks survived document deletion", chunks, e)
+	}
+	call("DELETE", base+"/"+d.ID.String()+"/1", 404)
+	for range 2 {
+		if e := cw.Work(ctx, cj); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if exists, e := b.Exists(ctx, d.BlobKey); exists || e != nil {
+		t.Fatal("blob not cleaned", e)
+	}
+	if e := iw.Work(ctx, ij); e != nil {
+		t.Fatal("deleted revision should be a no-op", e)
+	}
+	for range workspaceCap / uploadCap {
+		if e := s.reserveUpload(ctx, CleanupArgs{w.ID, uuid.NewString()}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	call("POST", base+"?title=overquota", 429)
+}

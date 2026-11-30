@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	slots   = regexp.MustCompile(`@@([a-z]+)@@`)
+	slots   = regexp.MustCompile(`@@([a-z][a-z0-9]*)@@`)
 	managed = map[string]bool{"agents": true, "env": true, "dockerfile": true, "ci": true, "required": true}
 )
 
@@ -77,6 +77,11 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 		if b.Name == "rag" {
 			sections["postgres"] = lock.Images["pgvector"]
 		}
+	}
+	for _, key := range []string{"imports", "dbimports"} {
+		lines := strings.Split(strings.TrimSpace(sections[key]), "\n")
+		slices.Sort(lines)
+		sections[key] = strings.Join(slices.Compact(lines), "\n")
 	}
 	slices.Sort(mods)
 	for _, m := range slices.Compact(mods) {

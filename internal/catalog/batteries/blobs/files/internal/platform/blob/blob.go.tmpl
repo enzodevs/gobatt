@@ -1,0 +1,31 @@
+package blob
+
+import (
+	"context"
+	"fmt"
+	"github.com/caarlos0/env/v11"
+
+	"gocloud.dev/blob"
+	_ "gocloud.dev/blob/fileblob" // Register the local filesystem bucket URL scheme.
+	_ "gocloud.dev/blob/s3blob"   // Register S3 buckets using runtime credentials, never embedded keys.
+)
+
+func Open(ctx context.Context, url string) (*blob.Bucket, error) {
+	b, err := blob.OpenBucket(ctx, url)
+	if err != nil {
+		return nil, fmt.Errorf("open blob bucket: %w", err)
+	}
+	return b, nil
+}
+
+type Config struct {
+	URL string `env:"BLOB_URL" envDefault:"file://./.var/blobs?create_dir=true&dir_file_mode=0700"`
+}
+
+func New(ctx context.Context) (*blob.Bucket, error) {
+	c, err := env.ParseAs[Config]()
+	if err != nil {
+		return nil, err
+	}
+	return Open(ctx, c.URL)
+}

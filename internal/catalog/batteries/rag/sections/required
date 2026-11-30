@@ -1,0 +1,5 @@
+internal/rag TestRealPDF
+internal/rag TestUploadOutbox
+internal/rag TestStructuredSpans
+internal/rag TestDeleteWhileEmbedding
+internal/rag TestSkewedRecall

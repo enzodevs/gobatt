@@ -1,0 +1,22 @@
+[
+  {
+    "type": "step-start"
+  },
+  {
+    "type": "tool-echo",
+    "toolCallId": "c",
+    "state": "output-available",
+    "input": {
+      "text": "test echo"
+    },
+    "output": "test echo"
+  },
+  {
+    "type": "step-start"
+  },
+  {
+    "type": "text",
+    "text": "I checked the tool result.",
+    "state": "done"
+  }
+]

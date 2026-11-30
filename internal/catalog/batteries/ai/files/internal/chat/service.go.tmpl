@@ -1,0 +1,171 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"example.com/stack/internal/ai"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/tenancy"
+	"github.com/danielgtaylor/huma/v2"
+	sdk "github.com/firebase/genkit/go/ai"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Model interface {
+	Allowed(string) bool
+	Generate(context.Context, string, []*sdk.Message, sdk.ModelStreamCallback) (*sdk.ModelResponse, error)
+	Approval(string) (ai.Action, bool)
+	RunTool(context.Context, string, any) (any, error)
+}
+type (
+	Service struct {
+		Titles  func(context.Context, uuid.UUID) ([]string, error)
+		Pool    *pgxpool.Pool
+		Tenants tenancy.Service
+		Models  Model
+		Default string
+		Scope   ai.Scope
+	}
+	WorkspacePath struct {
+		Workspace uuid.UUID `path:"workspace"`
+	}
+	ConversationPath struct {
+		Workspace    uuid.UUID `path:"workspace"`
+		Conversation uuid.UUID `path:"conversation"`
+	}
+	Conversation struct {
+		ID      uuid.UUID `json:"id"`
+		Title   string    `json:"title"`
+		Updated time.Time `json:"updated"`
+	}
+	Message struct {
+		ID    string            `json:"id"`
+		Role  string            `json:"role"`
+		Parts []json.RawMessage `json:"parts"`
+	}
+	Create struct {
+		WorkspacePath
+		Body struct {
+			Title string `json:"title" minLength:"1" maxLength:"120"`
+		}
+	}
+	Decision struct {
+		ConversationPath
+		Approval uuid.UUID `path:"approval"`
+		Body     struct {
+			Call     string `json:"toolCallId"`
+			Approved bool   `json:"approved"`
+		}
+	}
+)
+
+func (s *Service) Register(api huma.API) {
+	s.product(api)
+	const path = "/api/workspaces/{workspace}/conversations"
+	huma.Post(api, path, func(ctx context.Context, in *Create) (*struct{ Body Conversation }, error) {
+		w, _, err := s.Tenants.Resolve(ctx, in.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		c, err := s.Tenants.Q.CreateConversation(ctx, sqlc.CreateConversationParams{WorkspaceID: w.ID, Title: in.Body.Title})
+		if err != nil {
+			return nil, huma.Error500InternalServerError("could not create conversation")
+		}
+		return &struct{ Body Conversation }{Conversation{c.ID, c.Title, c.UpdatedAt.Time}}, nil
+	})
+	huma.Get(api, path, func(ctx context.Context, in *WorkspacePath) (*struct{ Body []Conversation }, error) {
+		w, _, err := s.Tenants.Resolve(ctx, in.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.Tenants.Q.ListConversations(ctx, w.ID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("conversation listing failed")
+		}
+		out := make([]Conversation, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, Conversation{r.ID, r.Title, r.UpdatedAt.Time})
+		}
+		return &struct{ Body []Conversation }{out}, nil
+	})
+	huma.Get(api, path+"/{conversation}/messages", func(ctx context.Context, in *struct {
+		ConversationPath
+		Offset int32 `query:"offset" minimum:"0"`
+	},
+	) (*struct{ Body []Message }, error) {
+		if _, _, err := s.Tenants.Resolve(ctx, in.Workspace); err != nil {
+			return nil, err
+		}
+		q := s.Tenants.Q
+		if _, err := q.GetConversation(ctx, sqlc.GetConversationParams{WorkspaceID: in.Workspace, ID: in.Conversation}); err != nil {
+			return nil, huma.Error404NotFound("conversation not found")
+		}
+		rows, err := q.DisplayPage(ctx, sqlc.DisplayPageParams{WorkspaceID: in.Workspace, ConversationID: in.Conversation, PageOffset: in.Offset})
+		if err != nil {
+			return nil, huma.Error500InternalServerError("history unavailable")
+		}
+		out := make([]Message, 0, len(rows))
+		for _, r := range rows {
+			m := Message{ID: r.ID.String(), Role: r.Role}
+			if err := json.Unmarshal(r.Parts, &m.Parts); err != nil {
+				return nil, huma.Error500InternalServerError("invalid stored history")
+			}
+			out = append(out, m)
+		}
+		return &struct{ Body []Message }{out}, nil
+	})
+	huma.Post(api, path+"/{conversation}/approvals/{approval}", s.decide)
+}
+
+func (s *Service) decide(ctx context.Context, in *Decision) (*struct{}, error) {
+	w, u, err := s.Tenants.Resolve(ctx, in.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := sqlc.New(tx)
+		// Match workspace-first locking in role-sensitive executors and membership writers.
+		var locked uuid.UUID
+		if e := tx.QueryRow(ctx, "SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", w.ID).Scan(&locked); e != nil {
+			return e
+		}
+		if _, e := q.LockDecisionMember(ctx, sqlc.LockDecisionMemberParams{WorkspaceID: w.ID, UserID: u.ID}); e != nil {
+			return e
+		}
+		decision, e := q.Decide(ctx, sqlc.DecideParams{WorkspaceID: w.ID, UserID: u.ID, ConversationID: in.Conversation, ID: in.Approval, ToolCallID: in.Body.Call, Decision: in.Body.Approved})
+		if e != nil {
+			return e
+		}
+		var result any = "denied"
+		if in.Body.Approved {
+			a, ok := s.Models.Approval(decision.ToolName)
+			if !ok {
+				return errors.New("unknown stored action")
+			}
+			result, e = a.Execute(ctx, tx, ai.DecisionScope{Workspace: w.ID, User: u.ID, Approval: in.Approval}, decision.Input)
+			if e != nil {
+				return e
+			}
+		}
+		if e := recordDecision(ctx, q, in, decision, result); e != nil {
+			return e
+		}
+		_, e = tx.Exec(ctx, `UPDATE turns SET state='complete' WHERE workspace_id=$1 AND conversation_id=$2 AND state='pending' AND id=(SELECT turn_id FROM messages WHERE workspace_id=$1 AND conversation_id=$2 AND id=$3)`, w.ID, in.Conversation, decision.MessageID)
+		return e
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, huma.Error404NotFound("approval unavailable")
+	}
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return nil, status
+	}
+	if err != nil {
+		return nil, huma.Error500InternalServerError("approval failed")
+	}
+	return new(struct{}), nil
+}

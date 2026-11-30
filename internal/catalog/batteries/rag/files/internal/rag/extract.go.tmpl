@@ -1,0 +1,144 @@
+package rag
+
+import (
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+)
+
+type Span struct {
+	Start, End     int
+	Location, Text string
+}
+
+const maxExtracted = 8 << 20
+
+func extract(ctx context.Context, endpoint string, r io.Reader) (text string, spans []Span, pages int, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint+"/tika/xml", struct{ io.Reader }{r})
+	if err != nil {
+		return "", nil, 0, fmt.Errorf("build Tika request: %w", err)
+	}
+	req.Header.Set("Accept", "text/xml")
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", nil, 0, fmt.Errorf("connect to Tika: %w", err)
+	}
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
+	if resp.StatusCode != http.StatusOK {
+		return "", nil, 0, fmt.Errorf("unexpected Tika status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxExtracted+1))
+	if err != nil || len(data) > maxExtracted {
+		return "", nil, 0, errors.New("extraction exceeds limit or failed")
+	}
+	return parse(string(data))
+}
+
+func block(name string) bool {
+	switch name {
+	case "p", "div", "li", "td", "th", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "br", "body":
+		return true
+	}
+	return false
+}
+
+func parse(data string) (string, []Span, int, error) {
+	decoder := xml.NewDecoder(strings.NewReader(data))
+	var text, paragraph strings.Builder
+	var spans []Span
+	page, section := 0, 0
+	body := false
+	ignored := 0
+	flush := func() error {
+		p := strings.TrimSpace(paragraph.String())
+		paragraph.Reset()
+		if p == "" {
+			return nil
+		}
+		section++
+		loc := fmt.Sprintf("section %d", section)
+		if page > 0 {
+			loc = fmt.Sprintf("page %d", page)
+		}
+		base := text.Len()
+		text.WriteString(p)
+		text.WriteByte('\n')
+		for start := 0; start < len(p); {
+			if len(spans) >= 4096 {
+				return errors.New("chunk limit exceeded")
+			}
+			end := min(start+1200, len(p))
+			for end < len(p) && !utf8.RuneStart(p[end]) {
+				end--
+			}
+			spans = append(spans, Span{base + start, base + end, loc, p[start:end]})
+			if end == len(p) {
+				break
+			}
+			start = end - 120
+			for !utf8.RuneStart(p[start]) {
+				start++
+			}
+		}
+		return nil
+	}
+	for {
+		tok, e := decoder.Token()
+		if errors.Is(e, io.EOF) {
+			break
+		}
+		if e != nil {
+			return "", nil, 0, fmt.Errorf("decode Tika XHTML: %w", e)
+		}
+		switch el := tok.(type) {
+		case xml.StartElement:
+			n := el.Name.Local
+			if n == "body" {
+				body = true
+			}
+			if n == "script" || n == "style" || ignored > 0 {
+				ignored++
+				continue
+			}
+			if body && block(n) {
+				if e := flush(); e != nil {
+					return "", nil, 0, e
+				}
+			}
+			if body && n == "div" {
+				for _, a := range el.Attr {
+					if a.Name.Local == "class" && a.Value == "page" {
+						page++
+					}
+				}
+			}
+		case xml.CharData:
+			if body && ignored == 0 {
+				paragraph.Write(el)
+			}
+		case xml.EndElement:
+			if ignored > 0 {
+				ignored--
+				continue
+			}
+			if body && block(el.Name.Local) {
+				if e := flush(); e != nil {
+					return "", nil, 0, e
+				}
+			}
+			if el.Name.Local == "body" {
+				body = false
+			}
+		}
+	}
+	if len(spans) == 0 {
+		return "", nil, 0, errors.New("document has no extractable text")
+	}
+	return text.String(), spans, page, nil
+}

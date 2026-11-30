@@ -1,0 +1,21 @@
+package rag
+
+import (
+	"context"
+	"github.com/caarlos0/env/v11"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+type Config struct {
+	TikaURL string `env:"TIKA_URL" envDefault:"http://127.0.0.1:9998"`
+}
+
+func Load() (Config, error) { return env.ParseAs[Config]() }
+func (s *Service) Titles(ctx context.Context, w uuid.UUID) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, "SELECT left(title,120) FROM documents WHERE workspace_id=$1 AND status='ready' ORDER BY title,id LIMIT 24", w)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

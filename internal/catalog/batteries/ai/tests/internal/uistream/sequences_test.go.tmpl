@@ -1,0 +1,56 @@
+package uistream
+
+import (
+	"net/http/httptest"
+	"os"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+func TestSequences(t *testing.T) {
+	for _, name := range []string{"text", "tool", "approval", "sources", "error", "abort"} {
+		t.Run(name, func(t *testing.T) {
+			r := httptest.NewRecorder()
+			s := Open(r)
+			check := func(e error) {
+				t.Helper()
+				if e != nil {
+					t.Fatal(e)
+				}
+			}
+			check(s.Start(Start{MessageID: "m"}))
+			check(s.StartStep(StartStep{}))
+			switch name {
+			case "text":
+				check(s.TextStart(TextStart{ID: "p"}))
+				check(s.TextDelta(TextDelta{ID: "p", Delta: "hello"}))
+				check(s.TextEnd(TextEnd{ID: "p"}))
+			case "tool", "approval", "sources":
+				check(s.ToolInputAvailable(ToolInputAvailable{Call: "c", Name: "search", Input: map[string]string{"text": "hello"}}))
+				if name == "approval" {
+					check(s.ToolApprovalRequest(ToolApprovalRequest{Approval: "a", Call: "c"}))
+				} else {
+					check(s.ToolOutputAvailable(ToolOutputAvailable{Call: "c", Output: "result"}))
+				}
+				if name == "sources" {
+					check(s.SourceDocument(SourceDocument{ID: "s", Title: "Doc — page 1", MediaType: "text/plain"}))
+				}
+			case "error":
+				check(s.Error(Error{Text: "Could not complete the turn"}))
+			case "abort":
+				check(s.Abort(Abort{Reason: "Turn timed out"}))
+			}
+			if name != "error" && name != "abort" {
+				check(s.FinishStep(FinishStep{}))
+				check(s.Finish(Finish{Reason: "stop"}))
+			}
+			check(s.Done())
+			want, e := os.ReadFile("testdata/" + name + ".sse")
+			check(e)
+			if diff := cmp.Diff(string(want), r.Body.String()); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+}

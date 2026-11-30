@@ -1,0 +1,18 @@
+services:
+  tika:
+    image: apache/tika:4.2.0-2
+    networks: [extraction]
+    mem_limit: 2g
+    cpus: 2
+    security_opt: [no-new-privileges:true]
+  tika-ingress:
+    image: haproxy:3.2.27-alpine3.24
+    depends_on: [tika]
+    volumes: [../ops/tika-proxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro]
+    networks: [ingress, extraction]
+    ports: ["127.0.0.1:${TIKA_PORT:-9998}:9998"]
+    security_opt: [no-new-privileges:true]
+networks:
+  ingress: {}
+  extraction:
+    internal: true

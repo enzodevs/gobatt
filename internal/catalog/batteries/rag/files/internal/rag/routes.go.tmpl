@@ -1,0 +1,146 @@
+package rag
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+type (
+	Path struct {
+		Workspace uuid.UUID `path:"workspace"`
+	}
+	Doc struct {
+		ID       uuid.UUID `json:"id"`
+		Status   string    `json:"status"`
+		Title    string    `json:"title"`
+		Revision int32     `json:"revision"`
+		Uploaded time.Time `json:"uploaded"`
+		Pages    int64     `json:"pages"`
+		Chunks   int64     `json:"chunks"`
+		Bytes    int64     `json:"bytes"`
+	}
+)
+
+const route = "/api/workspaces/{workspace}/documents"
+
+func (s *Service) Register(api huma.API) {
+	huma.Get(api, route, func(ctx context.Context, in *Path) (*struct{ Body []Doc }, error) {
+		w, _, err := s.Tenants.Resolve(ctx, in.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.Tenants.Q.ListDocuments(ctx, w.ID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("documents unavailable")
+		}
+		out := make([]Doc, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, Doc{r.ID, r.Status, r.Title, r.Revision, r.UploadedAt.Time, r.Pages, r.Chunks, r.Bytes})
+		}
+		return &struct{ Body []Doc }{out}, nil
+	})
+	huma.Delete(api, route+"/{document}/{revision}", func(ctx context.Context, in *struct {
+		Path
+		Document uuid.UUID `path:"document"`
+		Revision int32     `path:"revision"`
+	},
+	) (*struct{}, error) {
+		w, _, err := s.Tenants.Resolve(ctx, in.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		err = s.remove(ctx, sqlc.DeleteDocumentParams{WorkspaceID: w.ID, ID: in.Document, Revision: in.Revision})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, huma.Error404NotFound("document unavailable")
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("delete failed")
+		}
+		return new(struct{}), nil
+	})
+}
+
+func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	wid, err := uuid.Parse(r.PathValue("workspace"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if _, _, err := s.Tenants.Resolve(ctx, wid); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	title := strings.TrimSpace(r.URL.Query().Get("title"))
+	if title == "" || len(title) > 256 {
+		http.Error(w, "invalid title", http.StatusBadRequest)
+		return
+	}
+	id := uuid.New()
+	key := wid.String() + "/" + uuid.NewString()
+	if e := http.NewResponseController(w).SetReadDeadline(time.Now().Add(45 * time.Second)); e != nil {
+		http.Error(w, "upload deadline unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if e := s.reserveUpload(ctx, CleanupArgs{wid, key}); e != nil {
+		code := http.StatusServiceUnavailable
+		if errors.Is(e, errQuota) {
+			code = http.StatusTooManyRequests
+		}
+		http.Error(w, "storage unavailable", code)
+		return
+	}
+	upload, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	writer, err := s.Bucket.NewWriter(upload, key, nil)
+	if err != nil {
+		http.Error(w, "blob unavailable", http.StatusInternalServerError)
+		return
+	}
+	n, copyErr := io.Copy(writer, http.MaxBytesReader(w, r.Body, uploadCap))
+	if copyErr != nil || n == 0 {
+		cancel()
+		if e := writer.Close(); e != nil {
+			slog.DebugContext(ctx, "upload discarded")
+		}
+		http.Error(w, "invalid upload size", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err := writer.Close(); err != nil {
+		http.Error(w, "upload failed", http.StatusInternalServerError)
+		return
+	}
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, e := tx.Exec(ctx, "UPDATE blob_reservations SET charge=$3,expires='infinity' WHERE workspace_id=$1 AND key=$2 AND expires>now()", wid, key, n)
+		if e != nil {
+			return e
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("upload reservation expired")
+		}
+		q := sqlc.New(tx)
+		d, e := q.AddDocument(ctx, sqlc.AddDocumentParams{WorkspaceID: wid, ID: id, Title: title, BlobKey: key})
+		if e != nil {
+			return e
+		}
+		_, e = s.Jobs.InsertTx(ctx, tx, Args{wid, id, d.Revision}, nil)
+		return e
+	})
+	if err != nil {
+		// A commit error can be ambiguous. The pre-enqueued reconciler consults durable state.
+		http.Error(w, "enqueue failed", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("X-Document-Id", id.String())
+	w.WriteHeader(http.StatusAccepted)
+}

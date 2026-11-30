@@ -1,0 +1,103 @@
+package chat
+
+import (
+	"context"
+	"strings"
+
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+)
+
+type preferences struct {
+	Instructions string             `json:"instructions" maxLength:"4000"`
+	Memories     []sqlc.MemoriesRow `json:"memories"`
+}
+
+func changed(n int64, e error) (*struct{}, error) {
+	if e != nil {
+		return nil, huma.Error500InternalServerError("update failed")
+	}
+	if n != 1 {
+		return nil, huma.Error404NotFound("item not available")
+	}
+	return new(struct{}), nil
+}
+
+func (s *Service) product(api huma.API) {
+	const root = "/api/workspaces/{workspace}"
+	const thread = root + "/conversations/{conversation}"
+	huma.Patch(api, thread, func(ctx context.Context, in *struct {
+		ConversationPath
+		Body struct {
+			Title string `json:"title" minLength:"1" maxLength:"120"`
+		}
+	},
+	) (*struct{}, error) {
+		w, _, e := s.Tenants.Resolve(ctx, in.Workspace)
+		if e != nil {
+			return nil, e
+		}
+		title := strings.TrimSpace(in.Body.Title)
+		if title == "" {
+			return nil, huma.Error422UnprocessableEntity("title required")
+		}
+		return changed(s.Tenants.Q.RenameChat(ctx, sqlc.RenameChatParams{WorkspaceID: w.ID, ID: in.Conversation, Title: title}))
+	})
+	huma.Delete(api, thread, func(ctx context.Context, in *ConversationPath) (*struct{}, error) {
+		w, _, e := s.Tenants.Resolve(ctx, in.Workspace)
+		if e != nil {
+			return nil, e
+		}
+		return changed(s.Tenants.Q.DeleteChat(ctx, sqlc.DeleteChatParams{WorkspaceID: w.ID, ID: in.Conversation}))
+	})
+	huma.Get(api, root+"/preferences", func(ctx context.Context, in *WorkspacePath) (*struct{ Body preferences }, error) {
+		w, _, e := s.Tenants.Resolve(ctx, in.Workspace)
+		if e != nil {
+			return nil, e
+		}
+		ms, e := s.Tenants.Q.Memories(ctx, w.ID)
+		if e != nil {
+			return nil, huma.Error500InternalServerError("memories unavailable")
+		}
+		return &struct{ Body preferences }{preferences{w.Instructions, ms}}, nil
+	})
+	huma.Put(api, root+"/preferences", func(ctx context.Context, in *struct {
+		WorkspacePath
+		Body struct {
+			Instructions string `json:"instructions" maxLength:"4000"`
+		}
+	},
+	) (*struct{}, error) {
+		w, _, e := s.Tenants.Resolve(ctx, in.Workspace)
+		if e != nil {
+			return nil, e
+		}
+		if e = s.Tenants.Q.SetInstructions(ctx, sqlc.SetInstructionsParams{ID: w.ID, Instructions: in.Body.Instructions}); e != nil {
+			return nil, huma.Error500InternalServerError("save failed")
+		}
+		return new(struct{}), nil
+	})
+	huma.Delete(api, root+"/memories/{memory}", func(ctx context.Context, in *struct {
+		WorkspacePath
+		Memory uuid.UUID `path:"memory"`
+	},
+	) (*struct{}, error) {
+		w, _, e := s.Tenants.Resolve(ctx, in.Workspace)
+		if e != nil {
+			return nil, e
+		}
+		return changed(s.Tenants.Q.Forget(ctx, sqlc.ForgetParams{WorkspaceID: w.ID, ID: in.Memory}))
+	})
+	huma.Get(api, root+"/usage", func(ctx context.Context, in *WorkspacePath) (*struct{ Body []sqlc.DailyUsageRow }, error) {
+		w, _, e := s.Tenants.Resolve(ctx, in.Workspace)
+		if e != nil {
+			return nil, e
+		}
+		rows, e := s.Tenants.Q.DailyUsage(ctx, w.ID)
+		if e != nil {
+			return nil, huma.Error500InternalServerError("usage unavailable")
+		}
+		return &struct{ Body []sqlc.DailyUsageRow }{rows}, nil
+	})
+}

@@ -1,0 +1,200 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/ai"
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/tenancy"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	sdk "github.com/firebase/genkit/go/ai"
+	"github.com/google/uuid"
+)
+
+type scripted struct {
+	generate func(context.Context, []*sdk.Message, sdk.ModelStreamCallback) (*sdk.ModelResponse, error)
+}
+
+func (scripted) Approval(name string) (ai.Action, bool) { a, ok := ai.Actions()[name]; return a, ok }
+func (scripted) Allowed(name string) bool               { return name == "fake" }
+func (s scripted) Generate(c context.Context, _ string, h []*sdk.Message, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
+	return s.generate(c, h, cb)
+}
+func (scripted) RunTool(context.Context, string, any) (any, error) { return "output", nil }
+func fixture(t *testing.T) (context.Context, *Service, ConversationPath, uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	q := sqlc.New(database)
+	a := auth.New(database, false)
+	t.Cleanup(a.Close)
+	u, e := q.CreateUser(ctx, uuid.NewString()+"@example.test")
+	if e != nil {
+		t.Fatal(e)
+	}
+	w, e := q.CreateWorkspace(ctx, "demo")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := q.AddMember(ctx, sqlc.AddMemberParams{UserID: u.ID, WorkspaceID: w.ID}); e != nil {
+		t.Fatal(e)
+	}
+	c, e := q.CreateConversation(ctx, sqlc.CreateConversationParams{WorkspaceID: w.ID, Title: "demo"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, e = a.Sessions.Load(ctx, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	a.Sessions.Put(ctx, "uid", u.ID.String())
+	return ctx, &Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Default: "fake"}, ConversationPath{Workspace: w.ID, Conversation: c.ID}, u.ID
+}
+
+func submit(ctx context.Context, t *testing.T, s *Service, p ConversationPath, id, model string) *httptest.ResponseRecorder {
+	t.Helper()
+	b := fmt.Sprintf(`{"id":%q,"workspace":%q,"model":%q,"requestId":%q,"text":"hello"}`, p.Conversation, p.Workspace, model, id)
+	w := httptest.NewRecorder()
+	s.Stream(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/chat", strings.NewReader(b)))
+	return w
+}
+
+func toolResponse(names ...string) *sdk.ModelResponse {
+	var parts []*sdk.Part
+	for _, name := range names {
+		parts = append(parts, sdk.NewToolRequestPart(&sdk.ToolRequest{Name: name, Ref: name, Input: map[string]any{"text": "proposal"}}))
+	}
+	return &sdk.ModelResponse{Message: sdk.NewMessage(sdk.RoleModel, nil, parts...), TotalUsage: &sdk.GenerationUsage{InputTokens: 12}, FinishReason: sdk.FinishReasonStop}
+}
+
+func TestTurnAdmissionAndUsage(t *testing.T) {
+	ctx, s, p, _ := fixture(t)
+	entered := make(chan struct{})
+	s.Models = scripted{func(c context.Context, h []*sdk.Message, _ sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
+		if h[len(h)-1].Role == sdk.RoleUser {
+			return toolResponse("echo"), nil
+		}
+		close(entered)
+		<-c.Done()
+		return nil, c.Err()
+	}}
+	if w := submit(ctx, t, s, p, "invalid", "other"); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	c, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { submit(c, t, s, p, "first", "fake"); close(done) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second step did not start")
+	}
+	if w := submit(ctx, t, s, p, "second", "fake"); w.Code != 409 {
+		t.Fatal("competing turn admitted", w.Code)
+	}
+	cancel()
+	<-done
+	var incomplete bool
+	var usage []byte
+	var state string
+	if e := database.QueryRow(ctx, "SELECT incomplete,usage,state FROM turns WHERE workspace_id=$1 AND conversation_id=$2", p.Workspace, p.Conversation).Scan(&incomplete, &usage, &state); e != nil {
+		t.Fatal(e)
+	}
+	var steps []*sdk.GenerationUsage
+	if e := json.Unmarshal(usage, &steps); e != nil || !incomplete || state != "interrupted" || len(steps) != 2 || steps[0].InputTokens != 12 || steps[1] != nil {
+		t.Fatalf("ledger after cancellation: %s %s %v", state, usage, e)
+	}
+	for _, order := range [][]string{{"echo", "save_memory"}, {"save_memory", "echo"}} {
+		s.Models = scripted{func(context.Context, []*sdk.Message, sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
+			return toolResponse(order...), nil
+		}}
+		wire := submit(ctx, t, s, p, uuid.NewString(), "fake").Body.String()
+		if !strings.Contains(wire, `"type":"error"`) || strings.Contains(wire, "tool-input-available") {
+			t.Fatal(wire)
+		}
+	}
+}
+
+func TestConversationRoutes(t *testing.T) {
+	ctx, s, p, _ := fixture(t)
+	mux := http.NewServeMux()
+	s.Register(humago.New(mux, huma.DefaultConfig("test", "1")))
+	base := "/api/workspaces/" + p.Workspace.String() + "/conversations"
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{{"POST", base, `{"title":"other"}`, 200}, {"GET", base, "", 200}, {"GET", base + "/" + p.Conversation.String() + "/messages", "", 200}, {"GET", base + "/" + uuid.NewString() + "/messages", "", 404}} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(ctx, tc.method, tc.path, strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", "application/json")
+		mux.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("%s: %d %s", tc.path, w.Code, w.Body.String())
+		}
+	}
+}
+
+type publicationWriter struct {
+	*httptest.ResponseRecorder
+	publish func()
+}
+
+func (w publicationWriter) Write(b []byte) (int, error) {
+	if strings.Contains(string(b), `"type":"tool-approval-request"`) {
+		w.publish()
+		return 0, errors.New("disconnected at publication")
+	}
+	return w.ResponseRecorder.Write(b)
+}
+
+func TestDecisionAtPublication(t *testing.T) {
+	ctx, s, path, user := fixture(t)
+	s.Models = scripted{func(context.Context, []*sdk.Message, sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
+		return toolResponse("save_memory"), nil
+	}}
+	other, e := s.Tenants.Q.CreateUser(ctx, "foreign-approver@example.test")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := s.Tenants.Q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: path.Workspace, UserID: other.ID}); e != nil {
+		t.Fatal(e)
+	}
+	foreign, e := s.Tenants.Auth.Sessions.Load(t.Context(), "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	s.Tenants.Auth.Sessions.Put(foreign, "uid", other.ID.String())
+	called := false
+	w := publicationWriter{httptest.NewRecorder(), func() {
+		called = true
+		d := Decision{ConversationPath: path}
+		if e := database.QueryRow(ctx, "SELECT id,tool_call_id FROM approvals WHERE workspace_id=$1 AND user_id=$2", path.Workspace, user).Scan(&d.Approval, &d.Body.Call); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := s.decide(foreign, &d); e == nil {
+			t.Fatal("foreign user decided another user's call")
+		}
+		if _, e := s.decide(ctx, &d); e != nil {
+			t.Fatal("early decision failed", e)
+		}
+		var notes int
+		if e := database.QueryRow(ctx, "SELECT count(*) FROM notes WHERE workspace_id=$1", path.Workspace).Scan(&notes); e != nil || notes != 0 {
+			t.Fatal("denial wrote a note", e)
+		}
+	}}
+	body := fmt.Sprintf(`{"id":%q,"workspace":%q,"requestId":"one","text":"test"}`, path.Conversation, path.Workspace)
+	s.Stream(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/chat", strings.NewReader(body)))
+	if !called {
+		t.Fatal("approval never published")
+	}
+}

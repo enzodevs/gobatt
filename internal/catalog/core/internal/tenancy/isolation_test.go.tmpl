@@ -1,19 +1,75 @@
 package tenancy
-import("testing";"example.com/stack/internal/auth";"example.com/stack/internal/testdb";"example.com/stack/internal/db/sqlc";"github.com/jackc/pgx/v5/pgxpool";"fmt";"os";"net/http";"net/http/httptest";"github.com/danielgtaylor/huma/v2";"github.com/danielgtaylor/huma/v2/adapters/humago")
+
+import (
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/testdb"
+	"fmt"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+)
+
 var pool *pgxpool.Pool
-func TestMain(m *testing.M){code,err:=testdb.Run(func(p *pgxpool.Pool)int{pool=p;return m.Run()});if err!=nil{fmt.Fprintln(os.Stderr,err);code=1};os.Exit(code)}
-func TestWorkspaceIsolation(t *testing.T){
- a:=auth.New(pool,false);t.Cleanup(a.Close)
- ctx,err:=a.Sessions.Load(t.Context(),"");if err!=nil{t.Fatal(err)}
- u,err:=a.Q.CreateUser(ctx,"scope@example.test");if err!=nil{t.Fatal(err)}
- w,err:=a.Q.CreateWorkspace(ctx,"owned");if err!=nil{t.Fatal(err)}
- other,err:=a.Q.CreateWorkspace(ctx,"foreign");if err!=nil{t.Fatal(err)}
- if err=a.Q.AddMember(ctx,sqlc.AddMemberParams{UserID:u.ID,WorkspaceID:w.ID});err!=nil{t.Fatal(err)}
- mux:=http.NewServeMux();api:=humago.New(mux,huma.DefaultConfig("test","1"));(Service{Auth:a,Q:a.Q}).Register(api);a.Register(api)
- request:=func(path string,code int){t.Helper();rec:=httptest.NewRecorder();mux.ServeHTTP(rec,httptest.NewRequestWithContext(ctx,http.MethodGet,path,nil));if rec.Code!=code{t.Fatalf("%s: %d",path,rec.Code)}}
- request("/api/workspaces",401)
- if err=a.Establish(ctx,u.ID,0);err!=nil{t.Fatal(err)}
- request("/api/workspaces",200);request("/api/workspaces/"+w.ID.String(),200);request("/api/workspaces/"+other.ID.String(),404);request("/api/auth/me",200)
- rec:=httptest.NewRecorder();mux.ServeHTTP(rec,httptest.NewRequestWithContext(ctx,http.MethodPost,"/api/auth/logout",nil));if rec.Code!=204{t.Fatal(rec.Code)}
- request("/api/auth/me",401)
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { pool = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+func TestWorkspaceIsolation(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	ctx, err := a.Sessions.Load(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := a.Q.CreateUser(ctx, "scope@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := a.Q.CreateWorkspace(ctx, "owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := a.Q.CreateWorkspace(ctx, "foreign")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Q.AddMember(ctx, sqlc.AddMemberParams{UserID: u.ID, WorkspaceID: w.ID}); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("test", "1"))
+	(Service{Auth: a, Q: a.Q}).Register(api)
+	a.Register(api)
+	request := func(path string, code int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+		if rec.Code != code {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+	}
+	request("/api/workspaces", 401)
+	if err = a.Establish(ctx, u.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	request("/api/workspaces", 200)
+	request("/api/workspaces/"+w.ID.String(), 200)
+	request("/api/workspaces/"+other.ID.String(), 404)
+	request("/api/auth/me", 200)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/auth/logout", nil))
+	if rec.Code != 204 {
+		t.Fatal(rec.Code)
+	}
+	request("/api/auth/me", 401)
 }

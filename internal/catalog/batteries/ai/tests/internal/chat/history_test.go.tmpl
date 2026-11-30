@@ -1,0 +1,54 @@
+package chat
+
+import (
+	"strings"
+	"testing"
+
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/uistream"
+	sdk "github.com/firebase/genkit/go/ai"
+	"github.com/google/uuid"
+)
+
+func TestBoundedHistoryAndScopedRelations(t *testing.T) {
+	ctx, s, path, user := fixture(t)
+	newTurn := func() *turn {
+		return &turn{s: s, input: request{ID: path.Conversation, Workspace: path.Workspace, RequestID: uuid.NewString(), Model: "fake"}, user: user, id: uuid.New(), assistant: uuid.New()}
+	}
+	large := newTurn()
+	if e := large.reserve(ctx, "large tool invocation"); e != nil {
+		t.Fatal(e)
+	}
+	large.parts = []uistream.Frame{{"type": "text", "text": "answer"}}
+	large.generated = []*sdk.Message{sdk.NewModelTextMessage(strings.Repeat("passage", 15000))}
+	if e := large.settle(ctx, "complete"); e != nil {
+		t.Fatal(e)
+	}
+	next := newTurn()
+	if e := next.load(ctx, "short"); e != nil || len(next.history) != 2 || next.history[0].Role != sdk.RoleSystem || next.history[1].Text() != "short" {
+		t.Fatal("oversized group was retained or split", e)
+	}
+	if e := next.reserve(ctx, "abandoned"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := database.Exec(ctx, "UPDATE turns SET started_at=now()-interval '3 minutes' WHERE workspace_id=$1 AND id=$2", path.Workspace, next.id); e != nil {
+		t.Fatal(e)
+	}
+	fresh := newTurn()
+	if e := fresh.reserve(ctx, "recover"); e != nil {
+		t.Fatal("stale lease not recovered", e)
+	}
+	_, _, foreign, _ := fixture(t)
+	args := sqlc.RequireApprovalParams{ID: uuid.New(), WorkspaceID: foreign.Workspace, ConversationID: foreign.Conversation, UserID: user, ToolCallID: "c", Input: []byte(`{"text":"note"}`), ToolName: "save_memory", MessageID: large.assistant, ModelRef: "r"}
+	if e := s.Tenants.Q.RequireApproval(ctx, args); e == nil {
+		t.Fatal("cross-workspace assistant association accepted")
+	}
+	args.WorkspaceID = path.Workspace
+	args.ConversationID = path.Conversation
+	if e := s.Tenants.Q.RequireApproval(ctx, args); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.Tenants.Q.SaveNote(ctx, sqlc.SaveNoteParams{ID: args.ID, WorkspaceID: foreign.Workspace, Body: "note"}); e == nil {
+		t.Fatal("cross-workspace note association accepted")
+	}
+}

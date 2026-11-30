@@ -1,0 +1,33 @@
+package uistream
+
+import (
+	"net/http/httptest"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+func TestWireGoldens(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields Frame
+		gold   string
+	}{{"text-delta", Frame{"id": "t", "delta": "one\ntwo"}, `{"delta":"one\ntwo","id":"t","type":"text-delta"}`}, {"tool-input-available", Frame{"toolCallId": "c", "toolName": "echo", "input": "hi"}, `{"input":"hi","toolCallId":"c","toolName":"echo","type":"tool-input-available"}`}, {"tool-approval-request", Frame{"approvalId": "a", "toolCallId": "c"}, `{"approvalId":"a","toolCallId":"c","type":"tool-approval-request"}`}, {"source-document", Frame{"sourceId": "s", "mediaType": "text/plain", "title": "A"}, `{"mediaType":"text/plain","sourceId":"s","title":"A","type":"source-document"}`}, {"error", Frame{"errorText": "failed"}, `{"errorText":"failed","type":"error"}`}, {"abort", Frame{"reason": "stopped"}, `{"reason":"stopped","type":"abort"}`}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRecorder()
+			s := Open(r)
+			if err := s.send(tc.name, tc.fields); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Done(); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff("data: "+tc.gold+"\n\ndata: [DONE]\n\n", r.Body.String()); diff != "" {
+				t.Fatal(diff)
+			}
+			if r.Header().Get("x-vercel-ai-ui-message-stream") != "v1" || !r.Flushed {
+				t.Fatal("missing stream headers or flush")
+			}
+		})
+	}
+}

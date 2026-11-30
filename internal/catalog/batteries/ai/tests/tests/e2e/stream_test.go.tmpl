@@ -1,0 +1,70 @@
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/db"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func checkStream(t *testing.T, client *http.Client, origin string) {
+	t.Helper()
+	pool, err := db.Open(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	a := auth.New(pool, false)
+	defer a.Close()
+	ctx, err := a.Sessions.Load(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := a.Q.CreateUser(ctx, "sse@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := a.Q.CreateWorkspace(ctx, "stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: w.ID, UserID: u.ID}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := a.Q.CreateConversation(ctx, sqlc.CreateConversationParams{WorkspaceID: w.ID, Title: "stream"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Establish(ctx, u.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := a.Sessions.Commit(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{"workspace": w.ID, "id": c.ID, "text": "test echo", "requestId": "e2e"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/chat", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: a.Sessions.Cookie.Name, Value: token})
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := io.ReadAll(resp.Body)
+	if e := resp.Body.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if err != nil || resp.Header.Get("x-vercel-ai-ui-message-stream") != "v1" || !strings.Contains(string(wire), "tool-output-available") || !strings.HasSuffix(string(wire), "data: [DONE]\n\n") {
+		t.Fatalf("incomplete stream: %s %v", wire, err)
+	}
+}

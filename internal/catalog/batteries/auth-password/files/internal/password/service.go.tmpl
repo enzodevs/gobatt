@@ -1,7 +1,24 @@
 package password
-import("context";"strings";"example.com/stack/internal/auth";"example.com/stack/internal/db/sqlc";"github.com/danielgtaylor/huma/v2";"github.com/jackc/pgx/v5";"github.com/riverqueue/river")
-type Service struct{*auth.Service;Jobs *river.Client[pgx.Tx]}
-func New(accounts *auth.Service,jobs *river.Client[pgx.Tx])*Service{return &Service{Service:accounts,Jobs:jobs}}
+
+import (
+	"context"
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"strings"
+)
+
+type Service struct {
+	*auth.Service
+	Jobs *river.Client[pgx.Tx]
+}
+
+func New(accounts *auth.Service, jobs *river.Client[pgx.Tx]) *Service {
+	return &Service{Service: accounts, Jobs: jobs}
+}
+
 type (
 	Credentials struct {
 		Body struct {
@@ -10,6 +27,7 @@ type (
 		}
 	}
 )
+
 var hashSlots = make(chan struct{}, 2)
 
 func takeHashSlot() (func(), error) {

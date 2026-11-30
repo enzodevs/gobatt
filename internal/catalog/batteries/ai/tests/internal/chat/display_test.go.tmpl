@@ -1,0 +1,68 @@
+package chat
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"example.com/stack/internal/ai"
+
+	"example.com/stack/internal/db/sqlc"
+	"github.com/google/uuid"
+)
+
+func TestDisplayHistory(t *testing.T) {
+	for _, name := range []string{"show_chart", "show_table", "show_comparison", "show_steps", "show_callout", "render_ui", "chart and card", "invalid chart", "grounded table"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, s, p, _ := fixture(t)
+			s.Models = ai.New(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
+			prompt := name
+			force := name == "grounded table"
+			if force {
+				prompt = "show_table"
+				s.Titles = func(_ context.Context, ws uuid.UUID) ([]string, error) {
+					if ws != p.Workspace {
+						t.Fatalf("foreign workspace %s", ws)
+					}
+					return []string{"Release plan"}, nil
+				}
+				s.Scope.Search = func(context.Context, uuid.UUID, string) ([]ai.Source, error) {
+					return []ai.Source{{ID: "doc:1:0", Title: "Release plan", Location: "page 1", Text: "Review in week 2."}}, nil
+				}
+			}
+			body, err := json.Marshal(request{Documents: &force, Workspace: p.Workspace, ID: p.Conversation, RequestID: uuid.NewString(), Text: "Display example: " + prompt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			s.Stream(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/chat", bytes.NewReader(body)))
+			rows, err := s.Tenants.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
+			if err != nil || len(rows) != 2 {
+				t.Fatal("missing assistant", err, w.Body.String())
+			}
+			checkReducer(ctx, t, w.Body.String(), rows[1])
+			parts := string(rows[1].Parts)
+			wants := []string{"I checked the tool result.", "output-available", "tool-" + name}
+			switch name {
+			case "grounded table":
+				wants = []string{"tool-search_documents", "tool-show_table", "[Release plan, page 1]"}
+				if strings.Count(parts, "tool-search_documents") != 1 {
+					t.Fatal("unexpected search count", parts)
+				}
+			case "invalid chart":
+				wants = []string{"output-error", "tool-show_chart", "I checked the tool result."}
+			case "chart and card":
+				wants = []string{"output-available", "tool-show_chart", "tool-render_ui", "I checked the tool result."}
+			}
+			for _, want := range wants {
+				if !strings.Contains(parts, want) {
+					t.Fatalf("missing %q in %s", want, parts)
+				}
+			}
+		})
+	}
+}

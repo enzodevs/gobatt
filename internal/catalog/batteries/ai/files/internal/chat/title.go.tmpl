@@ -1,0 +1,43 @@
+package chat
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"time"
+
+	sdk "github.com/firebase/genkit/go/ai"
+)
+
+type titler interface {
+	Title(context.Context, string, string) (string, *sdk.GenerationUsage, error)
+}
+
+func (t *turn) maybeTitle(ctx context.Context) {
+	m, ok := t.s.Models.(titler)
+	if !ok {
+		return
+	}
+	var needed bool
+	if e := t.s.Pool.QueryRow(ctx, `SELECT title='New conversation' AND NOT EXISTS (SELECT FROM turns WHERE workspace_id=$1 AND conversation_id=$2 AND state='complete') FROM conversations WHERE workspace_id=$1 AND id=$2`, t.input.Workspace, t.input.ID).Scan(&needed); e != nil || !needed {
+		return
+	}
+	c, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	name, usage, e := m.Title(c, t.input.Model, t.input.Text)
+	if e != nil {
+		return
+	}
+	if e = t.book(ctx, usage); e != nil {
+		return
+	}
+	words := strings.Fields(name)
+	name = strings.Join(words[:min(len(words), 8)], " ")
+	r := []rune(name)
+	if len(r) == 0 {
+		return
+	}
+	if _, err := t.s.Pool.Exec(ctx, "UPDATE conversations SET title=$3 WHERE workspace_id=$1 AND id=$2 AND title='New conversation'", t.input.Workspace, t.input.ID, string(r[:min(len(r), 80)])); err != nil {
+		slog.WarnContext(ctx, "conversation title not saved", "turn", t.id)
+	}
+}

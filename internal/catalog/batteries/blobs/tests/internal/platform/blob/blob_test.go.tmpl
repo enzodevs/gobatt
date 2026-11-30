@@ -1,0 +1,22 @@
+package blob
+
+import "testing"
+
+func TestLocalBucket(t *testing.T) {
+	b, err := Open(t.Context(), "file://"+t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := b.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := b.WriteAll(t.Context(), "key", []byte("data"), nil); err != nil {
+		t.Fatal(err)
+	}
+	p, err := b.ReadAll(t.Context(), "key")
+	if err != nil || string(p) != "data" {
+		t.Fatalf("read: %q %v", p, err)
+	}
+}

@@ -15,12 +15,11 @@ import (
 	"testing"
 	"time"
 
-	
 	"example.com/stack/internal/platform/mail"
 
 	"example.com/stack/internal/auth"
-"example.com/stack/internal/password"
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/password"
 	"example.com/stack/internal/tenancy"
 	"example.com/stack/internal/testdb"
 	"github.com/danielgtaylor/huma/v2"
@@ -50,11 +49,11 @@ func TestAccountLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := password.New(s,jobs)
+	p := password.New(s, jobs)
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	s.Register(api)
- p.Register(api)
+	p.Register(api)
 	q := sqlc.New(pool)
 	(tenancy.Service{Auth: s, Q: q}).Register(api)
 	srv := httptest.NewServer(s.Sessions.LoadAndSave(mux))

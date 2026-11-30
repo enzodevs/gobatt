@@ -1,0 +1,6 @@
+{
+  "path": "internal/jobs/jobs.go",
+  "old": "env:\"WORKER_IN_SERVER\"",
+  "new": "env:\"IGNORED_WORKER_SETTING\"",
+  "test": "TestWorkerConfiguration"
+}

@@ -75,6 +75,9 @@ func write(dir, name string, data []byte) (err error) {
 		return err
 	}
 	mode := fs.FileMode(0o600)
+	if strings.HasPrefix(name, "ops/") {
+		mode = 0o644
+	}
 	if strings.HasPrefix(name, "scripts/") && strings.HasSuffix(name, ".sh") {
 		mode = 0o700
 	}
@@ -125,6 +128,14 @@ func saveManifest(dir string, m Manifest) error {
 }
 
 func generate(ctx context.Context, dir string) error {
+	if _, err := fs.Stat(os.DirFS(dir), "tools/reducer/package.json"); err == nil {
+		if _, e := command(ctx, dir, "pnpm", "--dir", "tools/reducer", "install", "--frozen-lockfile"); e != nil {
+			return e
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
 	for _, args := range [][]string{{"sqlc", "generate"}, {"go", "mod", "tidy"}, {"pnpm", "--dir", "tools/schema", "install", "--frozen-lockfile"}, {"scripts/gen.sh"}, {"golangci-lint", "fmt"}, {"golangci-lint", "fmt"}} {
 		if _, err := command(ctx, dir, args[0], args[1:]...); err != nil {
 			return err

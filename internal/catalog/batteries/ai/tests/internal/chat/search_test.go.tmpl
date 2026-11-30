@@ -1,0 +1,101 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"example.com/stack/internal/ai"
+
+	"example.com/stack/internal/db/sqlc"
+	sdk "github.com/firebase/genkit/go/ai"
+	"github.com/google/uuid"
+)
+
+// Reproduce a provider requesting search with the chip off, including the
+// query-shaped arguments observed in the interrupted turn.
+type searchRequestModel struct {
+	*ai.Models
+	repeat bool
+}
+
+func (m searchRequestModel) Generate(ctx context.Context, name string, history []*sdk.Message, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
+	if m.repeat || history[len(history)-1].Role == sdk.RoleUser {
+		resp := toolResponse("search_documents")
+		resp.ToolRequests()[0].ToolRequest.Input = map[string]any{"query": "Go"}
+		return resp, nil
+	}
+	return m.Models.Generate(ctx, name, history, cb)
+}
+
+func TestAutoSearchTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name, text                                   string
+		ready, force, provider, fail, search, repeat bool
+	}{
+		{name: "owner request", text: "sobre go lang", ready: true, provider: true, search: true},
+		{name: "matched title", text: "Tell me about Go", ready: true, search: true},
+		{name: "casual", text: "How are you?", ready: true},
+		{name: "forced", text: "Hello", ready: true, force: true, search: true},
+		{name: "empty library", text: "Tell me about Go", force: true},
+		{name: "retriever failure", text: "sobre go lang", ready: true, provider: true, fail: true, search: true},
+		{name: "repeat request", text: "sobre go lang", ready: true, provider: true, repeat: true, search: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, s, p, _ := fixture(t)
+			m := ai.New(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
+			s.Models = m
+			if tc.provider {
+				s.Models = searchRequestModel{m, tc.repeat}
+			}
+			if tc.ready {
+				s.Titles = func(_ context.Context, ws uuid.UUID) ([]string, error) {
+					if ws != p.Workspace {
+						t.Fatalf("foreign workspace %s", ws)
+					}
+					return []string{"Go Language Guide"}, nil
+				}
+			}
+			calls := 0
+			s.Scope.Search = func(_ context.Context, w uuid.UUID, query string) ([]ai.Source, error) {
+				calls++
+				if w != p.Workspace || strings.TrimSpace(query) == "" {
+					t.Fatalf("bad scoped query: %q", query)
+				}
+				if tc.fail {
+					return nil, errors.New("private diagnostic")
+				}
+				return []ai.Source{{ID: "doc:1:0", Title: "Go Language Guide", Location: "page 1", Text: "Go passage"}}, nil
+			}
+			b, err := json.Marshal(request{Workspace: p.Workspace, ID: p.Conversation, RequestID: uuid.NewString(), Text: tc.text, Documents: &tc.force})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			s.Stream(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/chat", strings.NewReader(string(b))))
+			rows, err := s.Tenants.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
+			if err != nil || len(rows) != 2 {
+				t.Fatal("missing history", err)
+			}
+			checkReducer(ctx, t, w.Body.String(), rows[1])
+			parts := string(rows[1].Parts)
+			if strings.Contains(parts, "interrupted") || strings.Contains(parts, "input-available") {
+				t.Fatalf("tool left unfinished: %s", parts)
+			}
+			if (calls == 1) != tc.search || calls > 1 {
+				t.Fatalf("search calls %d; wanted search %t", calls, tc.search)
+			}
+			if tc.fail || tc.repeat {
+				if !strings.Contains(parts, "output-error") || !strings.Contains(w.Body.String(), "tool-output-error") || strings.Contains(w.Body.String(), "private diagnostic") {
+					t.Fatal("missing public error", parts)
+				}
+			} else if tc.search && (!strings.Contains(parts, "[Go Language Guide, page 1]") || !strings.Contains(parts, "source-document")) {
+				t.Fatal("missing evidence", parts)
+			}
+		})
+	}
+}

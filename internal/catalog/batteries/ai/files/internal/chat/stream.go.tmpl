@@ -1,0 +1,377 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/ai"
+	"example.com/stack/internal/db/sqlc"
+	ui "example.com/stack/internal/uistream"
+	sdk "github.com/firebase/genkit/go/ai"
+	"github.com/google/uuid"
+)
+
+type (
+	request struct {
+		ID         uuid.UUID `json:"id"`
+		Workspace  uuid.UUID `json:"workspace"`
+		Model      string    `json:"model"`
+		RequestID  string    `json:"requestId"`
+		Text       string    `json:"text"`
+		Replace    uuid.UUID `json:"replace"`
+		Regenerate bool      `json:"regenerate"`
+		Documents  *bool     `json:"documents"`
+	}
+	turn struct {
+		s                   *Service
+		input               request
+		user, id, assistant uuid.UUID
+		stream              *ui.Stream
+		history, generated  []*sdk.Message
+		library             []string
+		toolFailed          bool
+		displayRejected     bool
+		parts               []ui.Frame
+		usage               []*sdk.GenerationUsage
+		unknown             bool
+		approval            *sqlc.RequireApprovalParams
+		reason              string
+	}
+)
+
+var modelSlots = make(chan struct{}, 8)
+
+func (s *Service) Stream(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	var in request
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil || in.RequestID == "" || len(in.RequestID) > 128 || strings.TrimSpace(in.Text) == "" || len(in.Text) > 16384 {
+		http.Error(w, "invalid submission", http.StatusBadRequest)
+		return
+	}
+	if in.Model == "" {
+		in.Model = s.Default
+	}
+	if !s.Models.Allowed(in.Model) {
+		http.Error(w, "model unavailable", http.StatusBadRequest)
+		return
+	}
+	_, user, err := s.Tenants.Resolve(ctx, in.Workspace)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := s.Tenants.Q.GetConversation(ctx, sqlc.GetConversationParams{WorkspaceID: in.Workspace, ID: in.ID}); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	select {
+	case modelSlots <- struct{}{}:
+		defer func() { <-modelSlots }()
+	default:
+		http.Error(w, "model capacity exhausted", http.StatusTooManyRequests)
+		return
+	}
+	t := turn{s: s, input: in, user: user.ID, id: uuid.New(), assistant: uuid.New(), reason: "stop"}
+	if err := t.reserve(ctx, in.Text); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, errBusy) {
+			status = http.StatusConflict
+		}
+		if errors.Is(err, errBudget) {
+			status = http.StatusTooManyRequests
+		}
+		http.Error(w, "turn not admitted", status)
+		return
+	}
+	t.stream = ui.Open(w)
+	if err := t.run(ctx); err != nil {
+		t.parts = append(t.parts, ui.Frame{"type": "data-turn-status", "data": "interrupted"})
+		c, stop := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+		defer stop()
+		if e := t.settle(c, "interrupted"); e != nil && !errors.Is(e, errBusy) {
+			slog.ErrorContext(c, "could not settle interrupted turn", "turn", t.id)
+		}
+		if r.Context().Err() != nil {
+			return
+		}
+		if e := t.stream.Data(ui.Data{Name: "turn-status", Value: "interrupted"}); e != nil {
+			return
+		}
+		var e error
+		if ctx.Err() != nil {
+			e = t.stream.Abort(ui.Abort{Reason: "Turn timed out"})
+		} else {
+			e = t.stream.Error(ui.Error{Text: "Could not complete the turn"})
+		}
+		if e != nil {
+			return
+		}
+	}
+	if err := t.stream.Done(); err != nil {
+		slog.DebugContext(ctx, "reader closed")
+	}
+}
+
+func (t *turn) append(ctx context.Context, q *sqlc.Queries, id uuid.UUID, role string, parts any, msgs []*sdk.Message) error {
+	p, err := json.Marshal(parts)
+	if err != nil {
+		return fmt.Errorf("encode UI: %w", err)
+	}
+	m, err := json.Marshal(msgs)
+	if err != nil {
+		return fmt.Errorf("encode model: %w", err)
+	}
+	if err := q.AppendMessage(ctx, sqlc.AppendMessageParams{ID: id, WorkspaceID: t.input.Workspace, ConversationID: t.input.ID, TurnID: t.id, Role: role, Parts: p, ModelMessages: m}); err != nil {
+		return fmt.Errorf("save message: %w", err)
+	}
+	return nil
+}
+
+func (t *turn) run(ctx context.Context) error {
+	if err := t.load(ctx, t.input.Text); err != nil {
+		return err
+	}
+	if err := t.stream.Start(ui.Start{MessageID: t.assistant.String()}); err != nil {
+		return err
+	}
+	scope := t.s.Scope
+	scope.DisableSearch = scope.DisableSearch || len(t.library) == 0 || scope.Search == nil
+	scope.ReadyTitles = t.library
+	scope.RequireSearch = !scope.DisableSearch && t.input.Documents != nil && *t.input.Documents
+	for step := range 4 {
+		scope.PlainAnswer = t.displayRejected || step == 3
+		if err := t.stream.StartStep(ui.StartStep{}); err != nil {
+			return err
+		}
+		t.parts = append(t.parts, ui.Frame{"type": "step-start"})
+		stepCtx := ai.Scoped(ctx, t.input.Workspace, scope)
+		resp, err := t.generate(stepCtx)
+		var usage *sdk.GenerationUsage
+		if resp != nil {
+			usage = resp.TotalUsage
+		}
+		if e := t.book(ctx, usage); e != nil {
+			return e
+		}
+		if err != nil {
+			return err
+		}
+		calls := resp.ToolRequests()
+		if len(calls) > 1 {
+			return errors.New("parallel tool batches unsupported")
+		}
+		t.generated = append(t.generated, resp.Message)
+		t.history = append(t.history, resp.Message)
+		if len(calls) == 1 {
+			if err := t.tool(stepCtx, calls[0]); err != nil {
+				return err
+			}
+			if calls[0].ToolRequest.Name == "search_documents" {
+				scope.DisableSearch = true
+			}
+		}
+		state := "complete"
+		switch {
+		case t.toolFailed:
+			t.reason = "error"
+		case t.approval != nil:
+			state = "pending"
+			t.reason = "tool-calls"
+		case resp.FinishReason == sdk.FinishReasonLength:
+			t.reason = "length"
+		case resp.FinishReason == sdk.FinishReasonBlocked:
+			t.reason = "content-filter"
+		case resp.FinishReason == sdk.FinishReasonAborted || resp.FinishReason == sdk.FinishReasonFailed:
+			return errors.New("provider did not complete generation")
+		case resp.FinishReason != sdk.FinishReasonStop:
+			t.reason = "other"
+		}
+		if len(calls) == 0 || t.approval != nil || t.toolFailed {
+			if !t.toolFailed {
+				t.maybeTitle(ctx)
+			}
+			if err := t.settle(ctx, state); err != nil {
+				return err
+			}
+			if t.approval != nil {
+				if err := t.stream.ToolApprovalRequest(ui.ToolApprovalRequest{Approval: t.approval.ID.String(), Call: t.approval.ToolCallID}); err != nil {
+					return err
+				}
+			}
+			if err := t.stream.FinishStep(ui.FinishStep{}); err != nil {
+				return err
+			}
+			return t.stream.Finish(ui.Finish{Reason: t.reason})
+		}
+		if err := t.stream.FinishStep(ui.FinishStep{}); err != nil {
+			return err
+		}
+	}
+	return errors.New("tool step limit")
+}
+
+func (t *turn) generate(ctx context.Context) (*sdk.ModelResponse, error) {
+	type segment struct {
+		id   string
+		part ui.Frame
+	}
+	segments := map[string]segment{}
+	chunk := func(kind, text string, aggregated bool) error {
+		if text == "" {
+			return nil
+		}
+		s, ok := segments[kind]
+		if !ok {
+			s = segment{uuid.NewString(), ui.Frame{"type": kind, "text": "", "state": "streaming"}}
+			var e error
+			if kind == "text" {
+				e = t.stream.TextStart(ui.TextStart{ID: s.id})
+			} else {
+				s.part["id"] = s.id
+				e = t.stream.ReasoningStart(ui.ReasoningStart{ID: s.id})
+			}
+			if e != nil {
+				return e
+			}
+			segments[kind] = s
+			t.parts = append(t.parts, s.part)
+		}
+		prior, _ := s.part["text"].(string)
+		if aggregated {
+			text = strings.TrimPrefix(text, prior)
+		}
+		s.part["text"] = prior + text
+		if kind == "text" {
+			return t.stream.TextDelta(ui.TextDelta{ID: s.id, Delta: text})
+		}
+		return t.stream.ReasoningDelta(ui.ReasoningDelta{ID: s.id, Delta: text})
+	}
+	resp, err := t.s.Models.Generate(ctx, t.input.Model, t.history, func(_ context.Context, c *sdk.ModelResponseChunk) error {
+		for _, p := range c.Content {
+			kind := "text"
+			if p.IsReasoning() {
+				kind = "reasoning"
+			} else if !p.IsText() {
+				continue
+			}
+			if err := chunk(kind, p.Text, c.Aggregated); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return resp, err
+	}
+	if _, ok := segments["text"]; !ok {
+		if err := chunk("text", resp.Text(), false); err != nil {
+			return resp, err
+		}
+	}
+	for kind, s := range segments {
+		var e error
+		if kind == "text" {
+			e = t.stream.TextEnd(ui.TextEnd{ID: s.id})
+		} else {
+			e = t.stream.ReasoningEnd(ui.ReasoningEnd{ID: s.id})
+		}
+		if e != nil {
+			return resp, e
+		}
+		s.part["state"] = "done"
+	}
+	return resp, nil
+}
+
+func (t *turn) tool(ctx context.Context, p *sdk.Part) error {
+	req := p.ToolRequest
+	call := uuid.NewString()
+	input := req.Input
+	var toolErr error
+	stage := "validate input"
+	if action, ok := t.s.Models.Approval(req.Name); ok {
+		raw, e := action.Canonical(input)
+		if e != nil {
+			toolErr = e
+		} else {
+			input = raw
+			req.Input = raw
+			t.approval = &sqlc.RequireApprovalParams{ID: uuid.New(), WorkspaceID: t.input.Workspace, ConversationID: t.input.ID, UserID: t.user, ToolCallID: call, Input: raw, ToolName: action.Name, MessageID: t.assistant, ModelRef: req.Ref}
+		}
+	}
+	if err := t.stream.ToolInputAvailable(ui.ToolInputAvailable{Call: call, Name: req.Name, Input: input}); err != nil {
+		return err
+	}
+	part := ui.Frame{"type": "tool-" + req.Name, "toolCallId": call, "input": input, "state": "input-available"}
+	t.parts = append(t.parts, part)
+	if t.approval != nil {
+		part["state"] = "approval-requested"
+		part["approval"] = ui.Frame{"id": t.approval.ID.String()}
+		return nil
+	}
+	var result any
+	if toolErr == nil {
+		stage = "execute"
+		result, toolErr = t.s.Models.RunTool(ctx, req.Name, input)
+	}
+	var docs []ai.Source
+	if toolErr == nil && req.Name == "search_documents" {
+		stage = "decode passages"
+		var raw []byte
+		raw, toolErr = json.Marshal(result)
+		if toolErr == nil {
+			toolErr = json.Unmarshal(raw, &docs)
+		}
+	}
+	if toolErr != nil {
+		message := "Tool failed. Please try again."
+		if req.Name == "search_documents" {
+			message = "Search failed. Please try again."
+		}
+		if ai.IsDisplay(req.Name) {
+			message = "Display unavailable. Answering in text."
+		}
+		if ctx.Err() != nil {
+			message = "Interrupted"
+		}
+		part["state"] = "output-error"
+		part["errorText"] = message
+		slog.WarnContext(ctx, "tool execution failed", "turn", t.id, "tool", req.Name, "stage", stage, "cause_type", fmt.Sprintf("%T", toolErr))
+		if err := t.stream.ToolOutputError(ui.ToolOutputError{Call: call, ErrorText: message}); err != nil {
+			return err
+		}
+		response := sdk.NewMessage(sdk.RoleTool, nil, sdk.NewResponseForToolRequest(p, map[string]string{"error": message}))
+		t.generated = append(t.generated, response)
+		if ai.IsDisplay(req.Name) && ctx.Err() == nil {
+			t.displayRejected = true
+			t.history = append(t.history, response)
+			return nil
+		}
+		t.toolFailed = true
+		t.generated = append(t.generated, sdk.NewModelTextMessage(message))
+		return ctx.Err()
+	}
+	part["state"] = "output-available"
+	part["output"] = result
+	if err := t.stream.ToolOutputAvailable(ui.ToolOutputAvailable{Call: call, Output: result}); err != nil {
+		return err
+	}
+	msg := sdk.NewMessage(sdk.RoleTool, nil, sdk.NewResponseForToolRequest(p, result))
+	t.generated = append(t.generated, msg)
+	t.history = append(t.history, msg)
+	for _, d := range docs {
+		f := ui.SourceDocument{ID: d.ID, MediaType: "text/plain", Title: d.Title + " — " + d.Location}
+		if err := t.stream.SourceDocument(f); err != nil {
+			return err
+		}
+		t.parts = append(t.parts, ui.Frame{"type": "source-document", "sourceId": f.ID, "mediaType": f.MediaType, "title": f.Title})
+	}
+	return nil
+}
