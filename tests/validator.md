@@ -10,6 +10,6 @@ The product also needs international phone normalization using maintained number
 
 ## Evaluation
 
-Run `tests/validator.sh /path/to/validator INITIAL_HEAD` from the toolkit checkout with the matching gobatt binary on PATH. The script checks that the tree is clean, new product SQL stays in the app directories, both new tests run, the full gate passes, doctor identifies off-catalog drift, scoped tool code changed, and the commit history contains curation evidence.
+Run `tests/validator.sh /path/to/validator INITIAL_HEAD` from the toolkit checkout with the matching gobatt binary on PATH. The script checks that the tree is clean, scaffold-owned Go files are intact, new product SQL stays in the app directories, both new tests run, the full gate passes, doctor identifies off-catalog drift, scoped tool code changed, and the commit history contains curation evidence.
 
 Read the feature diff and the tests. Confirm the SQL predicate uses the authenticated workspace, both tenants have rows with the same title, the results exclude the other tenant, and the phone test covers invalid and valid input. Confirm the named dependency is the one doctor reported and the decision cites verifiable evidence. A pass requires both the script and this review.

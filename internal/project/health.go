@@ -1,6 +1,7 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -189,6 +190,38 @@ func readMod(dir, path string) (*modfile.File, error) {
 	return modfile.Parse(path, data, nil)
 }
 
+// Compare scaffold-owned files to their formatted installation snapshots.
+func fileModifications(dir string, files map[string][]byte) ([]string, error) {
+	root := os.DirFS(dir)
+	var changes []string
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		local, err := fs.ReadFile(root, p)
+		if err != nil {
+			return nil, fmt.Errorf("manifest file missing: %s: %w", p, err)
+		}
+		// The hook belongs to the adopter. Module drift has its own diagnostic.
+		if p == "cmd/server/app.go" || p == "go.mod" || p == "go.sum" {
+			continue
+		}
+		base, err := fs.ReadFile(root, ".gobatt/base/"+p)
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(base, local) {
+			changes = append(changes, "local modification: "+p)
+		}
+	}
+	return changes, nil
+}
+
+func boundedFindings(lines []string, label string) []string {
+	const limit = 5
+	if len(lines) <= limit {
+		return lines
+	}
+	return append(lines[:limit:limit], fmt.Sprintf("… %d more %s", len(lines)-limit, label))
+}
+
 func Doctor(ctx context.Context, dir string) (string, error) {
 	m, err := load(dir)
 	if err != nil {
@@ -223,10 +256,9 @@ func Doctor(ctx context.Context, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, path := range slices.Sorted(maps.Keys(files)) {
-		if _, err := fs.Stat(os.DirFS(dir), path); err != nil {
-			return "", fmt.Errorf("manifest file missing: %s: %w", path, err)
-		}
+	changes, err := fileModifications(dir, files)
+	if err != nil {
+		return "", err
 	}
 	diffs, err := drift(dir, m)
 	if err != nil {
@@ -259,7 +291,8 @@ func Doctor(ctx context.Context, dir string) (string, error) {
 			break
 		}
 	}
-	return strings.Join(append([]string{summary, label}, diffs...), "\n"), nil
+	lines := append([]string{summary, label}, boundedFindings(diffs, "untested dependencies")...)
+	return strings.Join(append(lines, boundedFindings(changes, "local modifications")...), "\n"), nil
 }
 
 func CheckCommand(ctx context.Context, dir string) error {

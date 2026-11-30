@@ -38,3 +38,30 @@ func TestDoctorAndCheckReportMisplacedProductSQL(t *testing.T) {
 		t.Fatalf("legitimate retained migration: %v", err)
 	}
 }
+
+func TestDoctorReportsLocalModifications(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/local", []string{"chat", "jobs"}); err != nil {
+		t.Fatal(err)
+	}
+	const jobs = "internal/jobs/jobs.go"
+	for _, p := range []string{jobs, "cmd/server/app.go", "internal/product/service.go"} {
+		if err := write(dir, p, []byte("package product")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	summary, err := Doctor(t.Context(), dir)
+	if err != nil || !strings.Contains(summary, "local modification: "+jobs) || strings.Contains(summary, "cmd/server/app.go") || strings.Contains(summary, "internal/product") {
+		t.Fatalf("unexpected local modifications: %s, %v", summary, err)
+	}
+	for _, p := range []string{"grounding.go", "models.go", "config.go", "fake.go", "display.go", "actions.go"} {
+		if err := write(dir, "internal/ai/"+p, []byte("package product")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	summary, err = Doctor(t.Context(), dir)
+	if err != nil || strings.Count(summary, "local modification: ") != 5 || !strings.Contains(summary, "2 more local modifications") {
+		t.Fatalf("unbounded local modifications: %s, %v", summary, err)
+	}
+}

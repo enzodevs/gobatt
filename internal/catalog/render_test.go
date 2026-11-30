@@ -163,6 +163,13 @@ func TestAgentContextBudget(t *testing.T) {
 			}
 		}
 	}
+	for _, doc := range []string{string(files["AGENTS.md"]), skill} {
+		for _, term := range []string{"cmd/server/app.go", "internal/<product>", "battery-owned", "commit"} {
+			if !strings.Contains(doc, term) {
+				t.Errorf("missing product ownership guidance: %s", term)
+			}
+		}
+	}
 	tokens := func(s string) int { return (13*len(strings.Fields(s)) + 9) / 10 }
 	if n := tokens(context); n > 1200 {
 		t.Errorf("default context: %d tokens", n)

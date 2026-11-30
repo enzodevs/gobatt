@@ -274,6 +274,26 @@ def validator_schema(core, scratch):
     print("validator diff accepts app SQL and rejects gobatt-owned destinations", flush=True)
 
 
+def validator_code(rich, scratch):
+    app = clone(rich, scratch / "validator-code")
+    baseline = status(app)[0]
+    path = Path("internal/jobs/jobs.go")
+    hook = app / "cmd/server/app.go"
+    hook.write_text(hook.read_text() + "\n// Product registration.\n")
+    product = app / "internal/bookmarks/bookmarks.go"
+    product.parent.mkdir()
+    product.write_text("package bookmarks\n")
+    commit(app, "Register product service")
+    args = [ROOT / "tests/validator.sh", app, baseline]
+    env = {"PATH": str(scratch / "validator-bin") + os.pathsep + os.environ["PATH"]}
+    run(args, app, want=42, env=env)
+    (app / path).write_text((app / path).read_text() + "\n// Product-specific change.\n")
+    commit(app, "Edit jobs service")
+    out = run(args, app, want=1, env=env)
+    assert str(path) in out, out
+    print("validator diff accepts product Go and rejects an edited jobs file", flush=True)
+
+
 def restore(binary, core, scratch):
     app = clone(core, scratch / "rollback")
     before = status(app)
@@ -609,6 +629,7 @@ def suite(scratch):
     core_product_hook(core, scratch)
     dotenv_gate(core)
     validator_schema(core, scratch)
+    validator_code(rich, scratch)
     migration_collision(core, scratch)
     doctor(binary, core, scratch)
     tasks = [(lifecycle, (binary, core, b)) for b in batteries] + [

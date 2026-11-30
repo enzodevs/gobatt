@@ -15,6 +15,13 @@ for kind in migrations queries; do
     exit 1
   fi
 done
+# Read ownership from the initial commit so edits to the pristine copy cannot hide a change.
+while IFS= read -r -d '' path; do
+  if git cat-file -e "$baseline:.gobatt/base/$path" 2>/dev/null; then
+    printf 'Edited gobatt-owned Go file: %s. Register product code in cmd/server/app.go.\n' "$path" >&2
+    exit 1
+  fi
+done < <(git diff --no-renames --name-only -z "$baseline" HEAD -- '*.go')
 gobatt check
 gobatt doctor | rg 'untested drift:'
 git diff -U0 "$baseline" HEAD -- '*.go' | rg '^\+.*DefineScoped'
