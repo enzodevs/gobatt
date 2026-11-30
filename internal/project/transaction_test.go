@@ -339,7 +339,7 @@ func TestRegenerationPreservesAdopterSource(t *testing.T) {
 	if err := write(dir, hook, local); err != nil {
 		t.Fatal(err)
 	}
-	bin := strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0]
+	bin, _, _ := strings.Cut(os.Getenv("PATH"), string(os.PathListSeparator))
 	// Simulate a formatter rewriting a file covered by its argument list.
 	formatter := `#!/bin/sh
 shift
