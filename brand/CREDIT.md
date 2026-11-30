@@ -1,1 +1,1 @@
-The gobatt mascot adapts the Go Gopher by Renee French under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The gobatt artwork adds a battery and changes the pose and styling.
+Both gobatt mascots adapt the Go Gopher by Renee French. The adaptations add a battery, change the poses and styling, and include animated versions. The mascot artwork is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

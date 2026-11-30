@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/readme/hero.webp" width="100%" alt="gobatt battery gopher beside the gobatt wordmark"></p>
+<p align="center"><img src="docs/readme/hero.webp" width="260" alt="A waving Go gopher in a battery suit"></p>
 
 <h1 align="center">gobatt</h1>
 <p align="center"><strong>Batteries for agent-built Go backends.</strong><br>
@@ -31,6 +31,8 @@ An agent can write Go that compiles and still ship a nil dereference, swallow an
 The recording builds gobatt from this checkout and reuses one disposable project. Each verdict comes from the CLI. [Demo source](docs/readme/demo.py)
 
 ## ⚡ Quick start
+
+<img align="right" src="brand/mascot-2.png" width="84" alt="">
 
 Use Go **1.27.4**, Git, a running Docker engine with Compose v5, sqlc, golangci-lint, govulncheck, Node with pnpm, Python 3, jq and ripgrep. The generated gate builds its pinned NilAway analyzer. CI’s host-tool installer takes its versions from the lockset. [Tool installer](scripts/install-tools.sh) · [CI setup](.github/workflows/ci.yml)
 
@@ -127,7 +129,7 @@ scripts/check.sh                       # toolkit gate
 python3 docs/readme/demo.py --mp4 demo.mp4  # rebuild the GIF and keep an MP4
 ```
 
-The demo renderer also needs npm and FFmpeg. Changes to a gate rule belong with a case that demonstrates the behavior. [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security reporting](SECURITY.md)
+The demo renderer also needs npm and FFmpeg. The optional MP4 export uses FFmpeg’s libaom-av1 encoder. Changes to a gate rule belong with a case that demonstrates the behavior. [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security reporting](SECURITY.md)
 
 ## 📄 License and artwork
 

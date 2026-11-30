@@ -17,13 +17,7 @@ header {
   align-items: center; justify-content: space-between; border-bottom: 1px solid #476064;
 }
 .wordmark { display: flex; align-items: center; gap: 12px; font-size: 28px; letter-spacing: -1px }
-.battery {
-  position: relative; width: 33px; height: 20px; padding: 3px; border: 2px solid var(--mint);
-  border-radius: 4px;
-}
-.battery::before { content: ""; display: block; width: 15px; height: 10px; background: var(--mint) }
-.battery::after { content: ""; position: absolute; left: 31px; top: 4px; width: 3px; height: 8px; background: var(--mint) }
-#mascot { height: 34px; width: auto }
+.wordmark img { width: 54px; height: 54px }
 header span, .bar, .terminal, pre, .install { font-family: var(--mono) }
 header span { font-size: 20px; color: #c2d3d1 }
 .scene { position: absolute; inset: 101px 48px auto; visibility: hidden }
@@ -73,8 +67,7 @@ article { overflow: hidden; border: 1px solid #456063; border-radius: 12px; back
 <body>
 <div id="stage" data-composition-id="gobatt" data-start="0" data-duration="24" data-width="1200" data-height="675">
   <header>
-    <b class="wordmark"><i class="battery" aria-hidden="true"></i>gobatt</b>
-    <!-- Future transparent mascot: replace .battery with <img id="mascot" src="…" alt="">. -->
+    <b class="wordmark"><img src="mascot-1-128.png" alt="">gobatt</b>
     <span>example.com/acme</span>
   </header>
   <!-- SCENES -->

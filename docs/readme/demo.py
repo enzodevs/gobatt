@@ -1,7 +1,8 @@
 """Run from the checkout with python3 docs/readme/demo.py [--mp4 PATH].
 
-Requires the scaffold prerequisites, npm, Node 22+ and FFmpeg. Builds gobatt,
-captures one disposable project's real verdicts, then renders the HTML stage.
+Requires the scaffold prerequisites, npm, Node 22+ and FFmpeg (with libaom-av1
+for --mp4). Builds gobatt, captures one disposable project's real verdicts,
+then renders the HTML stage.
 """
 
 import argparse
@@ -20,6 +21,8 @@ import textwrap
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NEW = ["new", "acme", "--module", "example.com/acme", "--with", "chat,rag"]
+# The renderer pads its H.264 video to an even height.
+STAGE_CROP = "crop=1200:675:0:0:exact=1"
 BAD = """package plans
 
 func Limit(limits map[string]int, plan string) (*int, error) {
@@ -223,6 +226,7 @@ def stage(scenes):
 def render(work, scenes, mp4):
     film = work / "film"
     film.mkdir()
+    shutil.copy(ROOT / "brand/mascot-1-128.png", film)
     (film / "index.html").write_text(stage(scenes))
     name = run(work, ["npm", "pack", "--silent", "gsap@3.14.2"]).splitlines()[-1]
     with tarfile.open(work / name) as package:
@@ -237,6 +241,7 @@ def render(work, scenes, mp4):
             "hyperframes@0.9.104",
             "render",
             film,
+            "--low-memory-mode",
             "--fps",
             "30",
             "-o",
@@ -244,22 +249,19 @@ def render(work, scenes, mp4):
         ],
         check=True,
     )
-    encode_gif(work, video)
-    if mp4:
-        shutil.copyfile(video, mp4)
+    encode_outputs(work, video, mp4)
 
 
-def encode_gif(work, video):
+def encode_outputs(work, video, mp4):
     palette, gif = work / "palette.png", work / "demo.gif"
     ffmpeg = ["ffmpeg", "-y", "-loglevel", "error", "-i", video]
-    # H.264 pads the odd-height stage to 676 rows. Keep the GIF canvas exact.
-    filters = "fps=12,crop=1200:675:0:0:exact=1"
+    filters = f"fps=12,{STAGE_CROP}"
     run(
         work,
         [
             *ffmpeg,
             "-vf",
-            f"{filters},palettegen=max_colors=128:stats_mode=diff",
+            f"{filters},palettegen=max_colors=256:stats_mode=full",
             palette,
         ],
     )
@@ -280,6 +282,31 @@ def encode_gif(work, video):
     assert header[:6] == b"GIF89a"
     assert int.from_bytes(header[6:8], "little") == 1200
     assert int.from_bytes(header[8:10], "little") == 675
+    if mp4:
+        # AV1 supports the odd canvas height with standard 4:2:0 chroma.
+        export = work / "export.mp4"
+        run(
+            work,
+            [
+                *ffmpeg,
+                "-vf",
+                STAGE_CROP,
+                "-c:v",
+                "libaom-av1",
+                "-cpu-used",
+                "8",
+                "-crf",
+                "24",
+                "-b:v",
+                "0",
+                "-threads",
+                "2",
+                "-movflags",
+                "+faststart",
+                export,
+            ],
+        )
+        shutil.copyfile(export, mp4)
     shutil.copyfile(gif, HERE / "demo.gif")
 
 
