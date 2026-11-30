@@ -291,7 +291,7 @@ Versions are today's latest; the lockset is the source of truth after v0.1.
   lockset and is upgraded with `gobatt upgrade`.
 - **Mascot:** gopher derivative (Go Gopher by Renee French, CC BY 4.0; credit in README and
   brand files) wearing/holding a battery; never the Go logo. Tagline "batteries for Go
-  backends" follows the "[name] for Go" naming convention. Candidates in `brand/mascot/`.
+  backends" follows the "[name] for Go" naming convention. Final artwork in `brand/` (mascot-1, mascot-2).
 
 ## 12. Open questions
 - Repo owner: resolved — published as `github.com/enzodevs/gobatt`.
