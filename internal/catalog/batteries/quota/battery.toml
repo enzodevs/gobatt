@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "Postgres buckets + cleanup job"
 license = "—"
 requires = ["jobs"]
+modules = []

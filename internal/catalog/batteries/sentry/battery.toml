@@ -5,3 +5,4 @@ status = "TRIAL"
 summary = "sentry-go v0.50.0"
 license = "MIT"
 requires = []
+modules = ["github.com/getsentry/sentry-go"]

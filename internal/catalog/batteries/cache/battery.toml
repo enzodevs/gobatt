@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "Otter v2.4.0; valkey-go only for shared invalidation"
 license = "Apache"
 requires = []
+modules = ["github.com/maypok86/otter/v2", "github.com/valkey-io/valkey-go"]

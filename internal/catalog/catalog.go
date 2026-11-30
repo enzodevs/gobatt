@@ -17,16 +17,17 @@ const (
 )
 
 type Battery struct {
-	Name      string   `json:"name"`
-	Version   string   `json:"version"`
-	Kind      string   `json:"kind"`
-	Status    string   `json:"status"`
-	Summary   string   `json:"summary"`
-	License   string   `json:"license"`
-	Requires  []string `json:"requires"`
-	Modules   []string `json:"modules,omitempty"`
-	Interacts []string `json:"interacts,omitempty"`
-	Conflicts []string `json:"conflicts,omitempty"`
+	Installation string   `json:"installation,omitempty" toml:"-"`
+	Name         string   `json:"name"`
+	Version      string   `json:"version"`
+	Kind         string   `json:"kind"`
+	Status       string   `json:"status"`
+	Summary      string   `json:"summary"`
+	License      string   `json:"license"`
+	Requires     []string `json:"requires"`
+	Modules      []string `json:"modules,omitempty"`
+	Interacts    []string `json:"interacts,omitempty"`
+	Conflicts    []string `json:"conflicts,omitempty"`
 }
 type Lockset struct {
 	ID         string
@@ -52,7 +53,7 @@ func List() ([]Battery, error) {
 	if err != nil {
 		return nil, err
 	}
-	var result []Battery
+	result := make([]Battery, 0, len(paths))
 	for _, path := range paths {
 		data, err := Files.ReadFile(path)
 		if err != nil {

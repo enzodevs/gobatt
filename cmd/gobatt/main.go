@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
 	"github.com/gobatt/gobatt/internal/catalog"
 )
@@ -33,6 +32,9 @@ func execute(args []string) result {
 	case "add", "remove", "doctor", "check", "prefetch", "upgrade":
 		return operation(args)
 	}
+	if args[0] == "list" {
+		return browse(args[1:])
+	}
 	if args[0] == "new" {
 		return newProject(args[1:])
 	}
@@ -44,16 +46,6 @@ func execute(args []string) result {
 		return result{Summary: "gobatt commands: new, add, remove, list, doctor, check, prefetch, upgrade, version"}
 	case "version", "--version":
 		return result{Summary: "gobatt " + catalog.Version + " · lockset " + catalog.Current}
-	case "list":
-		entries, err := catalog.List()
-		if err != nil {
-			return result{Code: failed, Summary: err.Error()}
-		}
-		var lines []string
-		for _, b := range entries {
-			lines = append(lines, fmt.Sprintf("%-15s %-11s %-6s requires=%s  %s  (%s)", b.Name, b.Kind, b.Status, strings.Join(b.Requires, ","), b.Summary, b.License))
-		}
-		return result{Summary: strings.Join(lines, "\n"), Batteries: entries}
 	default:
 		return result{Code: usage, Summary: "unknown command: " + args[0]}
 	}

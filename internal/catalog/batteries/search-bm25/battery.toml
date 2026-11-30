@@ -1,0 +1,7 @@
+name = "search-bm25"
+version = "0.1.0"
+kind = "hold"
+status = "HOLD"
+summary = "ParadeDB pg_search pending license review"
+license = "AGPL license review pending"
+requires = []

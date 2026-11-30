@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "PostGIS 3.7.0 (in DB image) + go-geom v1.7.0 + pgx-geom v1.0.0"
 license = "GPL-2 server only/BSD/MIT"
 requires = []
+modules = ["github.com/twpayne/go-geom", "github.com/twpayne/pgx-geom"]

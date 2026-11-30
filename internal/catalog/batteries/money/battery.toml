@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "integer minor units + shopspring/decimal v1.6.0"
 license = "MIT"
 requires = []
+modules = ["github.com/shopspring/decimal"]

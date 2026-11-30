@@ -1,0 +1,8 @@
+name = "i18n"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "Localized messages and language negotiation with go-i18n and x/text"
+license = "MIT/BSD"
+requires = []
+modules = ["github.com/nicksnyder/go-i18n/v2", "golang.org/x/text"]

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"slices"
 	"testing"
 )
@@ -37,5 +38,48 @@ func TestInvalidGraph(t *testing.T) {
 		if _, err := Resolve([]Battery{b}, []string{"a"}); err == nil {
 			t.Fatal(b)
 		}
+	}
+}
+
+func TestRecipeInventory(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := Lock(Current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Render("example.test/catalog", "catalog", Current, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code, recipes, hold int
+	for _, b := range entries {
+		if _, err := Files.ReadFile("batteries/" + b.Name + "/curation.md"); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range b.Modules {
+			if lock.Modules[m] == "" {
+				t.Fatalf("%s missing pin for %s", b.Name, m)
+			}
+		}
+		switch b.Kind {
+		case "code":
+			code++
+		case "hold":
+			hold++
+		case "recipe-only":
+			recipes++
+			p := ".agents/skills/gobatt/recipes/" + b.Name + "/extend.md"
+			if len(files[p]) == 0 || bytes.Count(files[p], []byte("\n")) > 60 {
+				t.Fatal(p)
+			}
+		default:
+			t.Fatal(b.Kind)
+		}
+	}
+	if code != 9 || recipes != 17 || hold != 1 {
+		t.Fatalf("%d code, %d recipe-only, %d hold", code, recipes, hold)
 	}
 }

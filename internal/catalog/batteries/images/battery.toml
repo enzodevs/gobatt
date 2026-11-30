@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "stdlib image; govips TRIAL (CGO)"
 license = "BSD"
 requires = ["blobs"]
+modules = ["github.com/davidbyttow/govips/v2"]

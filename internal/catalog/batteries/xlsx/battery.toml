@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "excelize/v2 v2.11.1"
 license = "BSD"
 requires = []
+modules = ["github.com/xuri/excelize/v2"]

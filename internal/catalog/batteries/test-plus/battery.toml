@@ -5,3 +5,4 @@ status = "TRIAL"
 summary = "rapid v1.3.0 (property), gremlins (mutation)"
 license = "MPL-2.0/Apache"
 requires = []
+modules = ["pgregory.net/rapid", "github.com/go-gremlins/gremlins"]

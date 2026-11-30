@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "stdlib SSE; coder/websocket v1.8.15 for duplex"
 license = "BSD/ISC"
 requires = []
+modules = ["github.com/coder/websocket"]

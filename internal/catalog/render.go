@@ -33,6 +33,17 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 	sections := map[string]string{"toolkit": Module, "app": strconv.Quote(app), "postgres": lock.Images["postgres"]}
 	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/caarlos0/env/v11 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
 	names := []string{"core"}
+	entries, err := List()
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.Kind == "recipe-only" {
+			if err := collect(files, "batteries/"+entry.Name+"/recipes", ".agents/skills/gobatt/recipes/"+entry.Name+"/"); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for _, b := range order {
 		root := "batteries/" + b.Name
 		names = append(names, b.Name)

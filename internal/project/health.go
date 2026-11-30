@@ -232,3 +232,21 @@ func clean(ctx context.Context, dir string) (string, error) {
 	}
 	return command(ctx, dir, "git", "rev-parse", "HEAD")
 }
+
+func States(dir string) (map[string]string, error) {
+	if _, err := fs.Stat(os.DirFS(dir), "gobatt.toml"); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	m, err := load(dir)
+	if err != nil {
+		return nil, err
+	}
+	states := map[string]string{}
+	for _, n := range m.Installed {
+		states[n] = "installed"
+	}
+	for _, n := range m.Removed {
+		states[n] = "removed"
+	}
+	return states, nil
+}

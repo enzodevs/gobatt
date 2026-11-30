@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "OpenFeature go-sdk v1.20.0 (memprovider)"
 license = "Apache"
 requires = []
+modules = ["github.com/open-feature/go-sdk"]

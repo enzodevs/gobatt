@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "failsafe-go v0.9.8"
 license = "MIT"
 requires = []
+modules = ["github.com/failsafe-go/failsafe-go"]

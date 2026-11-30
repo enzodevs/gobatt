@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "Postgres FTS (GIN, websearch_to_tsquery)"
 license = "—"
 requires = []
+modules = []

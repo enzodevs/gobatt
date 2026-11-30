@@ -5,3 +5,4 @@ status = "ADOPT"
 summary = "Gotenberg 9.10.3 (service)"
 license = "MIT"
 requires = []
+modules = []
