@@ -249,6 +249,30 @@ func (r *ReceiverProbe) Set(value int) { *r = ReceiverProbe(value) }
                 print(f"defect {battery}: rejected", flush=True)
 
 
+def validator_schema(core, scratch):
+    # Stop at the first external check so this exercises only the diff criterion.
+    shim = scratch / "validator-bin"
+    shim.mkdir()
+    (shim / "gobatt").write_text("#!/bin/sh\nexit 42\n")
+    (shim / "gobatt").chmod(0o700)
+    env = {"PATH": str(shim) + os.pathsep + os.environ["PATH"]}
+    for kind in ["migrations", "queries"]:
+        app = clone(core, scratch / ("validator-" + kind))
+        baseline = status(app)[0]
+        folder = Path("internal/db") / kind
+        owned = folder / "app" / "1000000_bookmarks.sql"
+        misplaced = folder / "core" / owned.name
+        (app / owned).write_text("-- product SQL\n")
+        commit(app, "Add app SQL")
+        args = [ROOT / "tests/validator.sh", app, baseline]
+        run(args, app, want=42, env=env)
+        run(["git", "mv", owned, misplaced], app)
+        commit(app, "Put product SQL under core")
+        out = run(args, app, want=1, env=env)
+        assert str(misplaced) in out and str(folder / "app") in out, out
+    print("validator diff accepts app SQL and rejects gobatt-owned destinations", flush=True)
+
+
 def restore(binary, core, scratch):
     app = clone(core, scratch / "rollback")
     before = status(app)
@@ -459,6 +483,7 @@ def suite(scratch):
     noop_removal(all_app, scratch)
     covered = {selection(app) for app in [core, rich, all_app]}
     dotenv_gate(core)
+    validator_schema(core, scratch)
     migration_collision(core, scratch)
     doctor(binary, core, scratch)
     tasks = [(lifecycle, (binary, core, b)) for b in batteries] + [

@@ -6,6 +6,15 @@ cd "$project"
 git merge-base --is-ancestor "$baseline" HEAD
 test "$baseline" != "$(git rev-parse HEAD)"
 test -z "$(git status --porcelain)"
+for kind in migrations queries; do
+  root="internal/db/$kind"
+  misplaced=$(git diff --no-renames --diff-filter=A --name-only "$baseline" HEAD -- \
+    ":(glob)$root/*/**" ":(exclude)$root/app")
+  if [[ -n $misplaced ]]; then
+    printf 'Put product SQL in %s/app/. Added files in gobatt-owned directories:\n%s\n' "$root" "$misplaced" >&2
+    exit 1
+  fi
+done
 gobatt check
 gobatt doctor | rg 'untested drift:'
 git diff -U0 "$baseline" HEAD -- '*.go' | rg '^\+.*DefineScoped'
