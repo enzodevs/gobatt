@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -eu
 cd "$(dirname "$0")/.."
-set -a; source .env.example; source .env; set +a
-export AI_FAKE=1
-unset GEMINI_API_KEY GEMINI_API_KEY_FILE
-go test -count=1 ./tests/e2e
+exec python3 -I scripts/gate-env.py go test -count=1 ./tests/e2e

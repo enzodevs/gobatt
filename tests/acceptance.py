@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import re
 import subprocess
 import tempfile
@@ -208,7 +209,7 @@ def restore(binary, core, scratch):
     shim = scratch / "failure-bin"
     shim.mkdir()
     (shim / "govulncheck").write_text(
-        '#!/bin/sh\nif test -d internal/password; then echo planted-candidate-failure;exit 1;fi\nexec "$REAL_SCAN" "$@"\n'
+        '#!/bin/sh\nif test -d internal/password; then echo planted-candidate-failure;exit 1;fi\nexec ' + shlex.quote(shutil.which("govulncheck")) + ' "$@"\n'
     )
     (shim / "govulncheck").chmod(0o700)
     out = run(
@@ -216,7 +217,6 @@ def restore(binary, core, scratch):
         app,
         want=3,
         env={
-            "REAL_SCAN": shutil.which("govulncheck"),
             "PATH": str(shim) + os.pathsep + os.environ["PATH"],
         },
     )
@@ -294,6 +294,24 @@ def migration_collision(core, scratch):
     print("duplicate migration in retained directory: rejected", flush=True)
 
 
+def dotenv_gate(core):
+    env = core / ".env"
+    original = env.read_bytes()
+    marker = core / "dotenv-was-executed"
+    try:
+        env.write_bytes(original + b"\nCHAT_SYSTEM_PROMPT=$(touch dotenv-was-executed)\nexit 0\nPATH=/missing\n")
+        out = run(["scripts/check.sh"], core)
+        assert not marker.exists() and "check: pass" in out, out
+        for step in ("drift", "generated", "coverage", "fmt", "lint", "nolint", "suppress",
+                     "nilaway", "critical", "statements", "test", "e2e", "vuln"):
+            assert re.search(rf"(?m)^{step}\s+pass$", out), out
+    finally:
+        env.write_bytes(original)
+        marker.unlink(missing_ok=True)
+        stop(core)
+    print("dotenv data: every gate step ran", flush=True)
+
+
 def doctor(binary, core, scratch):
     app = clone(core, scratch / "health")
     assert "gate integrity verified" in run([binary, "doctor"], app)
@@ -341,11 +359,10 @@ def suite(scratch):
     shim = scratch / "unborn-bin"
     shim.mkdir()
     (shim / "govulncheck").write_text(
-        '#!/bin/sh\nif git rev-parse --verify HEAD >/dev/null 2>&1; then echo premature-commit;exit 1;fi\nexec "$REAL_SCAN" "$@"\n'
+        '#!/bin/sh\nif git rev-parse --verify HEAD >/dev/null 2>&1; then echo premature-commit;exit 1;fi\nexec ' + shlex.quote(shutil.which("govulncheck")) + ' "$@"\n'
     )
     (shim / "govulncheck").chmod(0o700)
     env = {
-        "REAL_SCAN": shutil.which("govulncheck"),
         "PATH": str(shim) + os.pathsep + os.environ["PATH"],
     }
     if os.getenv("GOBATT_WARMUP") == "1":
@@ -375,6 +392,7 @@ def suite(scratch):
     batteries = [b["name"] for b in entries if b["kind"] == "code"]
     new(binary, all_app, ["--with", ",".join(batteries)], limited=False)
     covered = {selection(app) for app in [core, rich, all_app]}
+    dotenv_gate(core)
     migration_collision(core, scratch)
     doctor(binary, core, scratch)
     tasks = [(lifecycle, (binary, core, b)) for b in batteries] + [
