@@ -102,6 +102,9 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		case "prefetch":
 			fix = "check connectivity and run `gobatt prefetch`"
 		}
+		if r.Code == conflicts {
+			fix = "resolve and run `gobatt upgrade --continue`, or run `gobatt upgrade --abort`"
+		}
 		if r.Code == findings && strings.Contains(gate, "check: fail (") {
 			r.Summary = fix + "\n" + gate
 			if log != "" {

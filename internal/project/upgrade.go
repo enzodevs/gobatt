@@ -181,7 +181,7 @@ func Upgrade(ctx context.Context, dir, mode string) (summary string, err error) 
 		return "", err
 	}
 	if _, err := pending(ctx, dir); err == nil {
-		return "", pre(errors.New("upgrade pending; resolve and run --continue or --abort"))
+		return "", pre(errors.New("upgrade pending; resolve and run `gobatt upgrade --continue` or `gobatt upgrade --abort`"))
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
@@ -288,7 +288,7 @@ func exposeConflicts(ctx context.Context, dir, stage string, conflicts []string)
 	if err := exposePending(ctx, dir, &state); err != nil {
 		return err
 	}
-	return &Error{Code: 4, Err: fmt.Errorf("resolve %s, then gobatt upgrade --continue (or --abort)", strings.Join(conflicts, ", "))}
+	return &Error{Code: 4, Err: fmt.Errorf("resolve %s using the working copy or incoming .gobatt/base/ file, or remove the path; run `gobatt upgrade --continue` or `gobatt upgrade --abort`", strings.Join(conflicts, ", "))}
 }
 
 // Limit restoration to paths in the source or current index. A restarted
