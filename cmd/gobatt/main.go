@@ -30,7 +30,7 @@ func execute(args []string) result {
 		return result{Code: usage, Summary: "usage: gobatt <command> [--json]"}
 	}
 	switch args[0] {
-	case "add", "remove", "doctor", "check", "prefetch":
+	case "add", "remove", "doctor", "check", "prefetch", "upgrade":
 		return operation(args)
 	}
 	if args[0] == "new" {

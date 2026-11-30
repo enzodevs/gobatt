@@ -105,6 +105,15 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 			}
 		}
 	}
+	overlays := map[string][]byte{}
+	if err := collect(overlays, "locksets/"+id+"/overlays", ""); err != nil {
+		return nil, err
+	}
+	for p, data := range overlays {
+		if _, installed := files[p]; installed {
+			files[p] = data
+		}
+	}
 	for p, data := range files {
 		if bytes.Contains(data, []byte("@@")) {
 			data = slots.ReplaceAllFunc(data, func(match []byte) []byte { return []byte(sections[string(match[2:len(match)-2])]) })

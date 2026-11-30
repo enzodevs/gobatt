@@ -211,5 +211,7 @@ import "embed"
 //go:embed "core/tests/e2e/health_test.go.tmpl"
 //go:embed "core/tools/schema/package.json"
 //go:embed "core/tools/schema/pnpm-lock.yaml"
+//go:embed "locksets/2026.10.0.json"
+//go:embed "locksets/2026.10.0/overlays/internal/password/password.go.tmpl"
 //go:embed "locksets/2026.11.1.json"
 var Files embed.FS

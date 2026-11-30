@@ -14,6 +14,15 @@ func operation(args []string) result {
 	var summary string
 	var err error
 	switch args[0] {
+	case "upgrade":
+		mode := ""
+		if len(args) > 1 {
+			mode = args[1]
+		}
+		if len(args) > 2 || (mode != "" && mode != "--continue" && mode != "--abort" && mode != "--check") {
+			return result{Code: usage, Summary: "usage: gobatt upgrade [--check|--continue|--abort]"}
+		}
+		summary, err = project.Upgrade(ctx, ".", mode)
 	case "check", "doctor", "prefetch":
 		if len(args) != 1 {
 			return result{Code: usage, Summary: "unexpected arguments"}

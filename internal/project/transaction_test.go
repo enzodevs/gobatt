@@ -13,7 +13,8 @@ import (
 
 // Stub expensive external processes. Git, the renderer, manifest and filesystem
 // transactions run unchanged. The acceptance suite runs these cases with real gates.
-func TestTransaction(t *testing.T) {
+func stubCommands(t *testing.T) {
+	t.Helper()
 	bin := t.TempDir()
 	for name, script := range map[string]string{
 		"docker": "exit 0", "sqlc": "exit 0", "golangci-lint": "exit 0", "govulncheck": "exit 0", "pnpm": "exit 0",
@@ -26,6 +27,10 @@ func TestTransaction(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestTransaction(t *testing.T) {
+	stubCommands(t)
 	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/txn", nil); err != nil {
 		t.Fatal(err)
