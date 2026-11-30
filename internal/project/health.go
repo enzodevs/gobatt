@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gobatt/gobatt/internal/catalog"
+	"github.com/enzodevs/gobatt/internal/catalog"
 	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"

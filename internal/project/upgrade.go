@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gobatt/gobatt/internal/catalog"
+	"github.com/enzodevs/gobatt/internal/catalog"
 )
 
 const stateName = "gobatt-upgrade.json"

@@ -9,7 +9,7 @@ import (
 	"io/fs"
 	"os"
 
-	"github.com/gobatt/gobatt/internal/project"
+	"github.com/enzodevs/gobatt/internal/project"
 )
 
 func missingProject() bool {

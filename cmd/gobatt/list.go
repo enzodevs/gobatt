@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gobatt/gobatt/internal/catalog"
-	"github.com/gobatt/gobatt/internal/project"
+	"github.com/enzodevs/gobatt/internal/catalog"
+	"github.com/enzodevs/gobatt/internal/project"
 )
 
 type listing struct {

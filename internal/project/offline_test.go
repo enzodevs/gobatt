@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gobatt/gobatt/internal/catalog"
+	"github.com/enzodevs/gobatt/internal/catalog"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/zip"
 )

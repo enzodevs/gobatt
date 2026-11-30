@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	Module  = "github.com/gobatt/gobatt"
+	Module  = "github.com/enzodevs/gobatt"
 	Version = "0.1.7"
 	Current = "2026.11.8"
 )

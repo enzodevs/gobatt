@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gobatt/gobatt/internal/catalog"
+	"github.com/enzodevs/gobatt/internal/catalog"
 )
 
 func offlineReady(ctx context.Context, id string, order []catalog.Battery) error {

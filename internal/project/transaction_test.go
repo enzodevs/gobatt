@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gobatt/gobatt/internal/catalog"
+	"github.com/enzodevs/gobatt/internal/catalog"
 )
 
 // Stub expensive external processes. Git, the renderer, manifest and filesystem

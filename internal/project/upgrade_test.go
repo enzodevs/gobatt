@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gobatt/gobatt/internal/catalog"
+	"github.com/enzodevs/gobatt/internal/catalog"
 )
 
 func TestUpgradeResolution(t *testing.T)                               { exerciseUpgrade(t, false) }

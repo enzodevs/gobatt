@@ -23,7 +23,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 
-	"github.com/gobatt/gobatt/internal/catalog"
+	"github.com/enzodevs/gobatt/internal/catalog"
 	"golang.org/x/mod/semver"
 )
 

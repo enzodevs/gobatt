@@ -1,4 +1,4 @@
-module github.com/gobatt/gobatt
+module github.com/enzodevs/gobatt
 
 go 1.27.4
 
