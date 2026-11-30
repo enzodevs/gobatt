@@ -50,7 +50,9 @@ func (t *turn) reserve(ctx context.Context, text string) error {
 		if blocked {
 			return errBusy
 		}
-		if daily >= 500 {
+		limit:=t.s.DailyTurnLimit
+ if limit==0 {limit=500}
+ if daily >= limit {
 			return errBudget
 		}
 		tag, e := tx.Exec(ctx, "UPDATE conversations SET updated_at=now() WHERE workspace_id=$1 AND id=$2 AND NOT deleted", t.input.Workspace, t.input.ID)

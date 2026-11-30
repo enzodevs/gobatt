@@ -225,3 +225,17 @@ func TestRemovedApproverSettlesTurn(t *testing.T) {
 	var state,part string
 	if e:=database.QueryRow(ctx,"SELECT approved IS FALSE,t.state,m.parts->-1->>'state' FROM approvals a JOIN messages m ON a.message_id=m.id JOIN turns t ON m.turn_id=t.id WHERE a.workspace_id=$1",p.Workspace).Scan(&denied,&state,&part);e!=nil || !denied || state!="interrupted" || part!="output-denied"{t.Fatal(denied,state,part,e)}
 }
+
+func TestConfiguredDailyLimit(t *testing.T) {
+	t.Setenv("CHAT_DAILY_TURN_LIMIT","1")
+	cfg,e:=Load();if e!=nil{t.Fatal(e)}
+	ctx,s,p,user:=fixture(t)
+	s.DailyTurnLimit=cfg.DailyTurnLimit
+	first:=turn{s:s,input:request{ID:p.Conversation,Workspace:p.Workspace,RequestID:"one",Model:"fake"},user:user,id:uuid.New()}
+	if e:=first.reserve(ctx,"one");e!=nil{t.Fatal(e)}
+	if e:=first.settle(ctx,complete{});e!=nil{t.Fatal(e)}
+	first.id=uuid.New();first.input.RequestID="two"
+	if e:=first.reserve(ctx,"two");!errors.Is(e,errBudget){t.Fatal(e)}
+	t.Setenv("CHAT_DAILY_TURN_LIMIT","0")
+	if _,e:=Load();e==nil{t.Fatal("zero limit accepted")}
+}

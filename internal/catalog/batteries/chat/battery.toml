@@ -10,6 +10,6 @@ interacts = ["rag"]
 modules = []
 extensions = []
 compose = ""
-env = ["CHAT_SYSTEM_PROMPT"]
+env = ["CHAT_SYSTEM_PROMPT","CHAT_DAILY_TURN_LIMIT"]
 managed_blocks = ["agents", "required"]
 e2e = ["TestFakeStream"]
