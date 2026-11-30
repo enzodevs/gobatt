@@ -80,13 +80,24 @@ func TestSignedInbox(t *testing.T) {
 	if err := database.QueryRow(ctx, "SELECT (SELECT count(*) FROM stripe_events),(SELECT count(*) FROM river_job WHERE kind='stripe_events_process')").Scan(&inbox, &queued); err != nil || inbox != 1 || queued != 1 {
 		t.Fatalf("deduplication: %d %d %v", inbox, queued, err)
 	}
-	worker := EventWorker{pool: database}
+	handled:=0
+ worker:=EventWorker{pool:database,handle:func(ctx context.Context,tx pgx.Tx,event sqlc.StripeEvent)error{
+ handled++
+ if event.WorkspaceID!=w.ID || event.Kind!="invoice.created" || !bytes.Equal(event.Payload,body){return errors.New("wrong locked event")}
+ if _,e:=tx.Exec(ctx,"UPDATE workspaces SET name='handled' WHERE id=$1",w.ID);e!=nil{return e}
+ if handled==1{return errors.New("retry event")}
+ return nil
+ }}
+ if err:=worker.Work(ctx,&river.Job[EventArgs]{Args:EventArgs{w.ID,"evt_test"}});err==nil{t.Fatal("handler failure acknowledged")}
+ var rolledBack bool
+ if err:=database.QueryRow(ctx,"SELECT w.name='inbox' AND e.processed_at IS NULL FROM workspaces w JOIN stripe_events e ON e.workspace_id=w.id WHERE w.id=$1",w.ID).Scan(&rolledBack);err!=nil||!rolledBack{t.Fatal("partial commit",err)}
 	for range 2 {
 		if err := worker.Work(ctx, &river.Job[EventArgs]{Args: EventArgs{w.ID, "evt_test"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var processed bool
+	if handled!=2{t.Fatalf("handled %d times",handled)}
+ var processed bool
 	if err := database.QueryRow(ctx, "SELECT processed_at IS NOT NULL FROM stripe_events WHERE event_id='evt_test'").Scan(&processed); err != nil || !processed {
 		t.Fatal(processed, err)
 	}
