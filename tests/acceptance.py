@@ -159,7 +159,29 @@ def noop_removal(installed_app, scratch):
 def probes(binary, all_app, batteries):
     # Each mutation gets a clean checkout. Use the candidate's real gate, and
     # independently require the named regression test to fail on that mutation.
-    for battery in batteries + ["nilaway", "sumtype"]:
+    lint_probes = {
+        "musttag": """package httpx
+
+import "encoding/json"
+
+func MarshalProbe() ([]byte, error) {
+	return json.Marshal(struct{ Value int }{Value: 1})
+}
+""",
+        "nilnil": """package httpx
+
+func PointerProbe() (*int, error) { return nil, nil }
+""",
+        "recvcheck": """package httpx
+
+type ReceiverProbe int
+
+func (r ReceiverProbe) Value() int { return int(r) }
+
+func (r *ReceiverProbe) Set(value int) { *r = ReceiverProbe(value) }
+""",
+    }
+    for battery in [*batteries, "nilaway", "sumtype", *lint_probes]:
         with tempfile.TemporaryDirectory(prefix="gobatt-probe-") as tmp:
             app = clone(all_app, Path(tmp) / "app")
             for folder in ["schema", "reducer"]:
@@ -174,7 +196,9 @@ def probes(binary, all_app, batteries):
                     app,
                 )
             with services(app):
-                if battery == "sumtype":
+                if battery in lint_probes:
+                    (app / "internal/platform/httpx/lintprobe.go").write_text(lint_probes[battery])
+                elif battery == "sumtype":
                     p = app / "internal/chat/admission.go"
                     src = p.read_text()
                     marker = 'case interrupted:\n\t\t\tstate = "interrupted"'
@@ -216,7 +240,9 @@ def probes(binary, all_app, batteries):
                             "pinned reducer:" in out or "persisted parts differ" in out
                         ), out
                 out = run(["scripts/check.sh", "fast"], app, want=1)
-                if battery == "sumtype":
+                if battery in lint_probes:
+                    assert "lint         fail" in out and "lintprobe.go" in out and f"({battery})" in out, out
+                elif battery == "sumtype":
                     assert "lint         fail" in out and "gochecksumtype" in out and "interrupted" in out, out
                 else:
                     assert ("nilaway      fail" if battery == "nilaway" else "test         fail") in out, out
