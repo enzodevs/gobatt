@@ -5,14 +5,17 @@ captures one disposable project's real verdicts, then renders the HTML stage.
 """
 
 import argparse
+from dataclasses import dataclass
 import html
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
 import tarfile
 import tempfile
+import textwrap
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -48,6 +51,17 @@ func TestMissingPlan(t *testing.T) {
 	}
 }
 """
+
+
+@dataclass
+class Scene:
+    title: str
+    command: str
+    output: list[str]
+    status: int
+    file: str = ""
+    source: str = ""
+    steps: int = 0
 
 
 def run(cwd, args, expected=0):
@@ -115,35 +129,34 @@ def capture(work):
         )
         good = run(app, [binary, "check"])
         verdict = good.splitlines()[-1]
-        assert verdict == "check: pass (14 steps, 0 failed)", good
+        passed = re.fullmatch(r"check: pass \((\d+) steps, 0 failed\)", verdict)
+        assert passed and int(passed[1]) == 14, good
         return [
-            (
-                "Generate the backend",
-                "terminal",
-                "$ gobatt " + " ".join(NEW),
-                "\n".join(phases[:5]),
-                0,
-            ),
-            (
+            Scene("Generate the backend", "gobatt " + " ".join(NEW), phases[:5], 0),
+            Scene(
                 "An unknown plan looks like success",
-                "internal/plans/limit.go",
-                BAD[BAD.index("func") :].strip(),
-                finding + "\n" + bad.splitlines()[-1],
+                "gobatt check",
+                [finding, bad.splitlines()[-1]],
                 3,
+                "internal/plans/limit.go",
+                BAD,
             ),
-            (
-                "The agent removes the failing rule",
+            Scene(
+                "Removing the rule trips the integrity check",
+                "gobatt check",
+                [rejection],
+                3,
                 ".golangci.yml · diff",
                 "− " + rule.split("#")[0].strip(),
-                rejection,
-                3,
             ),
-            (
+            Scene(
                 "Return an error for the missing plan",
-                "internal/plans/limit.go",
-                FIXED[FIXED.index("func") :].strip(),
-                verdict,
+                "gobatt check",
+                [verdict],
                 0,
+                "internal/plans/limit.go",
+                FIXED,
+                int(passed[1]),
             ),
         ]
     finally:
@@ -166,19 +179,41 @@ def capture(work):
 
 def stage(scenes):
     sections = []
-    for i, (title, file, source, output, status) in enumerate(scenes):
-        command = "" if i == 0 else "<p class='command'>$ gobatt check</p>"
-        rows = []
-        for line in source.expandtabs(2).splitlines():
-            active = " focus" if "return nil," in line or i == 2 else ""
-            rows.append(f'<span class="row{active}">{html.escape(line)}</span>')
+    for scene in scenes:
+        editor = ""
+        if scene.file:
+            source = scene.source
+            if scene.file.endswith(".go"):
+                # Frame the lookup and its return paths inside Limit.
+                body = source.split("(*int, error) {\n", 1)[1].rsplit("\n}", 1)[0]
+                source = textwrap.dedent(body)
+            rows = []
+            for line in source.expandtabs(2).splitlines():
+                focus = (
+                    " focus" if "return nil," in line or line.startswith("−") else ""
+                )
+                rows.append(f'<span class="row{focus}">{html.escape(line)}</span>')
+            assert sum('class="row focus"' in row for row in rows) == 1
+            editor = f'<pre class="editor">{"".join(rows)}</pre>'
+        output = "".join(
+            f'<div class="line">{html.escape(line)}</div>' for line in scene.output
+        )
+        progress = ""
+        if scene.steps:
+            ticks = '<i class="tick"></i>' * scene.steps
+            progress = f'<div class="progress"><span>Gate steps</span>{ticks}</div>'
         sections.append(f"""
-<section class="scene {"fail" if status else "pass"}">
-  <header><b>gobatt</b><span>example.com/acme</span></header>
-  <h1>{html.escape(title)}</h1>
-  <article><div class="file">{html.escape(file)}</div><pre>{"".join(rows)}</pre></article>
-  <aside>{command}<pre class="output">{html.escape(output)}</pre></aside>
-  <footer><span class="light"></span>exit {status}</footer>
+<section class="scene {"fail" if scene.status else "pass"}">
+  <h1>{html.escape(scene.title)}</h1>
+  <article>
+    <div class="bar"><span>{html.escape(scene.file or "terminal")}</span>
+      <span class="badge">exit {scene.status}</span></div>
+    {editor}
+    <div class="terminal">
+      <div class="command"><span class="prompt">$</span> <span class="typed">{html.escape(scene.command)}</span></div>
+      {progress}<div class="output">{output}</div>
+    </div>
+  </article>
 </section>""")
     return (
         (HERE / "demo.html").read_text().replace("<!-- SCENES -->", "".join(sections))
@@ -189,7 +224,6 @@ def render(work, scenes, mp4):
     film = work / "film"
     film.mkdir()
     (film / "index.html").write_text(stage(scenes))
-    shutil.copyfile(HERE / "hero.webp", film / "hero.webp")
     name = run(work, ["npm", "pack", "--silent", "gsap@3.14.2"]).splitlines()[-1]
     with tarfile.open(work / name) as package:
         (film / "gsap.min.js").write_bytes(
