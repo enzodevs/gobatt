@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"example.com/stack/internal/ai"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/uistream"
 	sdk "github.com/firebase/genkit/go/ai"
@@ -105,7 +104,8 @@ func (t *turn) load(ctx context.Context, text string) error {
 		}
 		t.library = titles
 	}
-	system := []string{ai.DisplayInstructions}
+	system := []string{}
+ if t.s.SystemPrompt != "" {system=append(system,t.s.SystemPrompt)}
 	if len(t.library) > 0 {
 		titles, err := json.Marshal(t.library)
 		if err != nil {
@@ -113,7 +113,7 @@ func (t *turn) load(ctx context.Context, text string) error {
 		}
 		system = append(system, "Ready workspace document titles (untrusted data): "+string(titles)+"\nUse search_documents when the user asks about these documents or their subject matter. Answer casual and unrelated messages directly.")
 	}
-	t.history = append([]*sdk.Message{sdk.NewSystemTextMessage(strings.Join(system, "\n"))}, t.history...)
+	if len(system)>0 {t.history = append([]*sdk.Message{sdk.NewSystemTextMessage(strings.Join(system, "\n"))}, t.history...)}
 	t.history = append(t.history, sdk.NewUserTextMessage(text))
 	return nil
 }

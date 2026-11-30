@@ -44,7 +44,7 @@ func TestRealPDF(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	pdf, err := os.ReadFile("testdata/mascot.pdf")
+	pdf, err := os.ReadFile("testdata/report.pdf")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestRealPDF(t *testing.T) {
 	if err := b.WriteAll(ctx, key, pdf, nil); err != nil {
 		t.Fatal(err)
 	}
-	d, err := q.AddDocument(ctx, sqlc.AddDocumentParams{WorkspaceID: w.ID, ID: uuid.New(), Title: "mascot.pdf", BlobKey: key})
+	d, err := q.AddDocument(ctx, sqlc.AddDocumentParams{WorkspaceID: w.ID, ID: uuid.New(), Title: "report.pdf", BlobKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,11 +68,11 @@ func TestRealPDF(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	res, err := svc.Search(ctx, w.ID, "mascot")
-	if err != nil || len(res) != 1 || !strings.Contains(res[0].Text, "purple otter") || res[0].Location != "page 1" {
+	res, err := svc.Search(ctx, w.ID, "inventory")
+	if err != nil || len(res) != 1 || !strings.Contains(res[0].Text, "twelve units") || res[0].Location != "page 1" {
 		t.Fatalf("sources: %+v %v", res, err)
 	}
-	res, err = svc.Search(ctx, uuid.New(), "mascot")
+	res, err = svc.Search(ctx, uuid.New(), "inventory")
 	if err != nil || len(res) != 0 {
 		t.Fatal("retrieval escaped workspace", res, err)
 	}

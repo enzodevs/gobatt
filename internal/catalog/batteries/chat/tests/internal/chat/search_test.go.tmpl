@@ -26,7 +26,7 @@ type searchRequestModel struct {
 func (m searchRequestModel) Generate(ctx context.Context, name string, history []*sdk.Message, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
 	if m.repeat || history[len(history)-1].Role == sdk.RoleUser {
 		resp := toolResponse("search_documents")
-		resp.ToolRequests()[0].ToolRequest.Input = map[string]any{"query": "Go"}
+		resp.ToolRequests()[0].ToolRequest.Input = map[string]any{"query": "inventory"}
 		return resp, nil
 	}
 	return m.Models.Generate(ctx, name, history, cb)
@@ -37,13 +37,13 @@ func TestAutoSearchTurn(t *testing.T) {
 		name, text                                   string
 		ready, force, provider, fail, search, repeat bool
 	}{
-		{name: "owner request", text: "sobre go lang", ready: true, provider: true, search: true},
-		{name: "matched title", text: "Tell me about Go", ready: true, search: true},
+		{name: "provider request", text: "Which items are available?", ready: true, provider: true, search: true},
+		{name: "matched title", text: "Tell me about inventory", ready: true, search: true},
 		{name: "casual", text: "How are you?", ready: true},
 		{name: "forced", text: "Hello", ready: true, force: true, search: true},
-		{name: "empty library", text: "Tell me about Go", force: true},
-		{name: "retriever failure", text: "sobre go lang", ready: true, provider: true, fail: true, search: true},
-		{name: "repeat request", text: "sobre go lang", ready: true, provider: true, repeat: true, search: true},
+		{name: "empty library", text: "Tell me about inventory", force: true},
+		{name: "retriever failure", text: "Which items are available?", ready: true, provider: true, fail: true, search: true},
+		{name: "repeat request", text: "Which items are available?", ready: true, provider: true, repeat: true, search: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, s, p, _ := fixture(t)
@@ -57,7 +57,7 @@ func TestAutoSearchTurn(t *testing.T) {
 					if ws != p.Workspace {
 						t.Fatalf("foreign workspace %s", ws)
 					}
-					return []string{"Go Language Guide"}, nil
+					return []string{"Inventory Guide"}, nil
 				}
 			}
 			calls := 0
@@ -69,7 +69,7 @@ func TestAutoSearchTurn(t *testing.T) {
 				if tc.fail {
 					return nil, errors.New("private diagnostic")
 				}
-				return []ai.Source{{ID: "doc:1:0", Title: "Go Language Guide", Location: "page 1", Text: "Go passage"}}, nil
+				return []ai.Source{{ID: "doc:1:0", Title: "Inventory Guide", Location: "page 1", Text: "Inventory passage"}}, nil
 			}
 			b, err := json.Marshal(request{Workspace: p.Workspace, ID: p.Conversation, RequestID: uuid.NewString(), Text: tc.text, Documents: &tc.force})
 			if err != nil {
@@ -93,7 +93,7 @@ func TestAutoSearchTurn(t *testing.T) {
 				if !strings.Contains(parts, "output-error") || !strings.Contains(w.Body.String(), "tool-output-error") || strings.Contains(w.Body.String(), "private diagnostic") {
 					t.Fatal("missing public error", parts)
 				}
-			} else if tc.search && (!strings.Contains(parts, "[Go Language Guide, page 1]") || !strings.Contains(parts, "source-document")) {
+			} else if tc.search && (!strings.Contains(parts, "[Inventory Guide, page 1]") || !strings.Contains(parts, "source-document")) {
 				t.Fatal("missing evidence", parts)
 			}
 		})

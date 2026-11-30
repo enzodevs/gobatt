@@ -51,7 +51,7 @@ func TestDeleteWhileEmbedding(t *testing.T) {
 		}
 	})
 	key := uuid.NewString()
-	pdf, e := os.ReadFile("testdata/mascot.pdf")
+	pdf, e := os.ReadFile("testdata/report.pdf")
 	if e != nil {
 		t.Fatal(e)
 	}
