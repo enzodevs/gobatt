@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+ "net"
+ "github.com/jackc/pgx/v5/pgconn"
+ "example.com/stack/internal/uistream"
 
 	"example.com/stack/internal/ai"
 	"example.com/stack/internal/db/sqlc"
@@ -129,12 +132,23 @@ func (s *Service) Register(api huma.API) {
 	huma.Post(api, path+"/{conversation}/approvals/{approval}", s.decide)
 }
 
-func (s *Service) decide(ctx context.Context, in *Decision) (*struct{}, error) {
+type decisionOutput struct { Body []uistream.Frame }
+
+func definitiveActionError(err error) bool {
+	if errors.Is(err,context.Canceled) || errors.Is(err,context.DeadlineExceeded) || pgconn.SafeToRetry(err) {return false}
+	if _,ok:=errors.AsType[net.Error](err);ok{return false}
+	if db,ok:=errors.AsType[*pgconn.PgError](err);ok{return db.SQLState()[:2]=="22" || db.SQLState()[:2]=="23"}
+	if status,ok:=errors.AsType[huma.StatusError](err);ok{code:=status.GetStatus();return code>=400 && code<500 && code!=408 && code!=429}
+	return true
+}
+
+func (s *Service) decide(ctx context.Context, in *Decision) (*decisionOutput, error) {
 	w, u, err := s.Tenants.Resolve(ctx, in.Workspace)
 	if err != nil {
 		return nil, err
 	}
-	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	out:=new(decisionOutput)
+ err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		// Match workspace-first locking in role-sensitive executors and membership writers.
 		var locked uuid.UUID
@@ -149,19 +163,29 @@ func (s *Service) decide(ctx context.Context, in *Decision) (*struct{}, error) {
 			return e
 		}
 		var result any = "denied"
-		if in.Body.Approved {
+		terminal:=uistream.Frame{"type":"tool-output-denied","toolCallId":in.Body.Call}
+ if in.Body.Approved {
 			a, ok := s.Models.Approval(decision.ToolName)
 			if !ok {
 				return errors.New("unknown stored action")
 			}
-			result, e = a.Execute(ctx, tx, ai.DecisionScope{Workspace: w.ID, User: u.ID, Approval: in.Approval}, decision.Input)
-			if e != nil {
-				return e
-			}
+			var actionErr error
+			e=pgx.BeginFunc(ctx,tx,func(savepoint pgx.Tx)error{
+				result,actionErr=a.Execute(ctx,savepoint,ai.DecisionScope{Workspace:w.ID,User:u.ID,Approval:in.Approval},decision.Input)
+				return actionErr
+			})
+			if e!=nil {
+				if actionErr==nil || !errors.Is(e,actionErr) || !definitiveActionError(actionErr){return e}
+				const message="Tool failed. Please try again."
+				result=map[string]string{"error":message}
+				terminal["type"]="tool-output-error"
+				terminal["errorText"]=message
+			} else {terminal["type"]="tool-output-available";terminal["output"]=result}
 		}
-		if e := recordDecision(ctx, q, in, decision, result); e != nil {
+		if e := recordDecision(ctx, q, in, decision, result,terminal); e != nil {
 			return e
 		}
+		out.Body=[]uistream.Frame{{"type":"tool-approval-response","approvalId":in.Approval.String(),"approved":in.Body.Approved},terminal}
 		_, e = tx.Exec(ctx, `UPDATE turns SET state='complete' WHERE workspace_id=$1 AND conversation_id=$2 AND state='pending' AND id=(SELECT turn_id FROM messages WHERE workspace_id=$1 AND conversation_id=$2 AND id=$3)`, w.ID, in.Conversation, decision.MessageID)
 		return e
 	})
@@ -174,5 +198,5 @@ func (s *Service) decide(ctx context.Context, in *Decision) (*struct{}, error) {
 	if err != nil {
 		return nil, huma.Error500InternalServerError("approval failed")
 	}
-	return new(struct{}), nil
+	return out, nil
 }
