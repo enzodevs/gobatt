@@ -94,3 +94,41 @@ func TestTransaction(t *testing.T) {
 		t.Fatal("re-add lost the password package")
 	}
 }
+
+func TestTrackedEnvNeverTornDown(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/services", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, ".env", []byte("COMPOSE_PROJECT_NAME=developer\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := command(t.Context(), dir, "git", "add", "-f", ".env"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitCommit(t.Context(), dir, "Track owner configuration"); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	t.Setenv("CALL_LOG", log)
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$@\" >> \"$CALL_LOG\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	// A refusing allocator must never trigger a teardown.
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte("#!/bin/sh\ntest ! -e .env\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Change(t.Context(), dir, "jobs", true, false, false); err == nil {
+		t.Fatal("accepted tracked environment")
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(calls), "down") {
+		t.Fatalf("foreign teardown: %s", calls)
+	}
+}

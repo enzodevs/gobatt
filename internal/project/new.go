@@ -3,6 +3,7 @@ package project
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -163,15 +164,30 @@ func gitCommit(ctx context.Context, dir, message string) error {
 	return err
 }
 
-func stopServices(parent context.Context, dir string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), time.Minute)
-	defer cancel()
-	if _, err := os.Stat(filepath.Join(dir, ".env")); errors.Is(err, fs.ErrNotExist) {
-		return nil
+// The allocator derives its unique Compose identity from this disposable worktree.
+func withServices(ctx context.Context, dir string, run func() error) (err error) {
+	if _, e := os.Lstat(filepath.Join(dir, ".env")); !errors.Is(e, fs.ErrNotExist) {
+		if e != nil {
+			return e
+		}
+		return pre(errors.New("refusing to replace existing .env in disposable worktree"))
 	}
-	args := []string{"compose", "down", "--volumes"}
-	_, err := command(ctx, dir, "docker", args...)
-	return err
+	absolute, e := filepath.EvalSymlinks(dir)
+	if e != nil {
+		return e
+	}
+	digest := sha256.Sum256([]byte(absolute))
+	project := fmt.Sprintf("gobatt-%x", digest[:12])
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		_, e := command(cleanup, dir, "docker", "compose", "-p", project, "down", "--volumes")
+		err = errors.Join(err, e)
+	}()
+	if _, err := command(ctx, dir, "python3", "scripts/local-services.py"); err != nil {
+		return err
+	}
+	return run()
 }
 
 func New(ctx context.Context, target, mod string, names []string) (head string, err error) {
@@ -206,7 +222,7 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 	published := false
 	defer func() {
 		if !published {
-			err = errors.Join(err, stopServices(ctx, stage), os.RemoveAll(stage))
+			err = errors.Join(err, os.RemoveAll(stage))
 		}
 	}()
 	m := Manifest{Module: mod, App: filepath.Base(dest), Version: catalog.Version, Lockset: catalog.Current}
@@ -249,19 +265,16 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 			return "", e
 		}
 	}
-	if _, err = command(ctx, stage, "python3", "scripts/local-services.py"); err != nil {
-		return "", err
-	}
-	if _, err = command(ctx, stage, "git", "add", "."); err != nil {
-		return "", err
-	}
-	if err := gate(ctx, stage); err != nil {
-		return "", err
-	}
-	if _, err = command(ctx, stage, "git", "diff", "--exit-code"); err != nil {
-		return "", err
-	}
-	if err := stopServices(ctx, stage); err != nil {
+	if err := withServices(ctx, stage, func() error {
+		if _, err := command(ctx, stage, "git", "add", "."); err != nil {
+			return err
+		}
+		if err := gate(ctx, stage); err != nil {
+			return err
+		}
+		_, err := command(ctx, stage, "git", "diff", "--exit-code")
+		return err
+	}); err != nil {
 		return "", err
 	}
 	if err := gitCommit(ctx, stage, "Scaffold gated Go backend"); err != nil {

@@ -192,7 +192,7 @@ func finishUpgrade(ctx context.Context, dir string) error {
 	if err := saveDrift(dir, m); err != nil {
 		return err
 	}
-	if err := Check(ctx, dir); err != nil {
+	if err := withServices(ctx, dir, func() error { return Check(ctx, dir) }); err != nil {
 		return err
 	}
 	if _, err := command(ctx, dir, "git", "add", "-A"); err != nil {
@@ -281,9 +281,8 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 	}
 	defer func() {
 		cleanup := context.WithoutCancel(ctx)
-		services := stopServices(cleanup, stage)
 		_, e := command(cleanup, dir, "git", "worktree", "remove", "--force", stage)
-		err = errors.Join(err, services, e)
+		err = errors.Join(err, e)
 	}()
 	if _, err := command(ctx, stage, "git", "apply", "--index", patch); err != nil {
 		return "", err

@@ -385,9 +385,8 @@ func prepareChange(ctx context.Context, dir, before string, fn func(string, stri
 	}
 	defer func() {
 		cleanup := context.WithoutCancel(ctx)
-		services := stopServices(cleanup, stage)
 		_, e := command(cleanup, dir, "git", "worktree", "remove", "--force", stage)
-		err = errors.Join(err, services, e)
+		err = errors.Join(err, e)
 	}()
 	if err := fn(stage, temp); err != nil {
 		return "", err
@@ -404,8 +403,7 @@ func setupTest(ctx context.Context, dir string) error {
 			return err
 		}
 	}
-	_, err := command(ctx, dir, "python3", "scripts/local-services.py")
-	return err
+	return nil
 }
 
 func Change(ctx context.Context, dir, name string, adding, force, drop bool) (string, error) {
@@ -442,10 +440,7 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (st
 			if err := setupTest(ctx, stage); err != nil {
 				return err
 			}
-			if err := gate(ctx, stage); err != nil {
-				return err
-			}
-			if err := stopServices(ctx, stage); err != nil {
+			if err := withServices(ctx, stage, func() error { return gate(ctx, stage) }); err != nil {
 				return err
 			}
 			if err := removeFile(stage, ".env"); err != nil {
@@ -481,7 +476,7 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (st
 		if err := saveDrift(stage, m); err != nil {
 			return err
 		}
-		if err := Check(ctx, stage); err != nil {
+		if err := withServices(ctx, stage, func() error { return Check(ctx, stage) }); err != nil {
 			return err
 		}
 		if _, err := command(ctx, stage, "git", "add", "-A"); err != nil {
