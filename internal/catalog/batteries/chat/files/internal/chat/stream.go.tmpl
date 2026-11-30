@@ -162,7 +162,7 @@ func (t *turn) run(ctx context.Context) error {
 			return err
 		}
 		t.parts = append(t.parts, ui.Frame{"type": "step-start"})
-		stepCtx := ai.Scoped(ctx, t.input.Workspace, scope)
+		stepCtx := ai.ForStep(ai.Scoped(ctx, t.input.Workspace, scope),t.history)
 		resp, err := t.generate(stepCtx)
 		var usage *sdk.GenerationUsage
 		if resp != nil {
@@ -304,7 +304,7 @@ func (t *turn) tool(ctx context.Context, p *sdk.Part) error {
 	input := req.Input
 	var toolErr error
 	stage := "validate input"
-	if action, ok := t.s.Models.Approval(req.Name); ok {
+	if !ai.StepAllows(ctx,req.Name){toolErr=errors.New("provider requested a tool excluded from this step")} else if action, ok := t.s.Models.Approval(req.Name); ok {
 		raw, e := action.Canonical(input)
 		if e != nil {
 			toolErr = e

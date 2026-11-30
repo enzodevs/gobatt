@@ -239,3 +239,17 @@ func TestConfiguredDailyLimit(t *testing.T) {
 	t.Setenv("CHAT_DAILY_TURN_LIMIT","0")
 	if _,e:=Load();e==nil{t.Fatal("zero limit accepted")}
 }
+
+func TestPlainStepRejectsReturnedTools(t *testing.T){
+	for _,name:=range []string{"echo","confirm_operation"} {
+	ctx,s,p,_:=fixture(t)
+	step:=0
+	s.Models=scripted{func(context.Context,[]*sdk.Message,sdk.ModelStreamCallback)(*sdk.ModelResponse,error){
+		step++
+		if step==4{return toolResponse(name),nil}
+		return toolResponse("echo"),nil
+	}}
+	wire:=submit(ctx,t,s,p,name,"fake").Body.String()
+	if strings.Count(wire,"tool-output-available")!=3 || strings.Contains(wire,"tool-approval-request") || !strings.Contains(wire,"tool-output-error"){t.Fatal(wire)}
+	}
+}

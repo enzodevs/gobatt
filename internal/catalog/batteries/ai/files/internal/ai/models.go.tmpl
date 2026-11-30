@@ -37,7 +37,8 @@ type (
 		Location string `json:"location"`
 	}
 	Scope struct {
-		workspace     uuid.UUID
+		workspace uuid.UUID
+ retrieved bool
 		DisableSearch bool
 		RequireSearch bool
 		PlainAnswer   bool
@@ -50,6 +51,23 @@ type (
 func Scoped(ctx context.Context, w uuid.UUID, s Scope) context.Context {
 	s.workspace = w
 	return context.WithValue(ctx, scopeKey{}, s)
+}
+
+// ForStep freezes the tool policy against the history sent to the provider.
+func ForStep(ctx context.Context,history []*sdk.Message) context.Context {
+	s,_:=ctx.Value(scopeKey{}).(Scope)
+	s.retrieved=retrievalIndex(history)>=0
+	s.RequireSearch=s.RequireSearch && !s.DisableSearch && !s.PlainAnswer && !s.retrieved && len(history)>0 && history[len(history)-1].Role==sdk.RoleUser
+	return context.WithValue(ctx,scopeKey{},s)
+}
+func StepAllows(ctx context.Context,name string)bool{
+	s,_:=ctx.Value(scopeKey{}).(Scope)
+	switch {
+	case s.PlainAnswer:return false
+	case s.retrieved:return IsDisplay(name)
+	case s.RequireSearch:return name=="search_documents"
+	default:return !s.DisableSearch || name!="search_documents"
+	}
 }
 
 func DefineScoped[I, O any](g *genkit.Genkit, name, description string, run func(context.Context, Scope, uuid.UUID, I) (O, error)) sdk.ToolRef {
@@ -202,7 +220,7 @@ func fakeLibraryMatch(text string, titles []string) bool {
 }
 
 func (m *Models) RunTool(ctx context.Context, name string, input any) (any, error) {
-	if _, action := m.Approval(name); action || !slices.ContainsFunc(m.Tools, func(ref sdk.ToolRef) bool { return ref.Name() == name }) {
+	if _, action := m.Approval(name); action || !StepAllows(ctx,name) || !slices.ContainsFunc(m.Tools, func(ref sdk.ToolRef) bool { return ref.Name() == name }) {
 		return nil, errors.New("tool not enabled for direct execution")
 	}
 	tool := genkit.LookupTool(m.G, name)
@@ -244,10 +262,11 @@ func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Messa
 	if !slices.Contains(m.config.Models, name) {
 		return nil, errors.New("model is not allowed")
 	}
-	refs := m.Tools
+	ctx=ForStep(ctx,history)
+ refs:=slices.DeleteFunc(slices.Clone(m.Tools),func(ref sdk.ToolRef)bool{return !StepAllows(ctx,ref.Name())})
 	scope, _ := ctx.Value(scopeKey{}).(Scope)
-	if len(history) == 0 { return nil, errors.New("empty model history") }; last := history[len(history)-1]
-	force := !scope.DisableSearch && scope.RequireSearch && last.Role == sdk.RoleUser
+	if len(history) == 0 { return nil, errors.New("empty model history") }
+	force := scope.RequireSearch
 	// After retrieval keep the same grounded question for every remaining
 	// provider call, including the prose following a display.
 	retrieved := retrievalIndex(history)
@@ -257,16 +276,6 @@ func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Messa
 			return nil, err
 		}
 		history = append(grounded, history[retrieved+1:]...)
-	}
-	switch {
-	case scope.PlainAnswer:
-		refs = nil
-	case retrieved >= 0:
-		refs = slices.DeleteFunc(slices.Clone(refs), func(ref sdk.ToolRef) bool { return !IsDisplay(ref.Name()) })
-	case force:
-		refs = slices.DeleteFunc(slices.Clone(refs), func(ref sdk.ToolRef) bool { return ref.Name() != "search_documents" })
-	case scope.DisableSearch:
-		refs = slices.DeleteFunc(slices.Clone(refs), func(ref sdk.ToolRef) bool { return ref.Name() == "search_documents" })
 	}
 	opts := []sdk.GenerateOption{sdk.WithMessages(history...), sdk.WithTools(refs...), sdk.WithReturnToolRequests(true), sdk.WithStreaming(cb)}
 	if m.config.Fake {
