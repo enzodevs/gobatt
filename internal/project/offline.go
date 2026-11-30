@@ -2,14 +2,15 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 
 	"github.com/gobatt/gobatt/internal/catalog"
-	"golang.org/x/mod/modfile"
 )
 
 func offlineReady(ctx context.Context, id string, order []catalog.Battery) error {
@@ -24,15 +25,8 @@ func offlineReady(ctx context.Context, id string, order []catalog.Battery) error
 	if err != nil {
 		return err
 	}
-	mod, err := modfile.Parse("go.mod", files["go.mod"], nil)
-	if err != nil {
+	if err := cachedModules(ctx, files["go.mod"], files["go.sum"]); err != nil {
 		return err
-	}
-	for _, r := range mod.Require {
-		arg := r.Mod.Path + "@" + r.Mod.Version
-		if _, err := command(ctx, "", "go", "mod", "download", arg); err != nil {
-			return fmt.Errorf("missing cached module %s; run gobatt prefetch: %w", arg, err)
-		}
 	}
 	images := []string{lock.Images["postgres"]}
 	if slices.ContainsFunc(order, func(b catalog.Battery) bool { return b.Name == "rag" }) {
@@ -49,6 +43,30 @@ func offlineReady(ctx context.Context, id string, order []catalog.Battery) error
 	}
 	if _, err := fs.Stat(os.DirFS(filepath.Join(cache, "gobatt", "vulndb")), "index/db.json"); err != nil {
 		return fmt.Errorf("missing vulnerability database; run gobatt prefetch: %w", err)
+	}
+	return nil
+}
+
+func cachedModules(ctx context.Context, goMod, goSum []byte) (err error) {
+	dir, err := os.MkdirTemp("", "gobatt-offline-graph-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	if err := write(dir, "go.mod", goMod); err != nil {
+		return err
+	}
+	if err := write(dir, "go.sum", goSum); err != nil {
+		return err
+	}
+	cache, err := command(ctx, dir, "go", "env", "GOMODCACHE")
+	if err != nil {
+		return err
+	}
+	proxy := url.URL{Scheme: "file", Path: filepath.Join(cache, "cache", "download")}
+	// A file-only proxy preserves Go's missing module/version in diagnostics.
+	if _, err := command(ctx, dir, "env", "GOPROXY="+proxy.String(), "GOSUMDB=off", "GONOPROXY=none", "GOVCS=*:off", "go", "mod", "download", "all"); err != nil {
+		return fmt.Errorf("incomplete cached dependency graph: %w", err)
 	}
 	return nil
 }
