@@ -320,11 +320,21 @@ def dotenv_gate(core):
     marker = core / "dotenv-was-executed"
     try:
         env.write_bytes(original + b"\nCHAT_SYSTEM_PROMPT=$(touch dotenv-was-executed)\nexit 0\nPATH=/missing\n")
-        out = run(["scripts/check.sh"], core)
-        assert not marker.exists() and "check: pass" in out, out
-        for step in ("drift", "generated", "coverage", "fmt", "lint", "nolint", "suppress",
-                     "nilaway", "critical", "statements", "test", "e2e", "vuln"):
-            assert re.search(rf"(?m)^{step}\s+pass$", out), out
+        with tempfile.TemporaryDirectory() as tmp:
+            scanner = Path(tmp) / "govulncheck"
+            scanner.write_text("#!/bin/sh\nseq 1 30\nexit 1\n")
+            scanner.chmod(0o700)
+            out = run(["scripts/check.sh"], core, want=1,
+                      env={"PATH": tmp + os.pathsep + os.environ["PATH"]})
+        assert not marker.exists() and out.endswith("check: fail (14 steps, 1 failed)"), out
+        assert len(out.splitlines()) <= 22 and "vuln         fail" in out, out
+        log = Path(re.search(r"(?m)^Full log: (.+)$", out)[1])
+        raw = log.read_text()
+        assert "30" in raw, raw
+        for step in ("drift", "compose", "generated", "coverage", "fmt", "lint", "nolint", "suppress",
+                     "nilaway", "critical", "statements", "test", "e2e"):
+            assert re.search(rf"(?m)^{step}\s+pass$", raw), raw
+        log.unlink()
     finally:
         env.write_bytes(original)
         marker.unlink(missing_ok=True)
