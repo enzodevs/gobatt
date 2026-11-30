@@ -1,6 +1,6 @@
 package config
 
-import "testing"
+import ("testing";"time")
 
 func TestProfile(t *testing.T) {
 	t.Setenv("DATABASE_URL", "test")
@@ -13,4 +13,13 @@ func TestProfile(t *testing.T) {
 	if _, e := Load(); e != nil {
 		t.Fatal(e)
 	}
+}
+
+func TestSessionSettings(t *testing.T){
+ t.Setenv("DATABASE_URL","postgres://localhost/app");t.Setenv("APP_PROFILE","local")
+ for _,tc:=range []struct{name,age string;ok bool}{{"portal","8h",true},{"bad name","8h",false},{"a;b","8h",false},{"portal","0s",false},{"portal","-1h",false},{"portal","8",false}}{
+ t.Setenv("SESSION_COOKIE_NAME",tc.name);t.Setenv("SESSION_LIFETIME",tc.age)
+ cfg,err:=Load();if (err==nil)!=tc.ok{t.Fatal(tc,err)}
+ if tc.ok && (cfg.SessionCookieName!=tc.name || cfg.SessionLifetime!=8*time.Hour){t.Fatal(cfg.SessionCookieName,cfg.SessionLifetime)}
+ }
 }

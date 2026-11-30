@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
+"net/http"
 	"testing"
 	"time"
 )
@@ -121,4 +122,10 @@ func TestConcurrentShutdown(t *testing.T) {
 	if err := a.Shutdown(deadline); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestProductSessionCookie(t *testing.T){
+ a:=auth.NewConfigured(t.Context(),pool,true,"portal",8*time.Hour);t.Cleanup(a.Close)
+ cookie:=a.Sessions.Cookie
+ if cookie.Name!="portal" || a.Sessions.Lifetime!=8*time.Hour || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite!=http.SameSiteLaxMode || cookie.Path!="/" {t.Fatal(cookie,a.Sessions.Lifetime)}
 }

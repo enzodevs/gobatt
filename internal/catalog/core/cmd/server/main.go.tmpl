@@ -79,7 +79,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) (err error) {
  cfg,err:=config.Load();if err!=nil{return err}
  pool,err:=db.Open(ctx,cfg.DatabaseURL);if err!=nil{return err}
  defer pool.Close()
- accounts:=auth.NewWithContext(ctx,pool,cfg.Secure)
+ accounts:=auth.NewConfigured(ctx,pool,cfg.Secure,cfg.SessionCookieName,cfg.SessionLifetime)
  defer func(){shutdown,cancel:=context.WithTimeout(context.WithoutCancel(ctx),5*time.Second);defer cancel();err=errors.Join(err,accounts.Shutdown(shutdown))}()
  tenants:=tenancy.Service{Auth:accounts,Q:sqlc.New(pool)}
  if options.Provision!=nil {accounts.Provision=options.Provision}

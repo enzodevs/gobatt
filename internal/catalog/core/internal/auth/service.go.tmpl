@@ -43,12 +43,15 @@ func New(p *pgxpool.Pool, secure bool) *Service {
 
 // NewWithContext binds the expiry worker to the server lifecycle.
 func NewWithContext(parent context.Context, p *pgxpool.Pool, secure bool) *Service {
-	store := pgxstore.NewWithCleanupInterval(p, 0)
+	return NewConfigured(parent,p,secure,"session",24*time.Hour)
+}
+func NewConfigured(parent context.Context,p *pgxpool.Pool,secure bool,name string,lifetime time.Duration)*Service{
+ store := pgxstore.NewWithCleanupInterval(p, 0)
 	// The server owns one manager. Construct it directly to avoid scs.New's
 	// default memory store and its independent cleanup goroutine.
 	s := &scs.SessionManager{
-		Store: store, Codec: scs.GobCodec{}, Lifetime: 24 * time.Hour, HashTokenInStore: true,
-		Cookie: scs.SessionCookie{Name: "session", Path: "/", Secure: secure, HttpOnly: true, SameSite: http.SameSiteLaxMode, Persist: true},
+		Store: store, Codec: scs.GobCodec{}, Lifetime: lifetime, HashTokenInStore: true,
+		Cookie: scs.SessionCookie{Name: name, Path: "/", Secure: secure, HttpOnly: true, SameSite: http.SameSiteLaxMode, Persist: true},
 		ErrorFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
 			slog.ErrorContext(r.Context(), "session storage unavailable")
 			http.Error(w, "session unavailable", http.StatusInternalServerError)
