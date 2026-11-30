@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+"time"
 
 
 	"example.com/stack/internal/auth"
@@ -72,7 +73,8 @@ func run(ctx context.Context, log *slog.Logger, args []string) (err error) {
  cfg,err:=config.Load();if err!=nil{return err}
  pool,err:=db.Open(ctx,cfg.DatabaseURL);if err!=nil{return err}
  defer pool.Close()
- accounts:=auth.New(pool,cfg.Secure);defer accounts.Close()
+ accounts:=auth.NewWithContext(ctx,pool,cfg.Secure)
+ defer func(){shutdown,cancel:=context.WithTimeout(context.WithoutCancel(ctx),5*time.Second);defer cancel();err=errors.Join(err,accounts.Shutdown(shutdown))}()
  tenants:=tenancy.Service{Auth:accounts,Q:sqlc.New(pool)}
  accounts.Register(api);tenants.Register(api)
  mux.HandleFunc("GET /ready",func(w http.ResponseWriter,r *http.Request){if e:=pool.Ping(r.Context());e!=nil{http.Error(w,"database unavailable",http.StatusServiceUnavailable);return};w.WriteHeader(http.StatusNoContent)})

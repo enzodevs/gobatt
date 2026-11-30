@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"example.com/stack/internal/db/sqlc"
@@ -21,11 +22,18 @@ type Service struct {
 	Pool     *pgxpool.Pool
 	Sessions *scs.SessionManager
 	Q        *sqlc.Queries
-	store    *pgxstore.PostgresStore
+	stop     func()
+	done     chan struct{}
 }
 
+// New constructs a service owned by the caller, who must call Close.
 func New(p *pgxpool.Pool, secure bool) *Service {
-	store := pgxstore.New(p)
+	return NewWithContext(context.Background(), p, secure)
+}
+
+// NewWithContext binds the expiry worker to the server lifecycle.
+func NewWithContext(parent context.Context, p *pgxpool.Pool, secure bool) *Service {
+	store := pgxstore.NewWithCleanupInterval(p, 0)
 	// The server owns one manager. Construct it directly to avoid scs.New's
 	// default memory store and its independent cleanup goroutine.
 	s := &scs.SessionManager{
@@ -36,9 +44,47 @@ func New(p *pgxpool.Pool, secure bool) *Service {
 			http.Error(w, "session unavailable", http.StatusInternalServerError)
 		},
 	}
-	return &Service{Pool: p, Sessions: s, Q: sqlc.New(p), store: store}
+	ctx, cancel := context.WithCancel(parent)
+	service := &Service{Pool: p, Sessions: s, Q: sqlc.New(p), done: make(chan struct{}), stop: sync.OnceFunc(func() { cancel(); store.StopCleanup() })}
+	go service.cleanup(ctx)
+	return service
 }
-func (s *Service) Close() { s.store.StopCleanup() }
+func (s *Service) cleanup(ctx context.Context) {
+	defer close(s.done)
+	timer := time.NewTicker(5 * time.Minute)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			query, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, err := s.Pool.Exec(query, "WITH expired AS (DELETE FROM session_grants WHERE expiry < now()) DELETE FROM sessions WHERE expiry < now()")
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.ErrorContext(ctx, "session cleanup failed")
+			}
+		}
+	}
+}
+
+func (s *Service) Shutdown(ctx context.Context) error {
+	s.stop()
+	select {
+	case <-s.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		slog.ErrorContext(ctx, "session cleanup shutdown timed out")
+	}
+}
 
 func (s *Service) User(ctx context.Context) (sqlc.User, error) {
 	id, err := uuid.Parse(s.Sessions.GetString(ctx, "uid"))
