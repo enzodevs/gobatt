@@ -1,0 +1,57 @@
+package httpx
+
+import (
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestCrossSitePost(t *testing.T) {
+	h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("foreign request reached handler") }), slog.Default())
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://app.test/api/chat", nil)
+	r.Header.Set("Origin", "https://elsewhere.test")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status %d", w.Code)
+	}
+}
+
+func TestUserLimit(t *testing.T) {
+	uid := "one"
+	h := LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), func(*http.Request) string { return uid })
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil)
+	for range 30 {
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatal("burst not limited")
+	}
+	uid = "two"
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatal("another user shared a depleted bucket")
+	}
+}
+
+func TestVisitorsExpire(t *testing.T) {
+	l := limiter{visitors: make(map[string]visitor)}
+	now := time.Now()
+	for range 30 {
+		if !l.allow("first", now) {
+			t.Fatal("early limit")
+		}
+	}
+	if l.allow("first", now) {
+		t.Fatal("burst unbounded")
+	}
+	l.allow("other", now.Add(time.Hour))
+	if _, ok := l.visitors["first"]; ok {
+		t.Fatal("stale bucket")
+	}
+}

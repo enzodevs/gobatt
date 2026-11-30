@@ -1,0 +1,56 @@
+package db
+
+import (
+	"context"
+	"fmt"
+
+	"example.com/stack/internal/db/migrations"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"io/fs"
+@@dbimports@@
+	"github.com/pressly/goose/v3"
+	
+	
+)
+
+// Migrate bootstraps the extension before any connection requests vector codecs.
+func Migrate(ctx context.Context, url string) (err error) {
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		return fmt.Errorf("migration pool: %w", err)
+	}
+	defer pool.Close()
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer func() {
+		if e := sqlDB.Close(); err == nil && e != nil {
+			err = fmt.Errorf("close migration handle: %w", e)
+		}
+	}()
+ for _, name := range []string{@@migrationdirs@@} {
+ dir, e := fs.Sub(migrations.Files,name)
+ if e!=nil{return e}
+ provider,e:=goose.NewProvider(goose.DialectPostgres,sqlDB,dir,goose.WithAllowOutofOrder(true))
+ if e!=nil{return fmt.Errorf("migration provider %s: %w",name,e)}
+ if _,e=provider.Up(ctx);e!=nil{return fmt.Errorf("migrate %s: %w",name,e)}
+ }
+ @@dbmigrate@@
+	return nil
+}
+
+func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("parse database configuration: %w", err)
+	}
+	@@dbopen@@
+	p, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("open pool: %w", err)
+	}
+	if err = p.Ping(ctx); err != nil {
+		p.Close()
+		return nil, fmt.Errorf("connect (run migrate first): %w", err)
+	}
+	return p, nil
+}

@@ -1,0 +1,96 @@
+# Curated lint set for agent-written Go. Each entry: why, and where the rule comes from.
+# G = Google Go Style Guide, U = Uber Go Style Guide, E = Effective Go / Code Review Comments,
+# P = project policy (a choice we make, not a guide's rule).
+version: "2"
+run:
+  tests: true
+linters:
+  default: none
+  enable:
+    # Errors must be handled deliberately (G: Handle errors; U: Error Wrapping) and compared with errors.Is/As
+    - errcheck        # unchecked errors, including `_ = f()` (check-blank)
+    - errorlint       # == on errors, type switches on errors; %v vs %w is P (U allows either by intent)
+    - nilerr          # returns nil while an err is in hand
+    - nilnesserr      # returns a different nil error after checking err
+    - errname         # ErrX sentinels, XError types (U)
+    - errchkjson      # unchecked json.Marshal errors on types that can fail
+    # Panics and exits (U: Don't Panic, Exit in Main; U: Handle Type Assertion Failures)
+    - forcetypeassert # x.(T) without ok
+    - forbidigo       # panic, log.Fatal, os.Exit, fmt.Print (P: exceptions need //nolint with a reason)
+    - revive          # deep-exit and a few G/E naming rules below
+    # Resources and contexts (G: contexts; U: defer to clean up)
+    - bodyclose
+    - sqlclosecheck
+    - rowserrcheck
+    - noctx           # HTTP/SQL calls without a context
+    - contextcheck
+    - containedctx    # context stored in a struct (G)
+    - fatcontext
+    # Correctness
+    - govet
+    - staticcheck
+    - unused
+    - ineffassign
+    - wastedassign
+    - exhaustive      # switch over enums must cover every value
+    - gocritic
+    - unparam
+    - unconvert
+    - durationcheck
+    - makezero
+    - reassign
+    - copyloopvar
+    - predeclared     # shadowing built-ins (U)
+    - gosec
+    - usestdlibvars
+    - modernize
+    - gomoddirectives # no replace, and no ignore directives hiding code
+    # Tests (G: test helpers, t.Parallel use)
+    - thelper
+    - tparallel
+    - usetesting
+    # Anti-cheat: every //nolint needs a specific linter and a reason
+    - nolintlint
+    - misspell
+  settings:
+    errcheck:
+      check-blank: true
+    govet:
+      enable: [nilness]  # default analyzers plus nilness; shadow and other optional ones stay out
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^panic$
+          msg: return an error instead (U Don't Panic); a justified panic needs //nolint:forbidigo // reason
+        - pattern: ^(log\.Fatal.*|os\.Exit)$
+          msg: exit only in func main (U Exit in Main); there, use //nolint:forbidigo // reason
+        - pattern: ^fmt\.Print.*$
+          msg: use log/slog (P); a CLI entry point may use //nolint:forbidigo // reason
+    revive:
+      rules:
+        - name: deep-exit
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: receiver-naming
+        - name: context-as-argument
+        - name: unexported-return
+        - name: var-naming
+    gocritic:
+      enabled-tags: [diagnostic]
+    exhaustive:
+      default-signifies-exhaustive: false
+    gomoddirectives:
+      ignore-forbidden: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    rules:
+      - path: _test\.go$
+        linters: [forbidigo, forcetypeassert, gosec]
+formatters:
+  enable: [gofumpt, goimports]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

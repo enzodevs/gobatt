@@ -1,0 +1,30 @@
+package main
+
+import (
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestHealthContract(t *testing.T) {
+	mux := http.NewServeMux()
+	api := register(mux)
+	if api.OpenAPI().Paths["/api/health"].Get == nil {
+		t.Fatal("missing contract")
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"ok"`) {
+		t.Fatalf("health response: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestUnknownCommand(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/app")
+	t.Setenv("AI_FAKE", "1")
+	if err := run(t.Context(), slog.Default(), []string{"invalid"}); err == nil {
+		t.Fatal("unknown command succeeded")
+	}
+}

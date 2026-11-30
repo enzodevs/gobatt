@@ -1,0 +1,90 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"example.com/stack/internal/db/sqlc"
+	"github.com/alexedwards/scs/pgxstore"
+	"github.com/alexedwards/scs/v2"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Service struct {
+	
+	Pool     *pgxpool.Pool
+	Sessions *scs.SessionManager
+	Q        *sqlc.Queries
+	store    *pgxstore.PostgresStore
+}
+
+func New(p *pgxpool.Pool, secure bool) *Service {
+	s := scs.New()
+	store := pgxstore.New(p)
+	s.Store = store
+	s.Cookie.Secure = secure
+	s.Cookie.HttpOnly = true
+	s.Cookie.SameSite = http.SameSiteLaxMode
+	s.Lifetime = 24 * time.Hour
+	return &Service{Pool: p, Sessions: s, Q: sqlc.New(p), store: store}
+}
+func (s *Service) Close() { s.store.StopCleanup() }
+
+func (s *Service) User(ctx context.Context) (sqlc.User, error) {
+	id, err := uuid.Parse(s.Sessions.GetString(ctx, "uid"))
+	if err != nil {
+		return sqlc.User{}, huma.Error401Unauthorized("login required")
+	}
+	u, err := s.Q.GetUser(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && u.CredentialEpoch != s.Sessions.GetInt64(ctx, "epoch")) {
+		return sqlc.User{}, huma.Error401Unauthorized("login required")
+	}
+	if err != nil {
+		return sqlc.User{}, huma.Error500InternalServerError("session lookup failed")
+	}
+	return u, nil
+}
+
+func (s *Service) Establish(ctx context.Context, id uuid.UUID, epoch int64) error {
+	if err := s.Sessions.RenewToken(ctx); err != nil {
+		return huma.Error500InternalServerError("session unavailable")
+	}
+	s.Sessions.Put(ctx, "uid", id.String())
+	s.Sessions.Put(ctx, "epoch", epoch)
+	return nil
+}
+
+type (
+	AccountOut struct {
+		Body struct {
+			ID       uuid.UUID `json:"id"`
+			Email    string    `json:"email"`
+			Verified bool      `json:"verified"`
+		}
+	}
+)
+
+func (s *Service) Register(api huma.API) {
+	huma.Post(api, "/api/auth/logout", func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+		if err := s.Sessions.Destroy(ctx); err != nil {
+			return nil, huma.Error500InternalServerError("session unavailable")
+		}
+		return new(struct{}), nil
+	})
+	huma.Get(api, "/api/auth/me", func(ctx context.Context, _ *struct{}) (*AccountOut, error) {
+		u, err := s.User(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := new(AccountOut)
+		out.Body.ID = u.ID
+		out.Body.Email = u.Email
+		out.Body.Verified = u.VerifiedAt.Valid
+		return out, nil
+	})
+}

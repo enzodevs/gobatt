@@ -17,7 +17,7 @@ const (
 	Current = "2026.11.1"
 )
 
-//go:embed all:batteries locksets
+//go:embed all:batteries locksets all:core
 var Files embed.FS
 
 type Battery struct {

@@ -1,0 +1,6 @@
+# gobatt:begin core
+internal/platform/httpx TestCrossSitePost
+internal/platform/db TestFreshDatabase
+internal/tenancy TestWorkspaceIsolation
+# gobatt:end core
+@@required@@

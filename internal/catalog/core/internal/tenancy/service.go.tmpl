@@ -1,0 +1,65 @@
+package tenancy
+
+import (
+	"context"
+	"errors"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+type Service struct {
+	Auth *auth.Service
+	Q    *sqlc.Queries
+}
+
+func (s Service) Resolve(ctx context.Context, id uuid.UUID) (workspace sqlc.Workspace, user sqlc.User, err error) {
+	u, err := s.Auth.User(ctx)
+	if err != nil {
+		return workspace, user, err
+	}
+	w, e := s.Q.ResolveWorkspace(ctx, sqlc.ResolveWorkspaceParams{WorkspaceID: id, UserID: u.ID})
+	if errors.Is(e, pgx.ErrNoRows) {
+		return workspace, user, huma.Error404NotFound("workspace not found")
+	}
+	if e != nil {
+		return workspace, user, huma.Error500InternalServerError("workspace lookup failed")
+	}
+	return w, u, nil
+}
+
+type Workspace struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+func (s Service) Register(api huma.API) {
+	huma.Get(api, "/api/workspaces", func(ctx context.Context, _ *struct{}) (*struct{ Body []Workspace }, error) {
+		u, err := s.Auth.User(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.Q.ListWorkspaces(ctx, u.ID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("workspace lookup failed")
+		}
+		list := make([]Workspace, 0, len(rows))
+		for _, w := range rows {
+			list = append(list, Workspace{ID: w.ID, Name: w.Name})
+		}
+		return &struct{ Body []Workspace }{list}, nil
+	})
+	huma.Get(api, "/api/workspaces/{workspace}", func(ctx context.Context, in *struct {
+		Workspace uuid.UUID `path:"workspace"`
+	},
+	) (*struct{ Body Workspace }, error) {
+		w, _, err := s.Resolve(ctx, in.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		return &struct{ Body Workspace }{Workspace{ID: w.ID, Name: w.Name}}, nil
+	})
+}

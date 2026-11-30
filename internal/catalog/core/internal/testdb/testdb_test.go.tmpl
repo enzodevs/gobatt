@@ -1,0 +1,15 @@
+package testdb
+
+import (
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestRequiresAdminURL(t *testing.T) {
+	t.Setenv("TEST_DATABASE_ADMIN_URL", "")
+	code, e := Run(func(*pgxpool.Pool) int { t.Fatal("ran without explicit admin"); return 0 })
+	if code == 0 || e == nil {
+		t.Fatal("missing admin did not fail closed")
+	}
+}

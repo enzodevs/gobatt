@@ -1,0 +1,144 @@
+package catalog
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+var (
+	slots   = regexp.MustCompile(`@@([a-z]+)@@`)
+	managed = map[string]bool{"agents": true, "env": true, "dockerfile": true, "ci": true, "required": true}
+)
+
+// Render returns the pristine file set for one installation. Base snapshots use
+// these bytes independently of any modifications in a project's working tree.
+func Render(module, app, id string, order []Battery) (map[string][]byte, error) {
+	lock, err := Lock(id)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	if err := collect(files, "core", ""); err != nil {
+		return nil, err
+	}
+	sections := map[string]string{"app": strconv.Quote(app), "postgres": lock.Images["postgres"]}
+	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/caarlos0/env/v11 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
+	names := []string{"core"}
+	for _, b := range order {
+		root := "batteries/" + b.Name
+		names = append(names, b.Name)
+		for _, folder := range []string{"files", "tests", "recipes", "migrations"} {
+			prefix := ""
+			switch folder {
+			case "recipes":
+				prefix = ".agents/skills/gobatt/recipes/" + b.Name + "/"
+			case "migrations":
+				prefix = "internal/db/migrations/" + b.Name + "/"
+			}
+			if err := collect(files, root+"/"+folder, prefix); err != nil {
+				return nil, err
+			}
+		}
+		parts, err := fs.Glob(Files, root+"/sections/*")
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range parts {
+			data, err := Files.ReadFile(p)
+			if err != nil {
+				return nil, err
+			}
+			key := path.Base(p)
+			value := string(data)
+			if key == "modules" {
+				mods = append(mods, strings.Fields(value)...)
+				continue
+			}
+			if managed[key] {
+				value = "# gobatt:begin " + b.Name + "\n" + value + "# gobatt:end " + b.Name + "\n"
+			}
+			sections[key] += value
+		}
+		if _, ok := files["compose.d/"+b.Name+".yaml"]; ok {
+			if sections["includes"] == "" {
+				sections["includes"] = "include:\n"
+			}
+			sections["includes"] += "  - compose.d/" + b.Name + ".yaml\n"
+		}
+		if b.Name == "rag" {
+			sections["postgres"] = lock.Images["pgvector"]
+		}
+	}
+	slices.Sort(mods)
+	for _, m := range slices.Compact(mods) {
+		pin, ok := lock.Modules[m]
+		if !ok {
+			return nil, fmt.Errorf("lockset missing %s", m)
+		}
+		sections["modules"] += m + " " + pin + "\n"
+	}
+	for _, n := range names {
+		for _, p := range []string{"migrations", "queries"} {
+			dir := "internal/db/" + p + "/" + n
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(files)), func(f string) bool { return strings.HasPrefix(f, dir+"/") }) {
+				continue
+			}
+			if p == "migrations" {
+				sections["migrationdirs"] += strconv.Quote(n) + ","
+				sections["schemas"] += "      - " + dir + "\n"
+			} else {
+				sections["queries"] += "      - " + dir + "\n"
+			}
+		}
+	}
+	for p, data := range files {
+		if bytes.Contains(data, []byte("@@")) {
+			data = slots.ReplaceAllFunc(data, func(match []byte) []byte { return []byte(sections[string(match[2:len(match)-2])]) })
+		}
+		files[p] = bytes.ReplaceAll(data, []byte("example.com/stack"), []byte(module))
+	}
+	var sums strings.Builder
+	for _, p := range trustedPaths {
+		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(files[p]), p)
+	}
+	files[".guardrails/SHA256SUMS"] = []byte(sums.String())
+	return files, nil
+}
+
+var trustedPaths = []string{".golangci.yml", ".guardrails/golangci.yml", ".guardrails/e2e-required.txt", "scripts/check.sh", "scripts/gen.sh", "scripts/generated-drift.sh", "scripts/test-policy.py", "scripts/e2e.sh"}
+
+func collect(dest map[string][]byte, root, prefix string) error {
+	if _, err := fs.Stat(Files, root); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return fs.WalkDir(Files, root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name := prefix + strings.TrimSuffix(strings.TrimPrefix(p, root+"/"), ".tmpl")
+		if _, ok := dest[name]; ok {
+			return fmt.Errorf("duplicate template path: %s", name)
+		}
+		data, err := Files.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		dest[name] = data
+		return nil
+	})
+}

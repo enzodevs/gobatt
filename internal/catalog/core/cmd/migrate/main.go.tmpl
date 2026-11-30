@@ -1,0 +1,5 @@
+package main
+import("context";"fmt";"os";"example.com/stack/internal/platform/db")
+func run(ctx context.Context)error{return db.Migrate(ctx,os.Getenv("DATABASE_URL"))}
+func main(){if err:=run(context.Background());err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(1) //nolint:forbidigo // Report failed deployment migrations.
+}}

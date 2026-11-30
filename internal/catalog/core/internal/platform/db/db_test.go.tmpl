@@ -1,0 +1,25 @@
+package db_test
+
+import (
+	"fmt"
+	"os"
+	"testing"
+
+	"example.com/stack/internal/testdb"
+	"github.com/jackc/pgx/v5/pgxpool"
+	
+)
+
+var database *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(pool *pgxpool.Pool) int { database = pool; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+func TestFreshDatabase(t *testing.T){var present bool
+ if err:=database.QueryRow(t.Context(),"SELECT to_regclass('users') IS NOT NULL").Scan(&present);err!=nil||!present{t.Fatalf("users: %v",err)}}

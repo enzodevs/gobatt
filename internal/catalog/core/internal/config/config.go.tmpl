@@ -1,0 +1,46 @@
+package config
+
+import (
+	"errors"
+	"net"
+	"net/url"
+	
+	
+	
+
+	"github.com/caarlos0/env/v11"
+)
+
+type Config struct {
+	Profile      string   `env:"APP_PROFILE" envDefault:"production"`
+	DatabaseURL  string   `env:"DATABASE_URL,required,notEmpty"`
+	Addr         string   `env:"HTTP_ADDR" envDefault:"127.0.0.1:8080"`
+	PublicURL    string   `env:"PUBLIC_URL" envDefault:"http://127.0.0.1:8080"`
+	Secure       bool     `env:"COOKIE_SECURE" envDefault:"true"`
+}
+
+func Load() (Config, error) {
+	c, err := env.ParseAs[Config]()
+	if err != nil {
+		return Config{}, errors.New("missing or invalid environment configuration")
+	}
+	u, err := url.Parse(c.PublicURL)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
+		return Config{}, errors.New("invalid PUBLIC_URL")
+	}
+	switch c.Profile {
+	case "production":
+		if u.Scheme != "https" || !c.Secure {
+			return Config{}, errors.New("production requires HTTPS, secure cookies")
+		}
+	case "local":
+		host, _, e := net.SplitHostPort(c.Addr)
+		if e != nil || !loopback(host) || !loopback(u.Hostname()) {
+			return Config{}, errors.New("local profile requires loopback")
+		}
+	default:
+		return Config{}, errors.New("unknown APP_PROFILE")
+	}
+	return c, nil
+}
+func loopback(host string) bool { return host == "localhost" || net.ParseIP(host).IsLoopback() }

@@ -1,0 +1,93 @@
+package httpx
+
+import (
+	"crypto/rand"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+)
+
+type (
+	visitor struct {
+		bucket *rate.Limiter
+		seen   time.Time
+	}
+	limiter struct {
+		mu       sync.Mutex
+		visitors map[string]visitor
+		sweep    time.Time
+	}
+)
+
+func (l *limiter) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !now.Before(l.sweep) {
+		for k, v := range l.visitors {
+			if now.Sub(v.seen) > 10*time.Minute {
+				delete(l.visitors, k)
+			}
+		}
+		l.sweep = now.Add(time.Minute)
+	}
+	v, ok := l.visitors[key]
+	if !ok {
+		if len(l.visitors) >= 10000 {
+			return false
+		}
+		v.bucket = rate.NewLimiter(5, 30)
+	}
+	v.seen = now
+	l.visitors[key] = v
+	return v.bucket.AllowN(now, 1)
+}
+
+func Wrap(next http.Handler, log *slog.Logger) http.Handler {
+	guarded := http.NewCrossOriginProtection().Handler(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := rand.Text()
+		w.Header().Set("X-Request-Id", id)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("X-Frame-Options", "DENY")
+		defer func() {
+			if v := recover(); v != nil {
+				log.ErrorContext(r.Context(), "handler panic", "request_id", id)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+			}
+		}()
+		api := strings.HasPrefix(r.URL.Path, "/api/")
+		if api {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		log.InfoContext(r.Context(), "request", "request_id", id, "method", r.Method)
+		guarded.ServeHTTP(w, r)
+	})
+}
+
+// LimitAPI runs after session loading. Never key admission on forwarded headers.
+func LimitAPI(next http.Handler, user func(*http.Request) string) http.Handler {
+	limits := limiter{visitors: make(map[string]visitor)}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			key := "user:" + user(r)
+			if key == "user:" {
+				host, _, err := net.SplitHostPort(r.RemoteAddr)
+				if err != nil {
+					host = r.RemoteAddr
+				}
+				key = "ip:" + host
+			}
+			if !limits.allow(key, time.Now()) {
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}

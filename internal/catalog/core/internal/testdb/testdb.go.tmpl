@@ -1,0 +1,60 @@
+// Package testdb provisions a disposable database for a package's TestMain.
+package testdb
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/platform/db"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func Run(run func(*pgxpool.Pool) int) (code int, err error) {
+	adminURL := os.Getenv("TEST_DATABASE_ADMIN_URL")
+	if adminURL == "" {
+		return 1, errors.New("set TEST_DATABASE_ADMIN_URL to a test-only administrator")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	admin, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		return 1, fmt.Errorf("connect test administrator: %w", err)
+	}
+	defer func() {
+		c, stop := context.WithTimeout(context.Background(), time.Second*10)
+		defer stop()
+		err = errors.Join(err, admin.Close(c))
+	}()
+	name := "stack_test_" + strings.ToLower(rand.Text())
+	ident := pgx.Identifier{name}.Sanitize()
+	if _, err = admin.Exec(ctx, "CREATE DATABASE "+ident); err != nil {
+		return 1, fmt.Errorf("create test database: %w", err)
+	}
+	defer func() {
+		c, stop := context.WithTimeout(context.Background(), time.Minute)
+		defer stop()
+		_, dropErr := admin.Exec(c, "DROP DATABASE "+ident)
+		err = errors.Join(err, dropErr)
+	}()
+	u, err := url.Parse(adminURL)
+	if err != nil {
+		return 1, fmt.Errorf("parse administrator URL: %w", err)
+	}
+	u.Path = "/" + name
+	if err := db.Migrate(ctx, u.String()); err != nil {
+		return 1, err
+	}
+	pool, err := db.Open(ctx, u.String())
+	if err != nil {
+		return 1, err
+	}
+	defer pool.Close()
+	return run(pool), nil
+}

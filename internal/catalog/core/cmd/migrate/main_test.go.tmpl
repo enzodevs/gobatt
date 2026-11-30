@@ -1,0 +1,3 @@
+package main
+import "testing"
+func TestInvalidURL(t *testing.T){t.Setenv("DATABASE_URL","postgres://%");if run(t.Context())==nil{t.Fatal("invalid URL accepted")}}
