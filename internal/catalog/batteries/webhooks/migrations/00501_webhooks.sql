@@ -12,6 +12,7 @@ CREATE TABLE webhook_deliveries (
  id uuid PRIMARY KEY DEFAULT uuidv7(),
  workspace_id uuid NOT NULL REFERENCES workspaces(id),
  payload bytea NOT NULL,
+ destination_id bytea NOT NULL CHECK(octet_length(destination_id)=32),
  attempts integer NOT NULL DEFAULT 0,
  delivered_at timestamptz
 );

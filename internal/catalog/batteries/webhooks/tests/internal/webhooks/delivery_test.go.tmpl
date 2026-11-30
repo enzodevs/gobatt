@@ -65,6 +65,17 @@ func TestSignedDelivery(t *testing.T) {
 	if worker.Work(ctx, job) == nil {
 		t.Fatal("503 acknowledged")
 	}
+	// A replacement endpoint must never receive this queued payload.
+	replacementCalls := 0
+	replacement := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { replacementCalls++ }))
+	defer replacement.Close()
+	s.cfg.DeliveryURL = replacement.URL
+	if err := s.configureDelivery(); err != nil { t.Fatal(err) }
+	s.client.Transport = replacement.Client().Transport
+	if err := worker.Work(ctx, job); err == nil || replacementCalls != 0 { t.Fatal("queued message reached replacement",err) }
+	s.cfg.DeliveryURL = dest.URL
+	if err := s.configureDelivery(); err != nil { t.Fatal(err) }
+	s.client.Transport = dest.Client().Transport
 	for range 2 {
 		if err := worker.Work(ctx, job); err != nil {
 			t.Fatal(err)

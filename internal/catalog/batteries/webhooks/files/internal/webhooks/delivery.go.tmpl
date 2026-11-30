@@ -3,6 +3,7 @@ package webhooks
 import (
 	"bytes"
 	"context"
+ "crypto/sha256"
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
@@ -49,8 +50,9 @@ func (s *Service) QueueDelivery(ctx context.Context, tx pgx.Tx, workspace uuid.U
 	if s.outbound == nil || workspace == uuid.Nil || len(body) == 0 || len(body) > 1<<20 {
 		return uuid.Nil, errors.New("invalid or disabled delivery")
 	}
-	var id uuid.UUID
-	if err := tx.QueryRow(ctx, "INSERT INTO webhook_deliveries(workspace_id,payload) VALUES($1,$2) RETURNING id", workspace, body).Scan(&id); err != nil {
+	dest := sha256.Sum256([]byte(s.cfg.DeliveryURL))
+ var id uuid.UUID
+	if err := tx.QueryRow(ctx, "INSERT INTO webhook_deliveries(workspace_id,payload,destination_id) VALUES($1,$2,$3) RETURNING id", workspace, body,dest[:]).Scan(&id); err != nil {
 		return uuid.Nil, err
 	}
 	_, err := s.jobs.Client.InsertTx(ctx, tx, DeliveryArgs{id}, nil)
@@ -62,14 +64,18 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryArgs])
 		return errors.New("delivery disabled")
 	}
 	id := job.Args.ID
-	var body []byte
-	err := s.pool.QueryRow(ctx, "UPDATE webhook_deliveries SET attempts=attempts+1 WHERE id=$1 AND delivered_at IS NULL RETURNING payload", id).Scan(&body)
+	var body, destination []byte
+	err := s.pool.QueryRow(ctx, "UPDATE webhook_deliveries SET attempts=attempts+1 WHERE id=$1 AND delivered_at IS NULL RETURNING payload,destination_id", id).Scan(&body,&destination)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	// The installed operator configuration authorizes one recipient. Key rotation
+	// preserves its identity. Changing the endpoint disables its queued deliveries.
+	current := sha256.Sum256([]byte(s.cfg.DeliveryURL))
+	if !bytes.Equal(current[:],destination) { return errors.New("queued webhook destination unavailable") }
 	now := time.Now()
 	sig, err := s.outbound.Sign(id.String(), now, body)
 	if err != nil {
