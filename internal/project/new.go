@@ -336,6 +336,9 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 		return "", err
 	}
 	for name := range files {
+		if name == "cmd/server/app.go" {
+			continue
+		}
 		data, e := fs.ReadFile(os.DirFS(stage), name)
 		if e != nil {
 			return "", e

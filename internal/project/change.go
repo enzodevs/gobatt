@@ -210,6 +210,14 @@ func reconcileFiles(ctx context.Context, dir string, next map[string][]byte, ret
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
+		if p == "cmd/server/app.go" {
+			if errors.Is(err, fs.ErrNotExist) {
+				if err := write(dir, p, incoming); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
 		prior, owned := base[p]
 		if !owned && err == nil && !bytes.Equal(local, incoming) {
 			return nil, pre(fmt.Errorf("existing file would be overwritten: %s", p))

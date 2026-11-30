@@ -261,3 +261,24 @@ func TestRenameConflictRestoresBothSnapshotPaths(t *testing.T) {
 		t.Fatal(after, err)
 	}
 }
+
+func TestAdopterRegistrationSurvivesUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	const path = "cmd/server/app.go"
+	local := []byte("package main\n// product-owned worker registration\n")
+	if err := write(dir, path, local); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, ".gobatt/base/example", []byte("example")); err != nil {
+		t.Fatal(err)
+	}
+	next := map[string][]byte{path: []byte("package main\n// updated starter hook\n")}
+	conflicts, err := reconcile(t.Context(), dir, next)
+	if err != nil || len(conflicts) != 0 {
+		t.Fatal(conflicts, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, path))
+	if err != nil || string(got) != string(local) {
+		t.Fatalf("owner hook changed: %q, %v", got, err)
+	}
+}
