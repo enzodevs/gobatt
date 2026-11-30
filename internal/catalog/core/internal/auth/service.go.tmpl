@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -23,13 +25,17 @@ type Service struct {
 }
 
 func New(p *pgxpool.Pool, secure bool) *Service {
-	s := scs.New()
 	store := pgxstore.New(p)
-	s.Store = store
-	s.Cookie.Secure = secure
-	s.Cookie.HttpOnly = true
-	s.Cookie.SameSite = http.SameSiteLaxMode
-	s.Lifetime = 24 * time.Hour
+	// The server owns one manager. Construct it directly to avoid scs.New's
+	// default memory store and its independent cleanup goroutine.
+	s := &scs.SessionManager{
+		Store: store, Codec: scs.GobCodec{}, Lifetime: 24 * time.Hour, HashTokenInStore: true,
+		Cookie: scs.SessionCookie{Name: "session", Path: "/", Secure: secure, HttpOnly: true, SameSite: http.SameSiteLaxMode, Persist: true},
+		ErrorFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
+			slog.ErrorContext(r.Context(), "session storage unavailable")
+			http.Error(w, "session unavailable", http.StatusInternalServerError)
+		},
+	}
 	return &Service{Pool: p, Sessions: s, Q: sqlc.New(p), store: store}
 }
 func (s *Service) Close() { s.store.StopCleanup() }
@@ -39,7 +45,11 @@ func (s *Service) User(ctx context.Context) (sqlc.User, error) {
 	if err != nil {
 		return sqlc.User{}, huma.Error401Unauthorized("login required")
 	}
-	u, err := s.Q.GetUser(ctx, id)
+	grant, err := uuid.Parse(s.Sessions.GetString(ctx, "grant"))
+	if err != nil {
+		return sqlc.User{}, huma.Error401Unauthorized("login required")
+	}
+	u, err := s.Q.SessionUser(ctx, sqlc.SessionUserParams{UserID: id, ID: grant})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && u.CredentialEpoch != s.Sessions.GetInt64(ctx, "epoch")) {
 		return sqlc.User{}, huma.Error401Unauthorized("login required")
 	}
@@ -50,11 +60,44 @@ func (s *Service) User(ctx context.Context) (sqlc.User, error) {
 }
 
 func (s *Service) Establish(ctx context.Context, id uuid.UUID, epoch int64) error {
+	if err := s.revoke(ctx); err != nil {
+		return err
+	}
 	if err := s.Sessions.RenewToken(ctx); err != nil {
 		return huma.Error500InternalServerError("session unavailable")
 	}
+	grant, err := s.Q.CreateSessionGrant(ctx, sqlc.CreateSessionGrantParams{UserID: id, Expiry: pgtype.Timestamptz{Time: time.Now().Add(s.Sessions.Lifetime), Valid: true}})
+	if err != nil {
+		return huma.Error500InternalServerError("session unavailable")
+	}
+	s.Sessions.Put(ctx, "grant", grant.String())
 	s.Sessions.Put(ctx, "uid", id.String())
 	s.Sessions.Put(ctx, "epoch", epoch)
+	return nil
+}
+
+func (s *Service) revoke(ctx context.Context) error {
+	raw := s.Sessions.GetString(ctx, "grant")
+	if raw == "" {
+		return nil
+	}
+	grant, err := uuid.Parse(raw)
+	if err != nil {
+		return huma.Error500InternalServerError("invalid session grant")
+	}
+	if err = s.Q.RevokeSessionGrant(ctx, grant); err != nil {
+		return huma.Error500InternalServerError("session unavailable")
+	}
+	return nil
+}
+
+func (s *Service) Logout(ctx context.Context) error {
+	if err := s.revoke(ctx); err != nil {
+		return err
+	}
+	if err := s.Sessions.Destroy(ctx); err != nil {
+		return huma.Error500InternalServerError("session unavailable")
+	}
 	return nil
 }
 
@@ -70,8 +113,8 @@ type (
 
 func (s *Service) Register(api huma.API) {
 	huma.Post(api, "/api/auth/logout", func(ctx context.Context, _ *struct{}) (*struct{}, error) {
-		if err := s.Sessions.Destroy(ctx); err != nil {
-			return nil, huma.Error500InternalServerError("session unavailable")
+		if err := s.Logout(ctx); err != nil {
+			return nil, err
 		}
 		return new(struct{}), nil
 	})

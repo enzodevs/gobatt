@@ -12,3 +12,9 @@ SELECT w.* FROM workspaces w JOIN memberships m ON w.id=m.workspace_id WHERE m.u
 SELECT w.* FROM workspaces w JOIN memberships m ON w.id=m.workspace_id WHERE m.workspace_id=$1 AND m.user_id=$2;
 -- name: VerifyUser :exec
 UPDATE users SET verified_at=now() WHERE id=$1;
+-- name: CreateSessionGrant :one
+INSERT INTO session_grants(user_id,expiry) VALUES ($1,$2) RETURNING id;
+-- name: RevokeSessionGrant :exec
+DELETE FROM session_grants WHERE id=$1;
+-- name: SessionUser :one
+SELECT u.* FROM users u JOIN session_grants g ON g.user_id=u.id WHERE g.id=$1 AND g.user_id=$2 AND g.expiry>now();

@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"context"
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/testdb"
 	"fmt"
@@ -44,5 +45,56 @@ func TestSessionEpoch(t *testing.T) {
 	}
 	if _, err = a.User(ctx); err == nil {
 		t.Fatal("revoked session accepted")
+	}
+}
+
+func TestSessionRevocation(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	u, err := a.Q.CreateUser(t.Context(), "grants@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := func() string {
+		t.Helper()
+		ctx, e := a.Sessions.Load(t.Context(), "")
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = a.Establish(ctx, u.ID, u.CredentialEpoch); e != nil {
+			t.Fatal(e)
+		}
+		token, _, e := a.Sessions.Commit(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return token
+	}
+	token, other := login(), login()
+	var raw bool
+	if err := pool.QueryRow(t.Context(), "SELECT EXISTS(SELECT FROM sessions WHERE token=$1)", token).Scan(&raw); err != nil || raw {
+		t.Fatal("stored raw cookie", err)
+	}
+	load := func(token string) context.Context {
+		t.Helper()
+		ctx, e := a.Sessions.Load(t.Context(), token)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return ctx
+	}
+	pending := load(token)
+	a.Sessions.Put(pending, "pending", true)
+	if err := a.Logout(load(token)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Sessions.Commit(pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.User(load(token)); err == nil {
+		t.Fatal("a stale session write restored authorization")
+	}
+	if _, err := a.User(load(other)); err != nil {
+		t.Fatal("independent session was revoked", err)
 	}
 }

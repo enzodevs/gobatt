@@ -60,9 +60,11 @@ func TestFakeStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.Sessions.Put(ctx, "uid", u.ID.String())
-models := ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})
- models.RegisterAction(confirmation())
+	if err := a.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
+		t.Fatal(err)
+	}
+	models := ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})
+	models.RegisterAction(confirmation())
 	svc := Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Default: "allowed", Models: models}
 	call := func(text string) string {
 		t.Helper()

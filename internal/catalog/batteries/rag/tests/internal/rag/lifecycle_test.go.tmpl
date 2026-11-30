@@ -55,7 +55,10 @@ func TestUploadOutbox(t *testing.T) {
 	s.Register(humago.New(mux, huma.DefaultConfig("docs", "1")))
 	mux.HandleFunc("POST "+route, s.Upload)
 	srv := httptest.NewServer(a.Sessions.LoadAndSave(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a.Sessions.Put(r.Context(), "uid", u.ID.String())
+		if err := a.Establish(r.Context(), u.ID, u.CredentialEpoch); err != nil {
+			http.Error(w, "test login failed", 500)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})))
 	t.Cleanup(srv.Close)
@@ -81,8 +84,8 @@ func TestUploadOutbox(t *testing.T) {
 	call("POST", base, 400)
 	call("POST", base+"?title=one", 202)
 	call("GET", base, 200)
-    call("GET",base+"/search?q=example",200)
-    call("GET","/api/workspaces/"+uuid.NewString()+"/documents/search?q=example",404)
+	call("GET", base+"/search?q=example", 200)
+	call("GET", "/api/workspaces/"+uuid.NewString()+"/documents/search?q=example", 404)
 	ds, err := q.ListDocuments(ctx, w.ID)
 	if err != nil || len(ds) != 1 {
 		t.Fatal(ds, err)
