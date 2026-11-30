@@ -6,6 +6,8 @@ Generate a backend you own. Give your agent a working example, a place to add pr
 
 <p align="center">
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27-007d86?style=flat-square" alt="Go 1.27"></a>
+  <a href="https://pkg.go.dev/github.com/enzodevs/gobatt"><img src="https://img.shields.io/badge/pkg.go.dev-reference-007d86?style=flat-square&amp;logo=go&amp;logoColor=white" alt="Go reference"></a>
+  <a href="https://github.com/enzodevs/gobatt/releases"><img src="https://img.shields.io/github/v/tag/enzodevs/gobatt?style=flat-square&amp;label=release&amp;color=2fbf71" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-314348?style=flat-square" alt="MIT license"></a>
   <a href="https://github.com/enzodevs/gobatt/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/enzodevs/gobatt/ci.yml?style=flat-square&amp;label=CI" alt="Toolkit CI"></a>
   <a href="internal/catalog/core/.agents/skills/gobatt/SKILL.md"><img src="https://img.shields.io/badge/agent%20skill-SKILL.md-495f94?style=flat-square" alt="Project-local agent skill"></a>
@@ -32,7 +34,7 @@ The recording builds gobatt from this checkout and reuses one disposable project
 
 Use Go **1.27.4**, Git, a running Docker engine with Compose v5, sqlc, golangci-lint, govulncheck, Node with pnpm, Python 3, jq and ripgrep. The generated gate builds its pinned NilAway analyzer. CI’s host-tool installer takes its versions from the lockset. [Tool installer](scripts/install-tools.sh) · [CI setup](.github/workflows/ci.yml)
 
-From this pre-release checkout, install with `go install ./cmd/gobatt`. Once the module is published, use the release install command.
+Install the CLI:
 
 ```sh
 go install github.com/enzodevs/gobatt/cmd/gobatt@latest
