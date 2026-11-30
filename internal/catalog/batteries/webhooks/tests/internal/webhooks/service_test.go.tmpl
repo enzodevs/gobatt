@@ -2,10 +2,12 @@ package webhooks
 
 import (
 	"bytes"
+	"encoding/base64"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
 	"example.com/stack/internal/testdb"
 	"fmt"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	standard "github.com/standard-webhooks/standard-webhooks/libraries/go"
@@ -34,7 +36,7 @@ func TestSignedInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := "whsec_dGVzdC1zaWduaW5nLXNlY3JldA=="
+	key := "whsec_aWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWk="
 	t.Setenv("WEBHOOK_SECRET", key)
 	t.Setenv("WEBHOOK_WORKSPACE_ID", w.ID.String())
 	j, err := jobs.New(database, slog.Default())
@@ -85,5 +87,30 @@ func TestSignedInbox(t *testing.T) {
 	var processed bool
 	if err := database.QueryRow(ctx, "SELECT processed_at IS NOT NULL FROM webhook_events WHERE event_id='evt_test'").Scan(&processed); err != nil || !processed {
 		t.Fatal(processed, err)
+	}
+}
+
+func TestConfiguredKeyStrength(t *testing.T) {
+	for _, direction := range []string{"inbound", "outbound"} {
+		t.Run(direction, func(t *testing.T) {
+			key := "WEBHOOK_SECRET"
+			if direction == "inbound" {
+				t.Setenv("WEBHOOK_WORKSPACE_ID", uuid.NewString())
+			} else {
+				key = "WEBHOOK_DELIVERY_SECRET"
+				t.Setenv("WEBHOOK_DELIVERY_URL", "https://example.test/events")
+			}
+			for _, size := range []int{1, 31, 32, 33} {
+				t.Setenv(key, "whsec_"+base64.StdEncoding.EncodeToString(make([]byte, size)))
+				j, err := jobs.New(database, slog.Default())
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = New(database, j)
+				if (err == nil) != (size >= 32) {
+					t.Fatalf("%d bytes: %v", size, err)
+				}
+			}
+		})
 	}
 }

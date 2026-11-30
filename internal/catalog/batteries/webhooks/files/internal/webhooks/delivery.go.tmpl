@@ -34,7 +34,7 @@ func (s *Service) configureDelivery() error {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 		return errors.New("webhook delivery requires an operator-configured HTTPS destination")
 	}
-	signer, err := standard.NewWebhook(s.cfg.DeliverySecret)
+	signer, err := signingKey(s.cfg.DeliverySecret)
 	if err != nil {
 		return errors.New("invalid delivery signing secret")
 	}

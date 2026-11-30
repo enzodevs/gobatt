@@ -2,6 +2,7 @@ package webhooks
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"example.com/stack/internal/db/sqlc"
@@ -14,6 +15,7 @@ import (
 	standard "github.com/standard-webhooks/standard-webhooks/libraries/go"
 	"io"
 	"net/http"
+	"strings"
 )
 
 type Config struct {
@@ -47,6 +49,13 @@ func (w *EventWorker) Work(ctx context.Context, j *river.Job[EventArgs]) error {
 	_, err := sqlc.New(w.pool).ProcessWebhooksEvent(ctx, sqlc.ProcessWebhooksEventParams{WorkspaceID: j.Args.Workspace, EventID: j.Args.ID})
 	return err
 }
+func signingKey(encoded string) (*standard.Webhook, error) {
+	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(encoded, "whsec_"))
+	if err != nil || len(key) < 32 {
+		return nil, errors.New("webhook key must contain at least 32 decoded bytes")
+	}
+	return standard.NewWebhookRaw(key)
+}
 func New(pool *pgxpool.Pool, jobService *jobs.Service) (*Service, error) {
 	cfg, err := env.ParseAs[Config]()
 	if err != nil {
@@ -64,7 +73,7 @@ func New(pool *pgxpool.Pool, jobService *jobs.Service) (*Service, error) {
 		s.workspace = id
 	}
 	if cfg.Secret != "" {
-		v, err := standard.NewWebhook(cfg.Secret)
+		v, err := signingKey(cfg.Secret)
 		if err != nil {
 			return nil, errors.New("invalid webhook signing secret")
 		}
