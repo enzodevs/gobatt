@@ -83,6 +83,13 @@ func TestGoogleBinding(t *testing.T) {
 			t.Fatal("missing PKCE")
 		}
 		nonce, state := values.Get("nonce"), values.Get("state")
+		if mode == "success" {
+			second := httptest.NewRecorder()
+			routes.ServeHTTP(second,httptest.NewRequestWithContext(session,http.MethodGet,"/api/auth/google",nil))
+			bad := httptest.NewRecorder()
+			routes.ServeHTTP(bad,httptest.NewRequestWithContext(session,http.MethodGet,"/api/auth/google/callback?state=unknown",nil))
+			if second.Code != http.StatusSeeOther || bad.Code != http.StatusUnauthorized { t.Fatal(second.Code,bad.Code) }
+		}
 		if mode == "nonce" {
 			nonce = "wrong"
 		}

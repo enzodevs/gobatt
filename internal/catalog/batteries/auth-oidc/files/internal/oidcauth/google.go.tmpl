@@ -3,11 +3,11 @@ package oidcauth
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
+	"crypto/sha256"
+ "encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
@@ -53,19 +53,27 @@ func (s *Service) Google(ctx context.Context, mux *http.ServeMux, c Config) erro
 	mux.HandleFunc("GET /api/auth/google", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		state, nonce, pkce := rand.Text(), rand.Text(), oauth2.GenerateVerifier()
-		s.Sessions.Put(ctx, "state", state)
-		s.Sessions.Put(ctx, "nonce", nonce)
-		s.Sessions.Put(ctx, "pkce", pkce)
-		s.Sessions.Put(ctx, "oidc_until", time.Now().Add(10*time.Minute).Unix())
+		binding:=s.Sessions.GetString(ctx,"oidc_binding")
+		if binding=="" {
+			seed:=s.Sessions.Token(ctx)
+			if seed==""{seed=rand.Text()}
+			sum:=sha256.Sum256([]byte(seed))
+			binding=hex.EncodeToString(sum[:])
+			s.Sessions.Put(ctx,"oidc_binding",binding)
+		}
+		if err:=pgx.BeginFunc(ctx,s.Pool,func(tx pgx.Tx)error{
+			if _,e:=tx.Exec(ctx,"SELECT pg_advisory_xact_lock(hashtextextended($1,0))",binding);e!=nil{return e}
+			if _,e:=tx.Exec(ctx,"DELETE FROM oidc_flows WHERE expires<=now() OR (binding=$1 AND state IN (SELECT state FROM oidc_flows WHERE binding=$1 ORDER BY expires DESC,state OFFSET 7))",binding);e!=nil{return e}
+			_,e:=tx.Exec(ctx,"INSERT INTO oidc_flows(binding,state,nonce,verifier) VALUES($1,$2,$3,$4)",binding,state,nonce,pkce)
+			return e
+		});err!=nil{http.Error(w,"login unavailable",http.StatusServiceUnavailable);return}
 		http.Redirect(w, r, oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(pkce)), http.StatusSeeOther)
 	})
 	mux.HandleFunc("GET /api/auth/google/callback", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		state, nonce, pkce := s.Sessions.PopString(ctx, "state"), s.Sessions.PopString(ctx, "nonce"), s.Sessions.PopString(ctx, "pkce")
-		until := s.Sessions.GetInt64(ctx, "oidc_until")
-		s.Sessions.Remove(ctx, "oidc_until")
+		var nonce,pkce string
 		fail := func() { http.Error(w, "Google login failed", http.StatusUnauthorized) }
-		if time.Now().Unix() > until || state == "" || pkce == "" || nonce == "" || subtle.ConstantTimeCompare([]byte(state), []byte(r.URL.Query().Get("state"))) != 1 {
+		if err:=s.Pool.QueryRow(ctx,"DELETE FROM oidc_flows WHERE binding=$1 AND state=$2 AND expires>now() RETURNING nonce,verifier",s.Sessions.GetString(ctx,"oidc_binding"),r.URL.Query().Get("state")).Scan(&nonce,&pkce);err!=nil{
 			fail()
 			return
 		}
