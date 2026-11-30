@@ -80,7 +80,7 @@ func integrity(dir string, m Manifest) error {
 		}
 		inventory[name] = "removed"
 	}
-	files, err := catalog.Render(m.Module, m.App, m.Lockset, order)
+	files, err := catalog.RenderWidth(m.Module, m.App, m.Lockset, order, m.EmbeddingDimensions)
 	if err != nil {
 		return err
 	}
@@ -188,7 +188,7 @@ func Doctor(ctx context.Context, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	files, err := catalog.Render(m.Module, m.App, m.Lockset, order)
+	files, err := catalog.RenderWidth(m.Module, m.App, m.Lockset, order, m.EmbeddingDimensions)
 	if err != nil {
 		return "", err
 	}

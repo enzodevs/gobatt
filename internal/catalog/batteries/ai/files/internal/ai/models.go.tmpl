@@ -18,7 +18,7 @@ import (
 	"google.golang.org/genai"
 )
 
-const Dimensions = 3072
+const Dimensions = @@dimensions@@
 
 type (
 	Models struct {
@@ -341,7 +341,7 @@ func (m *Models) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		}
 		return out, nil
 	}
-	resp, err := genkit.Embed(ctx, m.G, sdk.WithEmbedderName(m.config.EmbeddingModel), sdk.WithTextDocs(texts...))
+	resp, err := genkit.Embed(ctx, m.G, sdk.WithEmbedderName(m.config.EmbeddingModel), sdk.WithTextDocs(texts...),sdk.WithConfig(&genai.EmbedContentConfig{OutputDimensionality:genai.Ptr[int32](Dimensions)}))
 	if err != nil {
 		return nil, fmt.Errorf("embed: %w", err)
 	}

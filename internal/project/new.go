@@ -22,14 +22,15 @@ import (
 )
 
 type Manifest struct {
-	Module     string   `toml:"module"`
-	App        string   `toml:"app"`
-	Version    string   `toml:"gobatt_version"`
-	Lockset    string   `toml:"lockset"`
-	Installed  []string `toml:"installed"`
-	Removed    []string `toml:"removed,omitempty"`
-	Drift      []string `toml:"drift,omitempty"`
-	Exceptions []string `toml:"exceptions,omitempty"`
+	EmbeddingDimensions int      `toml:"embedding_dimensions,omitempty"`
+	Module              string   `toml:"module"`
+	App                 string   `toml:"app"`
+	Version             string   `toml:"gobatt_version"`
+	Lockset             string   `toml:"lockset"`
+	Installed           []string `toml:"installed"`
+	Removed             []string `toml:"removed,omitempty"`
+	Drift               []string `toml:"drift,omitempty"`
+	Exceptions          []string `toml:"exceptions,omitempty"`
 }
 type Error struct {
 	Code int
@@ -180,7 +181,7 @@ func archivedGate(ctx context.Context, dir string, m Manifest) (err error) {
 	if err != nil {
 		return err
 	}
-	files, err := catalog.Render(m.Module, m.App, m.Lockset, order)
+	files, err := catalog.RenderWidth(m.Module, m.App, m.Lockset, order, m.EmbeddingDimensions)
 	if err != nil {
 		return err
 	}
@@ -268,6 +269,12 @@ func withServices(ctx context.Context, dir string, run func() error) (err error)
 }
 
 func New(ctx context.Context, target, mod string, names []string) (head string, err error) {
+	return NewWithWidth(ctx, target, mod, names, catalog.DefaultVectorWidth)
+}
+func NewWithWidth(ctx context.Context, target, mod string, names []string, width int) (head string, err error) {
+	if width < 1 || width > 4000 {
+		return "", pre(errors.New("embedding dimensions must be between 1 and 4000"))
+	}
 	if err := module.CheckPath(mod); err != nil {
 		return "", pre(err)
 	}
@@ -303,11 +310,11 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 			err = errors.Join(err, os.RemoveAll(stage))
 		}
 	}()
-	m := Manifest{Module: mod, App: filepath.Base(dest), Version: catalog.Version, Lockset: catalog.Current}
+	m := Manifest{EmbeddingDimensions: width, Module: mod, App: filepath.Base(dest), Version: catalog.Version, Lockset: catalog.Current}
 	for _, b := range order {
 		m.Installed = append(m.Installed, b.Name)
 	}
-	files, err := catalog.Render(mod, m.App, m.Lockset, order)
+	files, err := catalog.RenderWidth(mod, m.App, m.Lockset, order, m.EmbeddingDimensions)
 	if err != nil {
 		return "", err
 	}

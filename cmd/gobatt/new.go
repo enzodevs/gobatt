@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/gobatt/gobatt/internal/catalog"
 	"github.com/gobatt/gobatt/internal/project"
 )
 
@@ -17,6 +18,7 @@ func newProject(ctx context.Context, args []string) result {
 	flags.SetOutput(io.Discard)
 	mod := flags.String("module", "", "Go module path")
 	with := flags.String("with", "", "comma-separated batteries")
+	width := flags.Int("embedding-dimensions", catalog.DefaultVectorWidth, "installed vector width (1–4000)")
 	core := flags.Bool("core-only", false, "omit default auth-password")
 	if err := flags.Parse(args[1:]); err != nil {
 		return result{Code: usage, Summary: err.Error()}
@@ -31,7 +33,7 @@ func newProject(ctx context.Context, args []string) result {
 	if *with != "" {
 		names = append(names, strings.Split(*with, ",")...)
 	}
-	head, err := project.New(ctx, args[0], *mod, names)
+	head, err := project.NewWithWidth(ctx, args[0], *mod, names, *width)
 	if err != nil {
 		return result{Code: project.Code(err), Summary: err.Error()}
 	}

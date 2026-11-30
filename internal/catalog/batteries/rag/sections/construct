@@ -1,1 +1,3 @@
-docs,err:=rag.New(pool,options.access(tenants),models,bucket,jobService.Client);if err!=nil{return err};docs.Register(api);mux.HandleFunc("POST "+docs.Access.Path("/documents"),docs.Upload);river.AddWorker(jobService.Workers,&rag.Worker{Service:docs});river.AddWorker(jobService.Workers,&rag.CleanupWorker{Service:docs})
+embedder:=options.Embedder
+if embedder==nil {embedder=models}
+docs,err:=rag.New(pool,options.access(tenants),embedder,bucket,jobService.Client);if err!=nil{return err};docs.Register(api);mux.HandleFunc("POST "+docs.Access.Path("/documents"),docs.Upload);river.AddWorker(jobService.Workers,&rag.Worker{Service:docs});river.AddWorker(jobService.Workers,&rag.CleanupWorker{Service:docs})

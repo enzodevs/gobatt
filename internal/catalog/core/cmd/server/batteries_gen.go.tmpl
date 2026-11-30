@@ -21,6 +21,8 @@ return nil
 }
 func contracts(api huma.API, options appOptions){@@contracts@@}
 func serveBatteries(ctx context.Context,log *slog.Logger,mux *http.ServeMux,api huma.API,pool *pgxpool.Pool,accounts *auth.Service,tenants tenancy.Service,cfg config.Config,options appOptions)(err error){
+needModels := @@modelneeded@@
+ _ = needModels
 @@construct@@
 if err := registerApp(registries{@@registryvalues@@}); err != nil { return err }
 @@start@@

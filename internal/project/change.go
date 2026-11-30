@@ -32,7 +32,7 @@ func pristine(ctx context.Context, dir string, m Manifest) (map[string][]byte, e
 	if err != nil {
 		return nil, err
 	}
-	files, err := catalog.Render(m.Module, m.App, m.Lockset, order)
+	files, err := catalog.RenderWidth(m.Module, m.App, m.Lockset, order, m.EmbeddingDimensions)
 	if err != nil {
 		return nil, err
 	}
@@ -287,11 +287,11 @@ func dependents(ctx context.Context, dir, name string, m Manifest, remaining []c
 	if err != nil {
 		return err
 	}
-	old, err := catalog.Render(m.Module, m.App, m.Lockset, prev)
+	old, err := catalog.RenderWidth(m.Module, m.App, m.Lockset, prev, m.EmbeddingDimensions)
 	if err != nil {
 		return err
 	}
-	next, err := catalog.Render(m.Module, m.App, m.Lockset, remaining)
+	next, err := catalog.RenderWidth(m.Module, m.App, m.Lockset, remaining, m.EmbeddingDimensions)
 	if err != nil {
 		return err
 	}

@@ -122,7 +122,11 @@ func TestSyntheticSchemaMatchesRelease(t *testing.T) {
 		}
 	}
 	for owner, n := range owners {
-		if n != 1 {
+		want := 1
+		if path.Base(owner) == "rag" {
+			want = 2
+		}
+		if n != want {
 			t.Fatalf("%s: %d migrations", owner, n)
 		}
 	}
@@ -177,5 +181,28 @@ func TestPreviousBatteryRelease(t *testing.T) {
 	}
 	if bytes.Equal(prior["scripts/local-services.py"], current["scripts/local-services.py"]) {
 		t.Fatal("previous release lost its original gate")
+	}
+}
+
+func TestInstallationVectorWidth(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := Resolve(entries, []string{"rag"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := RenderWidth("example.test/portal", "portal", Current, order, 768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, needle := range map[string]string{"internal/ai/models.go": "Dimensions = 768", "internal/db/migrations/rag/00404_rag.sql": "halfvec(768)", "internal/db/migrations/rag/00405_embedding_width.sql": "halfvec(768)"} {
+		if !strings.Contains(string(files[p]), needle) {
+			t.Fatalf("%s missing %s", p, needle)
+		}
+	}
+	if _, err := RenderWidth("example.test/portal", "portal", Current, order, 4001); err == nil {
+		t.Fatal("invalid HNSW halfvec width")
 	}
 }

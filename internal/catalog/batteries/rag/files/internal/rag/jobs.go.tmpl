@@ -19,23 +19,32 @@ import (
 	"gocloud.dev/blob"
 )
 
-func New(pool *pgxpool.Pool, access tenancy.Scope, models *ai.Models, bucket *blob.Bucket, jobs *river.Client[pgx.Tx]) (*Service,error) {
+func New(pool *pgxpool.Pool, access tenancy.Scope, models Embedder, bucket *blob.Bucket, jobs *river.Client[pgx.Tx]) (*Service,error) {
     config,err:=Load()
     if err!=nil {return nil,err}
     if pool==nil || models==nil || bucket==nil || jobs==nil {return nil,errors.New("missing RAG service dependency")}
     return &Service{Pool:pool,Access:access,Q:sqlc.New(pool),Models:models,Bucket:bucket,Jobs:jobs,Tika:config.TikaURL},nil
 }
 
+type Embedder interface{
+ EmbeddingModel() string
+ Embed(context.Context,[]string)([][]float32,error)
+}
+
+// Check the provider contract before indexing or issuing a database query.
+func (s *Service) embed(ctx context.Context,texts []string)([][]float32,error){
+ vectors,err:=s.Models.Embed(ctx,texts);if err!=nil{return nil,err}
+ if len(vectors)!=len(texts){return nil,errors.New("embedding count mismatch")}
+ for _,v:=range vectors {if len(v)!=ai.Dimensions{return nil,errors.New("embedding dimension mismatch")}}
+ return vectors,nil
+}
 type (
-	Service struct {
+ Service struct {
 		Pool    *pgxpool.Pool
 		Q *sqlc.Queries
  Access tenancy.Scope
 		Bucket  *blob.Bucket
-		Models  interface {
-			EmbeddingModel() string
-			Embed(context.Context, []string) ([][]float32, error)
-		}
+		Models Embedder
 		Tika string
 		Jobs *river.Client[pgx.Tx]
 	}
@@ -104,7 +113,7 @@ func (s *Service) index(ctx context.Context, a Args, key string, claim uuid.UUID
 		for i, span := range batch {
 			texts[i] = span.Text
 		}
-		v, e := s.Models.Embed(ctx, texts)
+		v, e := s.embed(ctx, texts)
 		if e != nil {
 			return e
 		}
@@ -135,7 +144,7 @@ const scopedSearch = `WITH scoped AS MATERIALIZED (SELECT concat(c.document_id,'
 var errReindex = errors.New("reindex workspace documents for the configured embedding model and dimension")
 
 func (s *Service) Search(ctx context.Context, workspace uuid.UUID, query string) ([]ai.Source, error) {
-	v, err := s.Models.Embed(ctx, []string{query})
+	v, err := s.embed(ctx, []string{query})
 	if err != nil {
 		return nil, err
 	}

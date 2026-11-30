@@ -2,6 +2,7 @@ package rag
 
 import (
 	"fmt"
+"example.com/stack/internal/db/migrations"
 	"os"
 	"strings"
 	"testing"
@@ -95,4 +96,23 @@ func TestRealPDF(t *testing.T) {
 	if src[start:end] != chunk {
 		t.Fatal("incorrect citation span")
 	}
+}
+
+func TestWidthMigrationRequeuesDocuments(t *testing.T){
+ ctx:=t.Context()
+ tx,err:=database.Begin(ctx);if err!=nil{t.Fatal(err)};defer func(){if err:=tx.Rollback(ctx);err!=nil{t.Error(err)}}()
+ oldWidth:=1;if ai.Dimensions==1 {oldWidth=2}
+ // Use temporary shadow tables so this exercises the shipped migration in isolation.
+ _,err=tx.Exec(ctx,fmt.Sprintf(`CREATE TEMP TABLE documents(workspace_id uuid,id uuid,revision int,status text,claim uuid,lease_until timestamptz,embedding_model text,embedding_dimensions int,CONSTRAINT documents_check CHECK(embedding_dimensions=%d));
+ CREATE TEMP TABLE chunks(embedding halfvec(%d));
+ CREATE TEMP TABLE river_job(kind text,args jsonb,max_attempts int);
+ INSERT INTO documents VALUES(uuidv7(),uuidv7(),7,'ready',NULL,NULL,'previous',%d)`,oldWidth,oldWidth,oldWidth))
+ if err!=nil{t.Fatal(err)}
+ migration,err:=migrations.Files.ReadFile("rag/00405_embedding_width.sql");if err!=nil{t.Fatal(err)}
+ for range 2 {if _,err:=tx.Exec(ctx,string(migration));err!=nil{t.Fatal(err)}}
+ var pending bool;var width,jobs int
+ err=tx.QueryRow(ctx,`SELECT status='pending' AND embedding_model IS NULL,
+ (SELECT atttypmod FROM pg_attribute WHERE attrelid='chunks'::regclass AND attname='embedding'),
+ (SELECT count(*) FROM river_job WHERE kind='document_ingest' AND args->>'revision'='7') FROM documents`).Scan(&pending,&width,&jobs)
+ if err!=nil||!pending||width!=ai.Dimensions||jobs!=1{t.Fatal(pending,width,jobs,err)}
 }

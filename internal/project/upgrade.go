@@ -121,7 +121,7 @@ func upgradeReport(dir string, m Manifest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	old, err := catalog.Render(m.Module, m.App, m.Lockset, order)
+	old, err := catalog.RenderWidth(m.Module, m.App, m.Lockset, order, m.EmbeddingDimensions)
 	if err != nil {
 		return "", err
 	}
@@ -129,7 +129,7 @@ func upgradeReport(dir string, m Manifest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	next, err := catalog.Render(m.Module, m.App, catalog.Current, nextOrder)
+	next, err := catalog.RenderWidth(m.Module, m.App, catalog.Current, nextOrder, m.EmbeddingDimensions)
 	if err != nil {
 		return "", err
 	}

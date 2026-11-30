@@ -22,6 +22,18 @@ var (
 // Render returns the pristine file set for one installation. Base snapshots use
 // these bytes independently of any modifications in a project's working tree.
 func Render(module, app, id string, order []Battery) (map[string][]byte, error) {
+	return RenderWidth(module, app, id, order, DefaultVectorWidth)
+}
+
+const DefaultVectorWidth = 3072
+
+func RenderWidth(module, app, id string, order []Battery, width int) (map[string][]byte, error) {
+	if width == 0 {
+		width = DefaultVectorWidth
+	} // Manifests written before this setting use the original width.
+	if width < 1 || width > 4000 {
+		return nil, errors.New("embedding dimensions must be between 1 and 4000")
+	}
 	lock, err := Lock(id)
 	if err != nil {
 		return nil, err
@@ -35,7 +47,7 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 		return nil, err
 	}
 	sections := map[string]string{
-		"toolkit": Module, "version": lock.Toolkit, "lockset": lock.ID, "toolchain": lock.Go,
+		"dimensions": strconv.Itoa(width), "modelneeded": "true", "toolkit": Module, "version": lock.Toolkit, "lockset": lock.ID, "toolchain": lock.Go,
 		"lint": lock.Modules["github.com/golangci/golangci-lint/v2"], "sqlc": lock.Modules["github.com/sqlc-dev/sqlc"], "vuln": lock.Modules["golang.org/x/vuln"], "nilaway": lock.Modules["go.uber.org/nilaway"],
 		"tika": lock.Images["tika"], "proxy": lock.Images["tika-ingress"], "app": strconv.Quote(app), "postgres": lock.Images["postgres"],
 	}
@@ -98,6 +110,9 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 		if b.Name == "rag" {
 			sections["postgres"] = lock.Images["pgvector"]
 		}
+	}
+	if slices.Contains(names, "rag") && !slices.Contains(names, "chat") {
+		sections["modelneeded"] = "options.Embedder == nil"
 	}
 	// Optional integrations run after both constructors, in either selection order.
 	if slices.Contains(names, "rag") && slices.Contains(names, "chat") {
