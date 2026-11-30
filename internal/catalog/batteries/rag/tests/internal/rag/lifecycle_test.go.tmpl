@@ -56,7 +56,7 @@ func TestUploadOutbox(t *testing.T) {
 	mux.HandleFunc("POST "+route, s.Upload)
 	srv := httptest.NewServer(a.Sessions.LoadAndSave(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := a.Establish(r.Context(), u.ID, u.CredentialEpoch); err != nil {
-			http.Error(w, "test login failed", 500)
+			http.Error(w, "test login failed", http.StatusInternalServerError)
 			return
 		}
 		mux.ServeHTTP(w, r)
