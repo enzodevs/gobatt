@@ -161,3 +161,37 @@ func TestMutationHonorsGitLock(t *testing.T) {
 		t.Fatalf("mutation ignored lock: %v", err)
 	}
 }
+
+func TestIgnoredBatterySourceBlocksPublication(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/ignored", nil); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, ".gitignore"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, e := f.WriteString("\n/internal/jobs/\n")
+	if err := errors.Join(e, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := command(t.Context(), dir, "git", "add", ".gitignore"); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitCommit(t.Context(), dir, "Ignore incoming jobs package"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := clean(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Change(t.Context(), dir, "jobs", true, true, false)
+	if err == nil || !strings.Contains(err.Error(), "internal/jobs/") {
+		t.Fatalf("published ignored package: %v", err)
+	}
+	after, err := clean(t.Context(), dir)
+	if err != nil || after != before {
+		t.Fatal(after, err)
+	}
+}

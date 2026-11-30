@@ -525,9 +525,51 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (su
 		if _, err := command(ctx, stage, "git", "add", "-A"); err != nil {
 			return err
 		}
+		if err := verifyStaged(ctx, stage, next); err != nil {
+			return err
+		}
 		return gitCommit(ctx, stage, msg)
 	})
 	return msg, err
+}
+
+// Check the paths that generation and the gate actually consumed. Git add -A
+// quietly skips an untracked file matched by a project or global ignore rule.
+func verifyStaged(ctx context.Context, dir string, incoming map[string][]byte) error {
+	list, err := command(ctx, dir, "git", "ls-files", "--cached", "-z")
+	if err != nil {
+		return err
+	}
+	tracked := map[string]bool{}
+	for p := range strings.SplitSeq(list, "\x00") {
+		tracked[p] = true
+	}
+	required := []string{"gobatt.toml"}
+	for p := range incoming {
+		required = append(required, p, ".gobatt/base/"+p)
+	}
+	for _, pattern := range []string{"internal/db/sqlc/*.go", "api/*"} {
+		paths, err := fs.Glob(os.DirFS(dir), pattern)
+		if err != nil {
+			return err
+		}
+		required = append(required, paths...)
+	}
+	slices.Sort(required)
+	for _, p := range required {
+		if tracked[p] {
+			continue
+		}
+		_, err := fs.Stat(os.DirFS(dir), p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		return pre(fmt.Errorf("tested file missing from Git index (check ignore rules): %s", p))
+	}
+	return nil
 }
 
 func regenerate(ctx context.Context, dir string) error {
