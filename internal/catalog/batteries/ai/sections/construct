@@ -1,6 +1,0 @@
-var models *ai.Models
-if needModels {
- models,err=ai.New(ctx)
- if err!=nil{return err}
- log.InfoContext(ctx,"model access configured","model",models.DefaultModel())
-}

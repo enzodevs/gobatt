@@ -111,11 +111,11 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 			sections["postgres"] = lock.Images["pgvector"]
 		}
 	}
-	if slices.Contains(names, "ai") {
-		sections["modelneeded"] = "needModels := true"
+	if setup := sections["models"]; setup != "" {
 		if slices.Contains(names, "rag") && !slices.Contains(names, "chat") {
-			sections["modelneeded"] = "needModels := options.Embedder == nil"
+			setup = "if options.Embedder == nil {\n" + setup + "}\n"
 		}
+		sections["models"] = "var models *ai.Models\n" + setup
 	}
 	// Optional integrations run after both constructors, in either selection order.
 	if slices.Contains(names, "rag") && slices.Contains(names, "chat") {
