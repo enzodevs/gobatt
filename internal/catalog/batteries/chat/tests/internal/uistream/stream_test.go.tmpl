@@ -3,6 +3,7 @@ package uistream
 import (
 	"net/http/httptest"
 	"testing"
+ "time"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -30,4 +31,15 @@ func TestWireGoldens(t *testing.T) {
 			}
 		})
 	}
+}
+
+type deadlineWriter struct { *httptest.ResponseRecorder; deadlines []time.Time }
+func (w *deadlineWriter) SetWriteDeadline(d time.Time) error { w.deadlines=append(w.deadlines,d);return nil }
+func TestPerFrameDeadline(t *testing.T) {
+	w:=&deadlineWriter{ResponseRecorder:httptest.NewRecorder()}
+	s:=Open(w)
+	before:=time.Now()
+	if e:=s.Start(Start{MessageID:"message"});e!=nil{t.Fatal(e)}
+	if e:=s.Done();e!=nil{t.Fatal(e)}
+	if len(w.deadlines)!=2 || !w.deadlines[0].After(before) || w.deadlines[0].After(before.Add(10*time.Second)) || w.deadlines[1].Before(w.deadlines[0]) { t.Fatal(w.deadlines) }
 }

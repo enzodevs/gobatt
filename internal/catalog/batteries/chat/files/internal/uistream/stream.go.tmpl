@@ -4,13 +4,14 @@ package uistream
 import (
 	"encoding/json"
 	"fmt"
-	"io"
+	"errors"
+ "time"
 	"net/http"
 )
 
 type Stream struct {
 	w     http.ResponseWriter
-	flush func() error
+	controller *http.ResponseController
 }
 
 func Open(w http.ResponseWriter) *Stream {
@@ -18,7 +19,7 @@ func Open(w http.ResponseWriter) *Stream {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("x-vercel-ai-ui-message-stream", "v1")
-	return &Stream{w, http.NewResponseController(w).Flush}
+	return &Stream{w, http.NewResponseController(w)}
 }
 
 type Frame map[string]any
@@ -32,21 +33,15 @@ func (s *Stream) send(kind string, fields Frame) error {
 	if err != nil {
 		return fmt.Errorf("marshal stream frame: %w", err)
 	}
-	if _, err = fmt.Fprintf(s.w, "data: %s\n\n", b); err != nil {
-		return fmt.Errorf("stream frame: %w", err)
-	}
-	if err := s.flush(); err != nil {
-		return fmt.Errorf("flush stream: %w", err)
-	}
-	return nil
+	return s.write("data: "+string(b)+"\n\n")
 }
 
-func (s *Stream) Done() error {
-	if _, err := io.WriteString(s.w, "data: [DONE]\n\n"); err != nil {
-		return fmt.Errorf("terminate stream: %w", err)
+func (s *Stream) write(frame string) error {
+	if err:=s.controller.SetWriteDeadline(time.Now().Add(5*time.Second)); err!=nil && !errors.Is(err,http.ErrNotSupported) {
+		return fmt.Errorf("stream deadline: %w",err)
 	}
-	if err := s.flush(); err != nil {
-		return fmt.Errorf("flush terminator: %w", err)
-	}
+	if _,err:=fmt.Fprint(s.w,frame); err!=nil {return fmt.Errorf("stream frame: %w",err)}
+	if err:=s.controller.Flush();err!=nil{return fmt.Errorf("flush stream: %w",err)}
 	return nil
 }
+func (s *Stream) Done() error { return s.write("data: [DONE]\n\n") }
