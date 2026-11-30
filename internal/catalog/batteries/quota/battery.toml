@@ -1,0 +1,7 @@
+name = "quota"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "Postgres buckets + cleanup job"
+license = "—"
+requires = ["jobs"]

@@ -1,0 +1,116 @@
+// Package catalog contains the release assets installed into generated projects.
+package catalog
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"slices"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+const (
+	Module  = "github.com/gobatt/gobatt"
+	Version = "0.1.0"
+	Current = "2026.11.1"
+)
+
+//go:embed all:batteries locksets
+var Files embed.FS
+
+type Battery struct {
+	Name      string   `json:"name"`
+	Version   string   `json:"version"`
+	Kind      string   `json:"kind"`
+	Status    string   `json:"status"`
+	Summary   string   `json:"summary"`
+	License   string   `json:"license"`
+	Requires  []string `json:"requires"`
+	Conflicts []string `json:"conflicts,omitempty"`
+}
+type Lockset struct {
+	ID         string
+	Go         string
+	Postgres   string
+	Modules    map[string]string
+	Images     map[string]string
+	Extensions map[string]string
+}
+
+func Lock(id string) (Lockset, error) {
+	var l Lockset
+	data, err := Files.ReadFile("locksets/" + id + ".json")
+	if err != nil {
+		return l, err
+	}
+	err = json.Unmarshal(data, &l)
+	return l, err
+}
+
+func List() ([]Battery, error) {
+	paths, err := fs.Glob(Files, "batteries/*/battery.toml")
+	if err != nil {
+		return nil, err
+	}
+	var result []Battery
+	for _, path := range paths {
+		data, err := Files.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		var b Battery
+		if err := toml.Unmarshal(data, &b); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		result = append(result, b)
+	}
+	return result, nil
+}
+
+// Resolve returns dependencies first and rejects cycles and conflicting selections.
+func Resolve(entries []Battery, names []string) ([]Battery, error) {
+	byName := make(map[string]Battery, len(entries))
+	for _, b := range entries {
+		byName[b.Name] = b
+	}
+	var order []Battery
+	active, done := map[string]bool{}, map[string]bool{}
+	var visit func(string) error
+	visit = func(name string) error {
+		if active[name] {
+			return fmt.Errorf("cyclic requirement: %s", name)
+		}
+		if done[name] {
+			return nil
+		}
+		b, ok := byName[name]
+		if !ok || b.Kind != "code" {
+			return fmt.Errorf("unavailable code battery: %s", name)
+		}
+		active[name] = true
+		for _, dep := range b.Requires {
+			if err := visit(dep); err != nil {
+				return err
+			}
+		}
+		delete(active, name)
+		done[name] = true
+		order = append(order, b)
+		return nil
+	}
+	for _, name := range names {
+		if err := visit(name); err != nil {
+			return nil, err
+		}
+	}
+	for _, b := range order {
+		for _, conflict := range b.Conflicts {
+			if slices.ContainsFunc(order, func(other Battery) bool { return other.Name == conflict }) {
+				return nil, fmt.Errorf("%s conflicts with %s", b.Name, conflict)
+			}
+		}
+	}
+	return order, nil
+}

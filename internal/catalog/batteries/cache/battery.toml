@@ -1,0 +1,7 @@
+name = "cache"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "Otter v2.4.0; valkey-go only for shared invalidation"
+license = "Apache"
+requires = []

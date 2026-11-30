@@ -1,0 +1,7 @@
+name = "pdf"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "Gotenberg 9.10.3 (service)"
+license = "MIT"
+requires = []

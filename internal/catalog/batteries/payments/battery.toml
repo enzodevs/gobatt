@@ -1,0 +1,7 @@
+name = "payments"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "stripe-go v87.2.0; Stripe's own signature verifier; event inbox"
+license = "MIT"
+requires = ["jobs"]

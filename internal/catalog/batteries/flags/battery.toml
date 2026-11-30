@@ -1,0 +1,7 @@
+name = "flags"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "OpenFeature go-sdk v1.20.0 (memprovider)"
+license = "Apache"
+requires = []

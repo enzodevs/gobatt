@@ -1,0 +1,7 @@
+name = "test-plus"
+version = "0.1.0"
+kind = "recipe-only"
+status = "TRIAL"
+summary = "rapid v1.3.0 (property), gremlins (mutation)"
+license = "MPL-2.0/Apache"
+requires = []

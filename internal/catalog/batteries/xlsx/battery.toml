@@ -1,0 +1,7 @@
+name = "xlsx"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "excelize/v2 v2.11.1"
+license = "BSD"
+requires = []

@@ -1,0 +1,7 @@
+name = "money"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "integer minor units + shopspring/decimal v1.6.0"
+license = "MIT"
+requires = []

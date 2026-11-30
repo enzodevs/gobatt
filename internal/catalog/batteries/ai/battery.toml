@@ -1,0 +1,7 @@
+name = "ai"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "Genkit Go v1.14.0 + googlegenai; genai at lockset latest"
+license = "Apache"
+requires = []

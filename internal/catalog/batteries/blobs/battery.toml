@@ -1,0 +1,7 @@
+name = "blobs"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "gocloud.dev v0.49.0 (fileblob local, s3blob prod)"
+license = "Apache"
+requires = []

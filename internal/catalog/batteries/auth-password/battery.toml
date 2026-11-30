@@ -1,0 +1,7 @@
+name = "auth-password"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "x/crypto v0.59.0 Argon2id; verification/recovery mail"
+license = "BSD"
+requires = ["mail"]

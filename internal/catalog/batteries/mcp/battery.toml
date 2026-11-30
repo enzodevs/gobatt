@@ -1,0 +1,7 @@
+name = "mcp"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "modelcontextprotocol/go-sdk v1.8.0"
+license = "Apache/MIT"
+requires = []

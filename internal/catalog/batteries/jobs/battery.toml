@@ -1,0 +1,7 @@
+name = "jobs"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "River v0.51.2 (periodic = best effort)"
+license = "MPL-2.0 (unmodified dep)"
+requires = []

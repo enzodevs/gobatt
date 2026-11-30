@@ -1,0 +1,7 @@
+name = "webhooks"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "standard-webhooks `/libraries` v1.3.0; inbox + delivery tables"
+license = "Apache"
+requires = ["jobs"]

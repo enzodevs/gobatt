@@ -1,0 +1,7 @@
+name = "rag"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "pgvector 0.8.7 + pgvector-go v0.4.1; Tika Server 4.2.0"
+license = "PostgreSQL/MIT/Apache"
+requires = ["ai", "blobs", "jobs"]

@@ -1,0 +1,7 @@
+name = "otel"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "OTel SDK v1.47.0, exporter opt-in"
+license = "Apache"
+requires = []

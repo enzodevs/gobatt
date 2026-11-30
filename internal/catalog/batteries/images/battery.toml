@@ -1,0 +1,7 @@
+name = "images"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "stdlib image; govips TRIAL (CGO)"
+license = "BSD"
+requires = ["blobs"]

@@ -1,0 +1,7 @@
+name = "mail"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "go-mail v0.8.2"
+license = "MIT"
+requires = ["jobs"]

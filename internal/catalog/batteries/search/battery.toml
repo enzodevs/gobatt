@@ -1,0 +1,7 @@
+name = "search"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "Postgres FTS (GIN, websearch_to_tsquery)"
+license = "—"
+requires = []

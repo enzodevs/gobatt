@@ -1,0 +1,7 @@
+name = "realtime"
+version = "0.1.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "stdlib SSE; coder/websocket v1.8.15 for duplex"
+license = "BSD/ISC"
+requires = []

@@ -1,0 +1,7 @@
+name = "sentry"
+version = "0.1.0"
+kind = "recipe-only"
+status = "TRIAL"
+summary = "sentry-go v0.50.0"
+license = "MIT"
+requires = []
