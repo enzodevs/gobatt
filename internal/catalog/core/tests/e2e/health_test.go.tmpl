@@ -62,7 +62,9 @@ func TestHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var schema struct{ Paths map[string]json.RawMessage }
+	var schema struct {
+		Paths map[string]json.RawMessage `json:"paths"`
+	}
 	if err := json.Unmarshal(contract, &schema); err != nil {
 		t.Fatal(err)
 	}

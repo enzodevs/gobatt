@@ -5,6 +5,7 @@ export TMPDIR="${HOME}/.cache/gobatt-tmp" GOWORK=off
 mkdir -p "$TMPDIR"
 go_root=$(go env GOROOT)
 export PATH="$go_root/bin:$PATH"
+cmp .golangci.yml internal/catalog/core/.golangci.yml
 cmp .golangci.yml internal/catalog/core/.guardrails/golangci.yml
 # shellcheck disable=SC2016 # The Go template evaluates $d.
 listed=$(go list -f '{{ $d := .Dir }}{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .TestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}' ./...)

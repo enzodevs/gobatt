@@ -10,9 +10,11 @@ linters:
     # Errors must be handled deliberately (G: Handle errors; U: Error Wrapping) and compared with errors.Is/As
     - errcheck        # unchecked errors, including `_ = f()` (check-blank)
     - errorlint       # == on errors, type switches on errors; %v vs %w is P (U allows either by intent)
+    - nilnil          # pointer, function, interface and channel results need a value or an error
     - nilerr          # returns nil while an err is in hand
     - nilnesserr      # returns a different nil error after checking err
     - errname         # ErrX sentinels, XError types (U)
+    - musttag         # JSON wire names must survive Go field renames
     - errchkjson      # unchecked json.Marshal errors on types that can fail
     # Panics and exits (U: Don't Panic, Exit in Main; U: Handle Type Assertion Failures)
     - forcetypeassert # x.(T) without ok
@@ -27,6 +29,7 @@ linters:
     - containedctx    # context stored in a struct (G)
     - fatcontext
     # Correctness
+    - recvcheck       # use a consistent receiver type for each named type
     - govet
     - staticcheck
     - unused
@@ -54,6 +57,8 @@ linters:
     - nolintlint
     - misspell
   settings:
+    nilnil:
+      checked-types: [ptr, func, iface, chan]
     errcheck:
       check-blank: true
     govet:
