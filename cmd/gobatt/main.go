@@ -23,9 +23,10 @@ const (
 )
 
 type result struct {
-	Code      int               `json:"code"`
-	Summary   string            `json:"summary"`
-	Batteries []catalog.Battery `json:"batteries,omitempty"`
+	Code      int       `json:"code"`
+	Summary   string    `json:"summary,omitempty"`
+	Battery   *detail   `json:"battery,omitempty"`
+	Batteries []listing `json:"batteries,omitempty"`
 }
 
 func execute(ctx context.Context, args []string) result {
@@ -35,6 +36,12 @@ func execute(ctx context.Context, args []string) result {
 	switch args[0] {
 	case "add", "remove", "doctor", "check", "prefetch", "upgrade":
 		return operation(ctx, args)
+	}
+	if args[0] == "show" {
+		if len(args) != 2 {
+			return result{Code: usage, Summary: "usage: `gobatt show <battery>` — see `gobatt list`"}
+		}
+		return browse(args[1:])
 	}
 	if args[0] == "list" {
 		return browse(args[1:])
@@ -47,7 +54,7 @@ func execute(ctx context.Context, args []string) result {
 	}
 	switch args[0] {
 	case "--help", "help", "-h":
-		return result{Summary: "gobatt commands: new, add, remove, list, doctor, check, prefetch, upgrade, version"}
+		return result{Summary: "gobatt commands: new, add, remove, list, show, doctor, check, prefetch, upgrade, version"}
 	case "version", "--version":
 		return result{Summary: "gobatt " + catalog.Version + " · lockset " + catalog.Current}
 	default:
@@ -93,6 +100,9 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 	}
 	var err error
 	if structured {
+		if r.Batteries != nil || r.Battery != nil {
+			r.Summary = ""
+		}
 		err = json.NewEncoder(out).Encode(r)
 	} else {
 		_, err = fmt.Fprintln(out, r.Summary)

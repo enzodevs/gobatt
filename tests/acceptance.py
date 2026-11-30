@@ -444,7 +444,8 @@ def suite(scratch):
 
     for name in batteries:
         assert closure([name]) in covered
-        for other in by_name[name].get("interacts", []):
+        detail = json.loads(run([binary, "show", name, "--json"], scratch))["battery"]
+        for other in detail.get("interacts", []):
             pair = closure([name, other])
             if pair not in covered:
                 pair_app = scratch / ("pair-" + name + "-" + other)

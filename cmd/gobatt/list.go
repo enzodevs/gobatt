@@ -3,12 +3,68 @@ package main
 import (
 	"fmt"
 	"io/fs"
+	"maps"
+	"path"
 	"slices"
 	"strings"
 
 	"github.com/gobatt/gobatt/internal/catalog"
 	"github.com/gobatt/gobatt/internal/project"
 )
+
+type listing struct {
+	Name     string   `json:"name"`
+	Kind     string   `json:"kind"`
+	Status   string   `json:"status"`
+	Requires []string `json:"requires"`
+}
+type detail struct {
+	catalog.Battery
+	Versions map[string]string `json:"moduleVersions,omitempty"`
+	Recipes  []string          `json:"recipes"`
+	Files    []string          `json:"files"`
+}
+
+func show(b catalog.Battery) (result, error) {
+	d := detail{Battery: b, Versions: map[string]string{}, Files: []string{}, Recipes: []string{}}
+	lock, err := catalog.Lock(catalog.Current)
+	if err != nil {
+		return result{}, err
+	}
+	for _, m := range b.Modules {
+		d.Versions[m] = lock.Modules[m]
+	}
+	root := "batteries/" + b.Name
+	err = fs.WalkDir(catalog.Files, root, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		folder, name, _ := strings.Cut(strings.TrimPrefix(p, root+"/"), "/")
+		switch folder {
+		case "files", "tests":
+			d.Files = append(d.Files, strings.TrimSuffix(name, ".tmpl"))
+		case "migrations":
+			d.Files = append(d.Files, path.Join("internal/db/migrations", b.Name, name))
+		case "recipes":
+			d.Recipes = append(d.Recipes, path.Join(".agents/skills/gobatt/recipes", b.Name, name))
+		}
+		return nil
+	})
+	if err != nil {
+		return result{}, err
+	}
+	slices.Sort(d.Files)
+	lines := []string{fmt.Sprintf("%s %s · %s · %s · %s", b.Name, b.Version, b.Kind, b.Status, b.License), b.Summary, "requires: " + strings.Join(b.Requires, ", ")}
+	for _, module := range slices.Sorted(maps.Keys(d.Versions)) {
+		lines = append(lines, module+" "+d.Versions[module])
+	}
+	lines = append(lines, d.Recipes...)
+	lines = append(lines, d.Files...)
+	return result{Summary: strings.Join(lines, "\n"), Battery: &d}, nil
+}
 
 func browse(args []string) result {
 	entries, err := catalog.List()
@@ -30,32 +86,22 @@ func browse(args []string) result {
 		if idx < 0 {
 			return result{Code: usage, Summary: "unexpected catalog name: " + args[0]}
 		}
-		b := entries[idx]
-		paths, err := fs.Glob(catalog.Files, "batteries/"+b.Name+"/recipes/*.md")
-		if err != nil {
-			return result{Code: failed, Summary: err.Error()}
+		r, e := show(entries[idx])
+		if e != nil {
+			return result{Code: failed, Summary: e.Error()}
 		}
-		var lines []string
-		for _, p := range paths {
-			data, e := catalog.Files.ReadFile(p)
-			if e != nil {
-				return result{Code: failed, Summary: e.Error()}
-			}
-			lines = append(lines, string(data))
-		}
-		review, err := catalog.Files.ReadFile("batteries/" + b.Name + "/curation.md")
-		if err != nil {
-			return result{Code: failed, Summary: err.Error()}
-		}
-		return result{Summary: b.Name + " · " + b.Kind + " · " + b.Status + "\n" + strings.Join(lines, "\n") + "\n" + string(review), Batteries: []catalog.Battery{b}}
+		return r
 	}
+	var rows []listing
 	var lines []string
 	for _, b := range entries {
-		state := b.Installation
-		if state != "" {
-			state = " · " + state
+		status := b.Status
+		if b.Installation != "" {
+			status = b.Installation
 		}
-		lines = append(lines, fmt.Sprintf("%-15s %-11s %s%s  requires=%s  %s (%s)", b.Name, b.Kind, b.Status, state, strings.Join(b.Requires, ","), b.Summary, b.License))
+		requires := append([]string{}, b.Requires...)
+		rows = append(rows, listing{b.Name, b.Kind, status, requires})
+		lines = append(lines, fmt.Sprintf("%-15s %-11s %s %s", b.Name, b.Kind, status, strings.Join(requires, ",")))
 	}
-	return result{Summary: strings.Join(lines, "\n"), Batteries: entries}
+	return result{Summary: strings.Join(lines, "\n"), Batteries: rows}
 }

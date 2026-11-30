@@ -20,7 +20,7 @@ func TestCLI(t *testing.T) {
 			t.Fatalf("%q exit %d", tc.args, got)
 		}
 		var r result
-		if err := json.Unmarshal(out.Bytes(), &r); err != nil || !strings.Contains(r.Summary, tc.want) || r.Code != tc.code {
+		if err := json.Unmarshal(out.Bytes(), &r); err != nil || !strings.Contains(out.String(), tc.want) || r.Code != tc.code {
 			t.Fatalf("%q: %s", tc.args, &out)
 		}
 	}
@@ -46,6 +46,31 @@ func TestActionableCommandErrors(t *testing.T) {
 		}
 		if args == "add jobs" && !strings.Contains(diagnostics.String(), "no gobatt.toml") {
 			t.Fatal(&diagnostics)
+		}
+	}
+}
+
+func TestListBudgetAndShowDetails(t *testing.T) {
+	var out bytes.Buffer
+	if run(t.Context(), []string{"list", "--json"}, &out, &out) != 0 || out.Len() > 3000 {
+		t.Fatalf("list response: %d bytes", out.Len())
+	}
+	var list struct{ Batteries []map[string]json.RawMessage }
+	if err := json.Unmarshal(out.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range list.Batteries {
+		if len(row) != 4 || row["name"] == nil || row["kind"] == nil || row["status"] == nil || row["requires"] == nil {
+			t.Fatal(row)
+		}
+	}
+	out.Reset()
+	if run(t.Context(), []string{"show", "chat", "--json"}, &out, &out) != 0 {
+		t.Fatal(&out)
+	}
+	for _, want := range []string{"license", "version", "recipes", "files", "internal/chat/service.go"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatal(want, &out)
 		}
 	}
 }
