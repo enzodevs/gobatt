@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/gobatt/gobatt/internal/catalog"
@@ -54,7 +55,7 @@ func execute(ctx context.Context, args []string) result {
 	}
 }
 
-func run(ctx context.Context, args []string, out io.Writer) int {
+func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 	var inputs []string
 	structured := false
 	for _, arg := range args {
@@ -65,6 +66,31 @@ func run(ctx context.Context, args []string, out io.Writer) int {
 		}
 	}
 	r := execute(ctx, inputs)
+	if r.Code != ok {
+		cmd := ""
+		if len(inputs) > 0 {
+			cmd = inputs[0]
+		}
+		fix := "see `gobatt help`"
+		switch cmd {
+		case "add", "remove", "show", "list":
+			fix = "see `gobatt list`"
+		case "new":
+			fix = "run `gobatt new <dir> --module <path>`"
+		case "check", "doctor":
+			fix = "review the findings and run `gobatt doctor`"
+		case "upgrade":
+			fix = "run `gobatt upgrade --check`"
+		case "prefetch":
+			fix = "check connectivity and run `gobatt prefetch`"
+		}
+		if !strings.Contains(r.Summary, "`") {
+			r.Summary = strings.TrimSpace(r.Summary) + " — " + fix
+		}
+		if !structured {
+			out = diagnostics
+		}
+	}
 	var err error
 	if structured {
 		err = json.NewEncoder(out).Encode(r)
@@ -79,7 +105,7 @@ func run(ctx context.Context, args []string, out io.Writer) int {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Stdout)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code) //nolint:forbidigo // The CLI exposes command status to the calling process.
 }

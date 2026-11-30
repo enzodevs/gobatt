@@ -2,12 +2,24 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 
 	"github.com/gobatt/gobatt/internal/project"
 )
+
+func missingProject() bool {
+	_, err := os.Stat("gobatt.toml")
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+func outsideProject() result {
+	return result{Code: usage, Summary: "not a gobatt project (no gobatt.toml): run `gobatt new <dir> --module <path>` or cd into a project"}
+}
 
 func operation(ctx context.Context, args []string) result {
 	var summary string
@@ -21,10 +33,16 @@ func operation(ctx context.Context, args []string) result {
 		if len(args) > 2 || (mode != "" && mode != "--continue" && mode != "--abort" && mode != "--check") {
 			return result{Code: usage, Summary: "usage: gobatt upgrade [--check|--continue|--abort]"}
 		}
+		if missingProject() {
+			return outsideProject()
+		}
 		summary, err = project.Upgrade(ctx, ".", mode)
 	case "check", "doctor", "prefetch":
 		if len(args) != 1 {
 			return result{Code: usage, Summary: "unexpected arguments"}
+		}
+		if args[0] != "prefetch" && missingProject() {
+			return outsideProject()
 		}
 		switch args[0] {
 		case "check":
@@ -38,7 +56,7 @@ func operation(ctx context.Context, args []string) result {
 		}
 	case "add", "remove":
 		if len(args) < 2 {
-			return result{Code: usage, Summary: "specify a battery"}
+			return result{Code: usage, Summary: "usage: gobatt " + args[0] + " <battery> — see `gobatt list`"}
 		}
 		f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		f.SetOutput(io.Discard)
@@ -52,7 +70,7 @@ func operation(ctx context.Context, args []string) result {
 		params := args[2:]
 		if name == "--drop-data" || name == "--force-red" {
 			if len(args) < 3 {
-				return result{Code: usage, Summary: "specify a battery"}
+				return result{Code: usage, Summary: "usage: gobatt " + args[0] + " <battery> — see `gobatt list`"}
 			}
 			name = args[2]
 			params = append([]string{args[1]}, args[3:]...)
@@ -62,6 +80,9 @@ func operation(ctx context.Context, args []string) result {
 		}
 		if f.NArg() != 0 {
 			return result{Code: usage, Summary: "expected one battery"}
+		}
+		if missingProject() {
+			return outsideProject()
 		}
 		summary, err = project.Change(ctx, ".", name, args[0] == "add", force, drop)
 	default:
