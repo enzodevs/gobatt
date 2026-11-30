@@ -263,6 +263,9 @@ func exposeConflicts(ctx context.Context, dir, stage string, conflicts []string)
 		return pre(errors.New("project changed during upgrade"))
 	}
 	state := upgradeState{Head: head, Paths: strings.Split(strings.TrimSuffix(paths, "\x00"), "\x00"), Conflicts: conflicts}
+	state.Paths = append(state.Paths, conflicts...)
+	slices.Sort(state.Paths)
+	state.Paths = slices.Compact(state.Paths)
 	if err := gitCommit(ctx, stage, "Pending upgrade conflicts"); err != nil {
 		return err
 	}
@@ -363,6 +366,9 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 	}
 	for _, p := range state.Conflicts {
 		data, e := fs.ReadFile(os.DirFS(dir), p)
+		if errors.Is(e, fs.ErrNotExist) {
+			continue
+		}
 		if e != nil {
 			return "", e
 		}

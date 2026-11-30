@@ -175,13 +175,22 @@ func reconcile(ctx context.Context, dir string, next map[string][]byte) ([]strin
 		return nil, err
 	}
 	var conflicts []string
-	for p := range base {
+	for _, p := range slices.Sorted(maps.Keys(base)) {
 		if _, ok := next[p]; ok {
 			continue
 		}
 		if !strings.HasPrefix(p, "internal/db/migrations/") {
-			if err := removeFile(dir, p); err != nil {
-				return nil, err
+			local, e := fs.ReadFile(os.DirFS(dir), p)
+			switch {
+			case errors.Is(e, fs.ErrNotExist):
+			case e != nil:
+				return nil, e
+			case !bytes.Equal(local, base[p]):
+				conflicts = append(conflicts, p)
+			default:
+				if err := removeFile(dir, p); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if err := removeFile(dir, ".gobatt/base/"+p); err != nil {

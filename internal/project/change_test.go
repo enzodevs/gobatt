@@ -91,3 +91,20 @@ func TestManifestRecordsOffCatalogDrift(t *testing.T) {
 		t.Fatal(recorded.Drift)
 	}
 }
+
+func TestUpstreamRenameKeepsEditedSourceForResolution(t *testing.T) {
+	dir := t.TempDir()
+	for p, data := range map[string]string{"old.txt": "owner's edit", ".gobatt/base/old.txt": "original"} {
+		if err := write(dir, p, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conflicts, err := reconcile(t.Context(), dir, map[string][]byte{"new.txt": []byte("original")})
+	if err != nil || !slices.Equal(conflicts, []string{"old.txt"}) {
+		t.Fatalf("rename conflict: %v %v", conflicts, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "old.txt"))
+	if err != nil || string(data) != "owner's edit" {
+		t.Fatal(string(data), err)
+	}
+}
