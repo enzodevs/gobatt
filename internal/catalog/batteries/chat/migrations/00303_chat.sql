@@ -23,6 +23,7 @@ CREATE TABLE turns (
  UNIQUE(workspace_id,conversation_id,user_id,submission)
 );
 CREATE UNIQUE INDEX turns_active ON turns(workspace_id,conversation_id) WHERE state IN ('running','pending');
+CREATE INDEX turns_running_age ON turns(started_at) WHERE state='running';
 CREATE INDEX turns_meter ON turns(workspace_id,started_at);
 CREATE TABLE messages (
  seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

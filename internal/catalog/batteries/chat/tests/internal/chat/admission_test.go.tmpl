@@ -205,3 +205,13 @@ func TestDecisionAtPublication(t *testing.T) {
 		t.Fatal("approval never published")
 	}
 }
+
+func TestExpiredTurnReconciliation(t *testing.T) {
+	ctx,s,p,user:=fixture(t)
+	stale:=turn{s:s,input:request{Workspace:p.Workspace,ID:p.Conversation,RequestID:"same",Model:"fake"},user:user,id:uuid.New()}
+	if e:=stale.reserve(ctx,"first");e!=nil{t.Fatal(e)}
+	if _,e:=database.Exec(ctx,"UPDATE turns SET started_at=now()-interval '3 minutes' WHERE id=$1",stale.id);e!=nil{t.Fatal(e)}
+	if e:=stale.reserve(ctx,"retry");!errors.Is(e,errBusy){t.Fatal(e)}
+	var state string
+	if e:=database.QueryRow(ctx,"SELECT state FROM turns WHERE id=$1",stale.id).Scan(&state);e!=nil || state!="interrupted"{t.Fatal("stale turn survived retry",state,e)}
+}
