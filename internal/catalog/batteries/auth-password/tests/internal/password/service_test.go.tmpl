@@ -90,7 +90,8 @@ func TestAccountLifecycle(t *testing.T) {
 		return b
 	}
 	credentials := `{"email":"alice@example.test","password":"some-test-password"}`
-	call("/api/auth/register", credentials, 200)
+	call("/api/auth/resend-verification","{}",401)
+ call("/api/auth/register", credentials, 200)
 	call("/api/auth/login", credentials, 200)
 	var acct struct {
 		ID uuid.UUID `json:"id"`
@@ -98,6 +99,12 @@ func TestAccountLifecycle(t *testing.T) {
 	if err := json.Unmarshal(call("/api/auth/me", "", 200), &acct); err != nil {
 		t.Fatal(err)
 	}
+	call("/api/auth/resend-verification","{}",429)
+	if _,err:=pool.Exec(t.Context(),"UPDATE password_credentials SET verify_requested_at=now()-interval '21 minutes' WHERE user_id=$1",acct.ID);err!=nil{t.Fatal(err)}
+	call("/api/auth/resend-verification","{}",204)
+	call("/api/auth/resend-verification","{}",429)
+	var verifyJobs int
+	if err:=pool.QueryRow(t.Context(),"SELECT count(*) FROM river_job WHERE kind='account_email' AND args->>'purpose'='verify' AND args->>'user'=$1",acct.ID.String()).Scan(&verifyJobs);err!=nil || verifyJobs!=2 {t.Fatal(verifyJobs,err)}
 	var spaces []tenancy.Workspace
 	if err := json.Unmarshal(call("/api/workspaces", "", 200), &spaces); err != nil || len(spaces) != 1 {
 		t.Fatalf("workspaces: %v %v", spaces, err)
@@ -162,6 +169,7 @@ func TestAccountLifecycle(t *testing.T) {
 	count(0)
 	call("/api/auth/me", "", 401)
 	call("/api/auth/login", `{"email":"alice@example.test","password":"new-test-password"}`, 200)
-	call("/api/auth/logout", "{}", 204)
+	call("/api/auth/resend-verification","{}",409)
+ call("/api/auth/logout", "{}", 204)
 	call("/api/auth/me", "", 401)
 }
