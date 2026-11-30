@@ -359,3 +359,47 @@ done
 		t.Fatalf("formatter overwrote adopter hook: %q %v", got, err)
 	}
 }
+
+func TestAdopterSchemaLifecycle(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/schema", nil); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"internal/db/migrations/app", "internal/db/queries/app"}
+	for _, path := range paths {
+		if tracked, err := command(t.Context(), dir, "git", "ls-files", "--", path); err != nil || tracked == "" {
+			t.Fatalf("fresh scaffold must track %s: %v", path, err)
+		}
+		if err := write(dir, path+"/1000000_bookmarks.sql", []byte("-- product SQL\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := command(t.Context(), dir, "git", "add", "--", paths[0], paths[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitCommit(t.Context(), dir, "Add adopter SQL"); err != nil {
+		t.Fatal(err)
+	}
+	for _, adding := range []bool{true, false} {
+		if _, err := Change(t.Context(), dir, "auth-password", adding, false, false); err != nil {
+			t.Fatal(err)
+		}
+		config, err := os.ReadFile(filepath.Join(dir, "sqlc.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range paths {
+			if !strings.Contains(string(config), path+"/*.sql") {
+				t.Fatalf("missing %s in sqlc.yaml", path)
+			}
+			diff, err := command(t.Context(), dir, "git", "diff", "HEAD^", "HEAD", "--", path)
+			if err != nil || diff != "" {
+				t.Fatal(diff, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".gobatt", "base", path)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("adopter directory entered the base: %s (%v)", path, err)
+			}
+		}
+	}
+}

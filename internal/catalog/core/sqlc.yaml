@@ -2,9 +2,9 @@ version: '2'
 sql:
   - engine: postgresql
     schema:
-@@schemas@@
+@@schemas@@      - internal/db/migrations/app/*.sql
     queries:
-@@queries@@
+@@queries@@      - internal/db/queries/app/*.sql
     gen:
       go:
         package: sqlc

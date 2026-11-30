@@ -325,6 +325,12 @@ func NewWithWidth(ctx context.Context, target, mod string, names []string, width
 			return "", err
 		}
 	}
+	// Git needs a tracked file to carry each empty product directory into clones.
+	for _, kind := range []string{"migrations", "queries"} {
+		if err := write(stage, "internal/db/"+kind+"/app/.gitkeep", nil); err != nil {
+			return "", err
+		}
+	}
 	if err := saveManifest(stage, m); err != nil {
 		return "", err
 	}

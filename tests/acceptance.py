@@ -337,7 +337,16 @@ def migration_collision(core, scratch):
     out = run(["go", "run", "./cmd/migrate"], app, want=1,
               env={"DATABASE_URL": "postgres://localhost:1/missing?connect_timeout=1"})
     assert "core/00001_accounts.sql" in out and "retired/1_owner.sql" in out, out
-    print("duplicate migration in retained directory: rejected", flush=True)
+    retained.unlink()
+    for owner, version in [("app", 999999), ("core", 1000000)]:
+        path = app / f"internal/db/migrations/{owner}/{version}_range.sql"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("-- +goose Up\nSELECT 1;\n")
+        out = run(["go", "run", "./cmd/migrate"], app, want=1,
+                  env={"DATABASE_URL": "postgres://localhost:1/missing?connect_timeout=1"})
+        assert path.name in out and "1000000" in out, out
+        path.unlink()
+    print("duplicate migration and reserved ID violations: rejected", flush=True)
 
 
 def dotenv_gate(core):

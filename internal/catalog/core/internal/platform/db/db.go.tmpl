@@ -2,36 +2,52 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"path"
 
 	"example.com/stack/internal/db/migrations"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
-	"io/fs"
-@@dbimports@@
 	"github.com/pressly/goose/v3"
-"github.com/pressly/goose/v3/lock"
-	
-	
+	"github.com/pressly/goose/v3/lock"
+	@@dbimports@@
 )
 
+const firstAppID = 1_000_000
+
 func validateMigrationIDs(files fs.FS) error {
- paths,err:=fs.Glob(files,"*/*.sql")
- if err!=nil{return err}
- seen:=make(map[int64]string,len(paths))
- for _,path:=range paths{
- id,err:=goose.NumericComponent(path)
- if err!=nil{return fmt.Errorf("migration %s: %w",path,err)}
- if prior,ok:=seen[id];ok{return fmt.Errorf("duplicate migration ID %d: %s and %s",id,prior,path)}
- seen[id]=path
- }
- return nil
+	paths, err := fs.Glob(files, "*/*.sql")
+	if err != nil {
+		return err
+	}
+	seen := make(map[int64]string, len(paths))
+	for _, name := range paths {
+		id, err := goose.NumericComponent(name)
+		if err != nil {
+			return fmt.Errorf("migration %s: %w", name, err)
+		}
+		if prior, ok := seen[id]; ok {
+			return fmt.Errorf("duplicate migration ID %d: %s and %s", id, prior, name)
+		}
+		if path.Dir(name) == "app" && id < firstAppID {
+			return fmt.Errorf("migration %s: app IDs start at %d", name, firstAppID)
+		}
+		if path.Dir(name) != "app" && id >= firstAppID {
+			return fmt.Errorf("migration %s: IDs from %d are reserved for app", name, firstAppID)
+		}
+		seen[id] = name
+	}
+	return nil
 }
 
 // Migrate bootstraps the extension before any connection requests vector codecs.
 func Migrate(ctx context.Context, url string) (err error) {
-	if err:=validateMigrationIDs(migrations.Files);err!=nil{return err}
- pool, err := pgxpool.New(ctx, url)
+	if err := validateMigrationIDs(migrations.Files); err != nil {
+		return err
+	}
+	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
 		return fmt.Errorf("migration pool: %w", err)
 	}
@@ -42,16 +58,37 @@ func Migrate(ctx context.Context, url string) (err error) {
 			err = fmt.Errorf("close migration handle: %w", e)
 		}
 	}()
- locker,err:=lock.NewPostgresSessionLocker();if err!=nil{return err}
- for _, name := range []string{@@migrationdirs@@} {
- dir, e := fs.Sub(migrations.Files,name)
- if e!=nil{return e}
- provider,e:=goose.NewProvider(goose.DialectPostgres,sqlDB,dir,goose.WithAllowOutofOrder(true),goose.WithSessionLocker(locker))
- if e!=nil{return fmt.Errorf("migration provider %s: %w",name,e)}
- if _,e=provider.Up(ctx);e!=nil{return fmt.Errorf("migrate %s: %w",name,e)}
- }
- @@dbmigrate@@
-	return nil
+	locker, err := lock.NewPostgresSessionLocker()
+	if err != nil {
+		return err
+	}
+	migrateOwner := func(name string) error {
+		dir, e := fs.Sub(migrations.Files, name)
+		if e != nil {
+			return e
+		}
+		provider, e := goose.NewProvider(goose.DialectPostgres, sqlDB, dir, goose.WithAllowOutofOrder(true), goose.WithSessionLocker(locker))
+		if e != nil {
+			return fmt.Errorf("migration provider %s: %w", name, e)
+		}
+		if _, e = provider.Up(ctx); e != nil {
+			return fmt.Errorf("migrate %s: %w", name, e)
+		}
+		return nil
+	}
+	for _, name := range []string{@@migrationdirs@@} {
+		if err := migrateOwner(name); err != nil {
+			return err
+		}
+	}
+	@@dbmigrate@@
+	// The embed pattern includes app only after the adopter adds a SQL migration.
+	if _, err := fs.Stat(migrations.Files, "app"); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return migrateOwner("app")
 }
 
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
