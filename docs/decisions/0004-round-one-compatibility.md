@@ -7,3 +7,7 @@ Older projects must pass their original trusted gate integrity check before an u
 An existing AI installation retains chat on upgrade. Goose keeps the original migration numbers and their contents. Migration 312 preserves populated notes and instructions in legacy tables for application-owned recipes. Empty installations finish without either table. Existing sessions must sign in again to obtain a hashed token and a per-session database grant.
 
 The pinned SCS constructor starts a memory cleanup worker before allowing store replacement. The server constructs one manager with an explicit cookie, codec and error handler. Its database store uses a cancellable expiry job so shutdown can respect a deadline.
+
+## Pre-release schema baseline
+
+The pre-release cleanup supersedes the migration and legacy-data policy above. Append-only migration history starts at the first published v0.1.0 tag. The current catalog and the synthetic upgrade fixture start with one migration per schema-owning component. The fixture differs by its lockset pins and password-policy overlay. A developer with an earlier disposable database can recreate it. A developer keeping data needs an application-specific conversion before running the squashed baseline against it.

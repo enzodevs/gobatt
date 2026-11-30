@@ -17,7 +17,7 @@ UPDATE turns SET incomplete=$3, usage=$4,state=$5 WHERE workspace_id=$1 AND id=$
 -- name: RequireApproval :exec
 INSERT INTO approvals(id,workspace_id,conversation_id,user_id,tool_call_id,input,message_id,model_ref,tool_name) VALUES($1,$2,$3,$4,$5,$6,sqlc.arg(message_id)::uuid,sqlc.arg(model_ref)::text,sqlc.arg(tool_name)::text);
 -- name: Decide :one
-UPDATE approvals SET approved=sqlc.arg(decision)::boolean WHERE workspace_id=$1 AND user_id=$2 AND conversation_id=$3 AND id=$4 AND tool_call_id=$5 AND approved IS NULL RETURNING tool_name,input,coalesce(message_id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS message_id,model_ref;
+UPDATE approvals SET approved=sqlc.arg(decision)::boolean WHERE workspace_id=$1 AND user_id=$2 AND conversation_id=$3 AND id=$4 AND tool_call_id=$5 AND approved IS NULL RETURNING tool_name,input,message_id,model_ref;
 -- name: LockDecisionMember :one
 SELECT user_id FROM memberships WHERE workspace_id=$1 AND user_id=$2 FOR SHARE;
 -- name: LockAssistant :one

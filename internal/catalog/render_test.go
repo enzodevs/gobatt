@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"path"
 	"strings"
 	"testing"
 )
@@ -83,6 +84,46 @@ func TestOptionalDocumentSearch(t *testing.T) {
 			}
 		} else if hook < strings.Index(src, "docs,err:=rag.New") || hook < strings.Index(src, "chatService:=chat.Service") {
 			t.Fatal("hook precedes a constructor")
+		}
+	}
+}
+
+func TestSyntheticSchemaMatchesRelease(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, b := range entries {
+		if b.Kind == "code" {
+			names = append(names, b.Name)
+		}
+	}
+	order, err := Resolve(entries, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := Render("example.test/app", "app", Current, order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := Render("example.test/app", "app", "2026.10.0", order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := map[string]int{}
+	for p, data := range release {
+		if !strings.HasPrefix(p, "internal/db/migrations/") || !strings.HasSuffix(p, ".sql") {
+			continue
+		}
+		owners[path.Dir(p)]++
+		if !bytes.Equal(data, fixture[p]) {
+			t.Fatal("fixture schema differs:", p)
+		}
+	}
+	for owner, n := range owners {
+		if n != 1 {
+			t.Fatalf("%s: %d migrations", owner, n)
 		}
 	}
 }

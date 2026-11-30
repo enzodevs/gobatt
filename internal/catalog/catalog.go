@@ -54,9 +54,6 @@ func Lock(id string) (Lockset, error) {
 }
 
 func releaseFiles(id string) (fs.FS, error) {
-	if id == "2026.10.0" {
-		id = "2026.11.1"
-	}
 	if id != "2026.11.1" && id != "2026.11.2" {
 		return Files, nil
 	}

@@ -173,6 +173,10 @@ func merge(ctx context.Context, p string, base, local, next []byte) (merged []by
 }
 
 func reconcile(ctx context.Context, dir string, next map[string][]byte) ([]string, error) {
+	return reconcileFiles(ctx, dir, next, true)
+}
+
+func reconcileFiles(ctx context.Context, dir string, next map[string][]byte, retainMigrations bool) ([]string, error) {
 	base, err := snapshot(dir)
 	if err != nil {
 		return nil, err
@@ -182,7 +186,7 @@ func reconcile(ctx context.Context, dir string, next map[string][]byte) ([]strin
 		if _, ok := next[p]; ok {
 			continue
 		}
-		if !strings.HasPrefix(p, "internal/db/migrations/") {
+		if !retainMigrations || !strings.HasPrefix(p, "internal/db/migrations/") {
 			local, e := fs.ReadFile(os.DirFS(dir), p)
 			switch {
 			case errors.Is(e, fs.ErrNotExist):

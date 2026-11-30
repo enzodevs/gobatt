@@ -195,6 +195,7 @@ func Upgrade(ctx context.Context, dir, mode string) (summary string, err error) 
 	if err := integrity(dir, m); err != nil {
 		return "", err
 	}
+	squash := m.Lockset == "2026.11.1" || m.Lockset == "2026.11.2"
 	m = upgradedManifest(m)
 	err = isolated(ctx, dir, head, func(stage, temp string) error {
 		fresh := filepath.Join(temp, "pristine")
@@ -205,7 +206,7 @@ func Upgrade(ctx context.Context, dir, mode string) (summary string, err error) 
 		if err != nil {
 			return err
 		}
-		conflicts, err := reconcile(ctx, stage, next)
+		conflicts, err := reconcileFiles(ctx, stage, next, !squash)
 		if err != nil {
 			return err
 		}

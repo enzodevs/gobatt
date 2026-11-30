@@ -44,14 +44,14 @@ func fixture(t *testing.T) (context.Context, *Service, ConversationPath, uuid.UU
 	if e != nil {
 		t.Fatal(e)
 	}
-	w, e := q.CreateWorkspace(ctx, "demo")
+	w, e := q.CreateWorkspace(ctx, "scope fixture")
 	if e != nil {
 		t.Fatal(e)
 	}
 	if e := q.AddMember(ctx, sqlc.AddMemberParams{UserID: u.ID, WorkspaceID: w.ID}); e != nil {
 		t.Fatal(e)
 	}
-	c, e := q.CreateConversation(ctx, sqlc.CreateConversationParams{WorkspaceID: w.ID, Title: "demo"})
+	c, e := q.CreateConversation(ctx, sqlc.CreateConversationParams{WorkspaceID: w.ID, Title: "scope fixture"})
 	if e != nil {
 		t.Fatal(e)
 	}
