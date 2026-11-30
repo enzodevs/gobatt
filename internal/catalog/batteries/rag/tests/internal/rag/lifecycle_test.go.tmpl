@@ -137,4 +137,13 @@ func TestUploadOutbox(t *testing.T) {
 		}
 	}
 	call("POST", base+"?title=overquota", 429)
+	key := uuid.NewString()
+	if e := b.WriteAll(ctx,key,[]byte("published"),nil); e != nil { t.Fatal(e) }
+	if _,e := database.Exec(ctx,"INSERT INTO blob_reservations VALUES($1,$2,9,'infinity')",w.ID,key); e != nil { t.Fatal(e) }
+	if _,e := database.Exec(ctx,"INSERT INTO documents(workspace_id,id,title,blob_key) VALUES($1,uuidv7(),'cascade',$2)",w.ID,key); e != nil { t.Fatal(e) }
+	if _,e := database.Exec(ctx,"DELETE FROM workspaces WHERE id=$1",w.ID); e != nil { t.Fatal(e) }
+	var queued bool
+	if e := database.QueryRow(ctx,"SELECT EXISTS(SELECT FROM river_job WHERE kind='blob_cleanup' AND args->>'key'=$1 AND args->>'workspace'=$2)",key,w.ID.String()).Scan(&queued); e != nil || !queued { t.Fatal("missing cascade cleanup",e) }
+	if e := cw.Work(ctx,&river.Job[CleanupArgs]{Args:CleanupArgs{w.ID,key}}); e != nil { t.Fatal(e) }
+	if exists,e := b.Exists(ctx,key); exists || e != nil { t.Fatal("cascade retained blob",e) }
 }

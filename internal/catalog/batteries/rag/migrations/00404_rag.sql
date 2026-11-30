@@ -8,5 +8,21 @@ CREATE INDEX chunks_cosine ON chunks USING hnsw(embedding halfvec_cosine_ops);
 CREATE TABLE blob_reservations(workspace_id uuid NOT NULL,key text PRIMARY KEY,charge bigint NOT NULL CHECK(charge>=0),expires timestamptz NOT NULL);
 CREATE INDEX reservations_by_workspace ON blob_reservations(workspace_id);
 
+-- +goose StatementBegin
+CREATE FUNCTION enqueue_document_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ UPDATE blob_reservations SET expires=now() WHERE workspace_id=OLD.workspace_id AND key=OLD.blob_key;
+ IF FOUND THEN
+  INSERT INTO river_job(kind,args,max_attempts)
+  VALUES ('blob_cleanup',jsonb_build_object('workspace',OLD.workspace_id,'key',OLD.blob_key),25);
+ END IF;
+ RETURN NULL;
+END;
+$$;
+-- +goose StatementEnd
+CREATE TRIGGER cleanup_deleted_document AFTER DELETE ON documents
+FOR EACH ROW EXECUTE FUNCTION enqueue_document_cleanup();
+
 -- +goose Down
 DROP TABLE blob_reservations, chunks, documents;
+DROP FUNCTION enqueue_document_cleanup();

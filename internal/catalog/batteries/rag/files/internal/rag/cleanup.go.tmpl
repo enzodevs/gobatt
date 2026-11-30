@@ -75,15 +75,6 @@ func (s *Service) reserveUpload(ctx context.Context, a CleanupArgs) error {
 }
 
 func (s *Service) remove(ctx context.Context, in sqlc.DeleteDocumentParams) error {
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		key, e := sqlc.New(tx).DeleteDocument(ctx, in)
-		if e != nil {
-			return e
-		}
-		if _, e := tx.Exec(ctx, "UPDATE blob_reservations SET expires=now() WHERE workspace_id=$1 AND key=$2", in.WorkspaceID, key); e != nil {
-			return e
-		}
-		_, e = s.Jobs.InsertTx(ctx, tx, CleanupArgs{in.WorkspaceID, key}, nil)
-		return e
-	})
+	_,err := sqlc.New(s.Pool).DeleteDocument(ctx,in)
+ return err
 }
