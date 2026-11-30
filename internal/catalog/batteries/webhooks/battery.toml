@@ -11,5 +11,5 @@ modules = ["github.com/standard-webhooks/standard-webhooks/libraries"]
 extensions = []
 compose = ""
 env = ["WEBHOOK_SECRET", "WEBHOOK_WORKSPACE_ID", "WEBHOOK_DELIVERY_URL", "WEBHOOK_DELIVERY_SECRET"]
-managed_blocks = ["env", "required"]
+managed_blocks = ["agents", "env", "required"]
 e2e = ["TestSignedInbox"]

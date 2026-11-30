@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -86,12 +87,63 @@ func removeFile(dir, p string) (err error) {
 	return nil
 }
 
+var managedBlock = regexp.MustCompile(`(?m)^# gobatt:begin ([a-z0-9-]+)\n(?:[^\n]*\n)*?# gobatt:end ([a-z0-9-]+)\n`)
+
+// If only battery blocks changed upstream, preserve the owner's surrounding
+// text byte for byte. Edits inside a changed block still use the three-way merge.
+func mergeBlocks(base, local, incoming []byte) ([]byte, bool) {
+	old := managedBlock.FindAllSubmatch(base, -1)
+	if len(old) == 0 || !bytes.Equal(managedBlock.ReplaceAll(base, nil), managedBlock.ReplaceAll(incoming, nil)) {
+		return nil, false
+	}
+	blocks := map[string][]byte{}
+	next := managedBlock.FindAllSubmatch(incoming, -1)
+	for _, b := range next {
+		if !bytes.Equal(b[1], b[2]) || blocks[string(b[1])] != nil {
+			return nil, false
+		}
+		blocks[string(b[1])] = b[0]
+	}
+	result := bytes.Clone(local)
+	for _, b := range old {
+		name := string(b[1])
+		if !bytes.Equal(b[1], b[2]) {
+			return nil, false
+		}
+		replacement := blocks[name]
+		delete(blocks, name)
+		if bytes.Equal(b[0], replacement) {
+			continue
+		}
+		if bytes.Count(result, b[0]) != 1 {
+			return nil, false
+		}
+		result = bytes.Replace(result, b[0], replacement, 1)
+	}
+	for _, b := range next {
+		if blocks[string(b[1])] == nil {
+			continue
+		}
+		if bytes.Contains(result, append([]byte("# gobatt:begin "), b[1]...)) {
+			return nil, false
+		}
+		if len(result) > 0 && result[len(result)-1] != '\n' {
+			result = append(result, '\n')
+		}
+		result = append(result, b[0]...)
+	}
+	return result, true
+}
+
 func merge(ctx context.Context, p string, base, local, next []byte) (merged []byte, conflicts bool, err error) {
 	if bytes.Equal(local, base) || bytes.Equal(local, next) {
 		return next, false, nil
 	}
 	if bytes.Equal(next, base) {
 		return local, false, nil
+	}
+	if merged, ok := mergeBlocks(base, local, next); ok {
+		return merged, false, nil
 	}
 	temp, err := os.MkdirTemp("", "gobatt-merge-")
 	if err != nil {
@@ -306,25 +358,7 @@ func isolated(ctx context.Context, dir string, fn func(string, string) error) (e
 	if err != nil {
 		return err
 	}
-	temp, err := os.MkdirTemp("", "gobatt-change-")
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
-	stage := filepath.Join(temp, "project")
-	if _, err := command(ctx, dir, "git", "worktree", "add", "-q", "--detach", stage, before); err != nil {
-		return err
-	}
-	defer func() {
-		cleanup := context.WithoutCancel(ctx)
-		services := stopServices(cleanup, stage)
-		_, e := command(cleanup, dir, "git", "worktree", "remove", "--force", stage)
-		err = errors.Join(err, services, e)
-	}()
-	if err := fn(stage, temp); err != nil {
-		return err
-	}
-	head, err := clean(ctx, stage)
+	head, err := prepareChange(ctx, dir, before, fn)
 	if err != nil {
 		return err
 	}
@@ -337,6 +371,28 @@ func isolated(ctx context.Context, dir string, fn func(string, string) error) (e
 	}
 	_, err = command(ctx, dir, "git", "merge", "--ff-only", head)
 	return err
+}
+
+func prepareChange(ctx context.Context, dir, before string, fn func(string, string) error) (head string, err error) {
+	temp, err := os.MkdirTemp("", "gobatt-change-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
+	stage := filepath.Join(temp, "project")
+	if _, err := command(ctx, dir, "git", "worktree", "add", "-q", "--detach", stage, before); err != nil {
+		return "", err
+	}
+	defer func() {
+		cleanup := context.WithoutCancel(ctx)
+		services := stopServices(cleanup, stage)
+		_, e := command(cleanup, dir, "git", "worktree", "remove", "--force", stage)
+		err = errors.Join(err, services, e)
+	}()
+	if err := fn(stage, temp); err != nil {
+		return "", err
+	}
+	return clean(ctx, stage)
 }
 
 func setupTest(ctx context.Context, dir string) error {
@@ -369,6 +425,13 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (st
 
 	if err := updateSelection(ctx, dir, name, adding, force, &m); err != nil {
 		return "", err
+	}
+	order, err := ordered(m)
+	if err != nil {
+		return "", err
+	}
+	if err := offlineReady(ctx, m.Lockset, order); err != nil {
+		return "", pre(err)
 	}
 	msg := "Remove " + name
 	if adding {
@@ -409,16 +472,16 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (st
 				return err
 			}
 		}
-		if err := saveManifest(stage, m); err != nil {
-			return err
-		}
 		if err := regenerate(ctx, stage); err != nil {
 			return err
 		}
 		if err := setupTest(ctx, stage); err != nil {
 			return err
 		}
-		if err := gate(ctx, stage); err != nil {
+		if err := saveDrift(stage, m); err != nil {
+			return err
+		}
+		if err := Check(ctx, stage); err != nil {
 			return err
 		}
 		if _, err := command(ctx, stage, "git", "add", "-A"); err != nil {

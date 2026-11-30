@@ -18,7 +18,7 @@ func TestGroundedSynthesisAndClock(t *testing.T) {
 	if _, e = groundedHistory(nil); e == nil {
 		t.Fatal("incomplete transcript accepted")
 	}
-	m := New(t.Context(), Config{Fake: true})
+	m := NewModels(t.Context(), Config{Fake: true})
 	stamp, e := m.RunTool(t.Context(), "current_time", map[string]any{})
 	if e != nil {
 		t.Fatal(e)

@@ -70,5 +70,10 @@
     "echo.parts.json": "222f68cd79c04afa81724f9490274c54611d5e4561ee8d31047056d9a35461c7",
     "echo.sse": "b2fec2f5f088d53216e90075006996b780bca8ae4e63a1064fc63fb04d3979dd"
   },
-  "synthetic": true
+  "synthetic": true,
+  "toolkit": "0.1.0",
+  "services": {
+    "gotenberg": "gotenberg/gotenberg:9.10.3",
+    "postgis": "postgis/postgis:18-3.7"
+  }
 }

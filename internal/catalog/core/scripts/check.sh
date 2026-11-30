@@ -54,8 +54,8 @@ else step suppress fail; echo "  search error: $other" | head -3; fi
 # NilAway: nil flows the compiler accepts (unchecked map/return/field reads). Production
 # code only; it has no suppression syntax, so guard the value (v, ok := m[k]; if v == nil).
 # Built per Go version: a binary from an older toolchain cannot load newer standard library source.
-nilaway_bin="${XDG_CACHE_HOME:-$HOME/.cache}/gobatt/nilaway-v0.0.0-20261130002130-cadf3902e013-$(go env GOVERSION)"
-if [ -x "$nilaway_bin/nilaway" ] || GOBIN="$nilaway_bin" go install go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261130002130-cadf3902e013; then
+nilaway_bin="${XDG_CACHE_HOME:-$HOME/.cache}/gobatt/nilaway-@@nilaway@@-$(go env GOVERSION)"
+if [ -x "$nilaway_bin/nilaway" ] || GOBIN="$nilaway_bin" go install go.uber.org/nilaway/cmd/nilaway@@@nilaway@@; then
   out="$("$nilaway_bin/nilaway" -pretty-print=false -test=false -include-pkgs="$(go list -m)" ./... 2>&1)"; rc=$?
 else out="could not install nilaway"; rc=1; fi
 if [ $rc -eq 0 ]; then step nilaway pass

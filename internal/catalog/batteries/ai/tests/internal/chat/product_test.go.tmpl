@@ -47,7 +47,7 @@ func TestProductRoutes(t *testing.T) {
 
 func TestReplaceAndMeter(t *testing.T) {
 	ctx, s, p, _ := fixture(t)
-	s.Models = ai.New(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
+	s.Models = ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
 	if _, e := s.Tenants.Q.RenameChat(ctx, sqlc.RenameChatParams{WorkspaceID: p.Workspace, ID: p.Conversation, Title: "New conversation"}); e != nil {
 		t.Fatal(e)
 	}

@@ -60,7 +60,7 @@ func TestRealPDF(t *testing.T) {
 	if tika == "" {
 		tika = "http://127.0.0.1:9998"
 	}
-	svc := Service{Pool: database, Tenants: tenancy.Service{Q: q}, Models: ai.New(ctx, ai.Config{Fake: true}), Tika: tika, Bucket: b}
+	svc := Service{Pool: database, Tenants: tenancy.Service{Q: q}, Models: ai.NewModels(ctx, ai.Config{Fake: true}), Tika: tika, Bucket: b}
 	worker := Worker{Service: &svc}
 	job := &river.Job[Args]{Args: Args{w.ID, d.ID, 1}}
 	for range 2 {

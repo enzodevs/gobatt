@@ -11,5 +11,5 @@ modules = ["github.com/wneessen/go-mail"]
 extensions = []
 compose = ""
 env = ["DEV_MAIL_DIR", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM"]
-managed_blocks = ["env"]
+managed_blocks = ["agents", "env", "required"]
 e2e = ["TestDevelopmentMailbox"]

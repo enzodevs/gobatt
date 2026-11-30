@@ -63,7 +63,16 @@ func DefineScoped[I, O any](g *genkit.Genkit, name, description string, run func
 	})
 }
 func (m *Models) Approval(name string) (Action, bool) { a, ok := m.actions[name]; return a, ok }
-func New(ctx context.Context, c Config) *Models {
+func New(ctx context.Context) (*Models, error) {
+    config, err := Load()
+    if err != nil { return nil, err }
+    return NewModels(ctx,config), nil
+}
+
+func (m *Models) DefaultModel() string { return m.config.Model }
+
+// NewModels binds explicitly configured model and tool implementations.
+func NewModels(ctx context.Context, c Config) *Models {
 	var opts []genkit.GenkitOption
 	if !c.Fake {
 		opts = append(opts, genkit.WithPlugins(&googlegenai.GoogleAI{APIKey: c.Key}))

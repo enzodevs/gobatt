@@ -62,7 +62,7 @@ func TestDeleteWhileEmbedding(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	m := pausedEmbed{make(chan struct{}), make(chan struct{}), ai.New(ctx, ai.Config{Fake: true})}
+	m := pausedEmbed{make(chan struct{}), make(chan struct{}), ai.NewModels(ctx, ai.Config{Fake: true})}
 	tika := os.Getenv("TIKA_URL")
 	if tika == "" {
 		tika = "http://127.0.0.1:9998"
@@ -93,7 +93,7 @@ func TestDeleteWhileEmbedding(t *testing.T) {
 func TestSkewedRecall(t *testing.T) {
 	ctx := t.Context()
 	q := sqlc.New(database)
-	models := ai.New(ctx, ai.Config{Fake: true})
+	models := ai.NewModels(ctx, ai.Config{Fake: true})
 	vs, e := models.Embed(ctx, []string{"near", "distant"})
 	if e != nil {
 		t.Fatal(e)

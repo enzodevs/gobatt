@@ -1,5 +1,5 @@
 # gobatt:begin core
-FROM golang:1.27.4 AS build
+FROM golang:@@toolchain@@ AS build
 WORKDIR /src
 COPY . .
 RUN CGO_ENABLED=0 go build -o /server ./cmd/server && CGO_ENABLED=0 go build -o /migrate ./cmd/migrate

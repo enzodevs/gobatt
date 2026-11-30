@@ -6,18 +6,20 @@ mkdir -p "$TMPDIR"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 (cd "$root" && go build -o "$scratch/gobatt" ./cmd/gobatt)
-"$scratch/gobatt" new "$scratch/app" --module example.test/upgrade
+# Build a fixture CLI from the same release source, selecting the embedded
+# historical lockset. All base files, checksums and module pins come from it.
+git clone -q --local "$root" "$scratch/old-source"
+git -C "$root" diff --binary HEAD >"$scratch/candidate.patch"
+if [[ -s "$scratch/candidate.patch" ]]; then git -C "$scratch/old-source" apply "$scratch/candidate.patch"; fi
+python3 - "$scratch/old-source/internal/catalog/catalog.go" <<'PYFIXTURE'
+from pathlib import Path
+import re,sys
+p=Path(sys.argv[1]);p.write_text(re.sub(r'(Current\s*=\s*")[^"]+', r'\g<1>2026.10.0',p.read_text()))
+PYFIXTURE
+(cd "$scratch/old-source" && go build -o "$scratch/previous" ./cmd/gobatt)
+"$scratch/previous" new "$scratch/app" --module example.test/upgrade
 cd "$scratch/app"
 path=internal/password/password.go
-base=.gobatt/base/$path
-cp "$root/internal/catalog/locksets/2026.10.0/overlays/$path.tmpl" "$path"
-golangci-lint fmt "$path"
-cp "$path" "$base"
-python3 - <<'PY'
-from pathlib import Path
-p=Path('gobatt.toml');p.write_text(p.read_text().replace('2026.11.1','2026.10.0'))
-PY
-git add . && git -c user.name=acceptance -c user.email=test@localhost commit -qm 'Synthetic earlier release'
 git clone -q --local . "$scratch/conflict"
 echo '// Application-owned password policy documentation.' >>"$path"
 git add . && git -c user.name=acceptance -c user.email=test@localhost commit -qm 'Document password policy locally'
@@ -34,7 +36,8 @@ PY
 git add . && git -c user.name=acceptance -c user.email=test@localhost commit -qm 'Edit shared policy line'
 head=$(git rev-parse HEAD)
 for action in abort continue; do
-  rc=0; "$scratch/gobatt" upgrade || rc=$?
+  rc=0
+  "$scratch/gobatt" upgrade || rc=$?
   test "$rc" = 4
   rg '^<<<<<<< ' "$path"
   if [[ $action == abort ]]; then
@@ -45,8 +48,23 @@ for action in abort continue; do
     git show "HEAD:$path" >"$path"
     "$scratch/gobatt" upgrade --continue
     rg -F 'Owner lockset policy' "$path"
-    rg '2026.11.1' gobatt.toml
+    test "$(git show HEAD:gobatt.toml | awk '/^lockset =/ {print $3}')" != "'2026.10.0'"
     test -z "$(git status --porcelain)"
   fi
 done
+if [[ -n ${GOBATT_PREVIOUS_LOCKSET:-} && $GOBATT_PREVIOUS_LOCKSET != '2026.10.0' ]]; then
+  python3 - "$scratch/old-source/internal/catalog/catalog.go" "$GOBATT_PREVIOUS_LOCKSET" <<'PYFIXTURE'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]);p.write_text(p.read_text().replace('"2026.10.0"', '"'+sys.argv[2]+'"',1))
+PYFIXTURE
+  (cd "$scratch/old-source" && go build -o "$scratch/previous" ./cmd/gobatt)
+  "$scratch/previous" new "$scratch/prior" --module example.test/prior
+  cd "$scratch/prior"
+  echo '// Application-owned password policy documentation.' >>"$path"
+  git add "$path" && git -c user.name=acceptance -c user.email=test@localhost commit -qm 'Extend previous release'
+  "$scratch/gobatt" upgrade
+  rg 'Application-owned' "$path"
+  test -z "$(git status --porcelain)"
+fi
 echo 'Upgrade acceptance passed'

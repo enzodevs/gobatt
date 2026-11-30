@@ -172,6 +172,13 @@ func finishUpgrade(ctx context.Context, dir string) error {
 	if err := setupTest(ctx, dir); err != nil {
 		return err
 	}
+	m, err := load(dir)
+	if err != nil {
+		return err
+	}
+	if err := saveDrift(dir, m); err != nil {
+		return err
+	}
 	if err := Check(ctx, dir); err != nil {
 		return err
 	}

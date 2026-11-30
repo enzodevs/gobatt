@@ -19,7 +19,7 @@ func TestDisplayHistory(t *testing.T) {
 	for _, name := range []string{"show_chart", "show_table", "show_comparison", "show_steps", "show_callout", "render_ui", "chart and card", "invalid chart", "grounded table"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, s, p, _ := fixture(t)
-			s.Models = ai.New(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
+			s.Models = ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
 			prompt := name
 			force := name == "grounded table"
 			if force {

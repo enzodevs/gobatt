@@ -10,7 +10,7 @@ import (
 )
 
 func TestWorkspaceToolScope(t *testing.T) {
-	m := New(t.Context(), Config{Fake: true})
+	m := NewModels(t.Context(), Config{Fake: true})
 	a, b := uuid.New(), uuid.New()
 	rows := map[uuid.UUID]string{a: "first private row", b: "second private row"}
 	scope := Scope{Search: func(_ context.Context, w uuid.UUID, query string) ([]Source, error) {
@@ -39,7 +39,7 @@ func TestWorkspaceToolScope(t *testing.T) {
 }
 
 func TestFakeEmbeddingAndAllowlist(t *testing.T) {
-	m := New(t.Context(), Config{Fake: true, Models: []string{"ok"}})
+	m := NewModels(t.Context(), Config{Fake: true, Models: []string{"ok"}})
 	v, e := m.Embed(t.Context(), []string{"one", "one", "two"})
 	if e != nil || len(v) != 3 || len(v[0]) != Dimensions || !slices.Equal(v[0], v[1]) || slices.Equal(v[1], v[2]) {
 		t.Fatal("fake embedding mismatch", e)

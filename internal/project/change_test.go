@@ -3,8 +3,11 @@ package project
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/gobatt/gobatt/internal/catalog"
 )
 
 func TestThreeWay(t *testing.T) {
@@ -47,5 +50,44 @@ func TestReconcilePreservesUsersAndData(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "internal", "one", "code.go")); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestBatteryBlocksPreserveAdjacentUserText(t *testing.T) {
+	core := "# gobatt:begin core\nsetting\n# gobatt:end core\n"
+	extra := "# gobatt:begin jobs\nqueue\n# gobatt:end jobs\n"
+	owner := "# Owner instructions\n"
+	for _, tc := range []struct{ base, local, next, want string }{
+		{core, core + owner, core + extra, core + owner + extra},
+		{core + extra, core + owner + extra, core, core + owner},
+	} {
+		got, conflict, err := merge(t.Context(), "AGENTS.md", []byte(tc.base), []byte(tc.local), []byte(tc.next))
+		if err != nil || conflict || string(got) != tc.want {
+			t.Fatalf("got %q conflict=%t err=%v", got, conflict, err)
+		}
+	}
+}
+
+func TestManifestRecordsOffCatalogDrift(t *testing.T) {
+	dir := t.TempDir()
+	const base = "module example.test/app\n\ngo 1.27.4\n\nrequire example.test/curated v1.0.0\n"
+	const local = "module example.test/app\n\ngo 1.27.4\n\nrequire (\nexample.test/curated v1.2.0\nexample.test/extra v1.0.0\n)\nreplace example.test/extra => ./extra\n"
+	if err := write(dir, ".gobatt/base/go.mod", []byte(base)); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, "go.mod", []byte(local)); err != nil {
+		t.Fatal(err)
+	}
+	m := Manifest{Module: "example.test/app", App: "app", Version: catalog.Version, Lockset: catalog.Current}
+	if err := saveDrift(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"untested drift: example.test/curated v1.2.0 (base v1.0.0)", "untested drift: example.test/extra v1.0.0 (base )", "untested drift: replace example.test/extra with ./extra "}
+	if !slices.Equal(recorded.Drift, want) {
+		t.Fatal(recorded.Drift)
 	}
 }

@@ -70,6 +70,13 @@ func integrity(dir string, m Manifest) error {
 			return &Error{Code: 3, Err: fmt.Errorf("trusted gate file changed: %s", path)}
 		}
 	}
+	recorded, err := fs.ReadFile(os.DirFS(dir), ".guardrails/SHA256SUMS")
+	if err != nil {
+		return err
+	}
+	if string(recorded) != string(files[".guardrails/SHA256SUMS"]) {
+		return &Error{Code: 3, Err: errors.New("trusted gate checksum inventory changed")}
+	}
 	return nil
 }
 
@@ -100,8 +107,20 @@ func drift(dir string, m Manifest) ([]string, error) {
 			diffs = append(diffs, fmt.Sprintf("untested drift: %s %s (base %s)", r.Mod.Path, r.Mod.Version, v))
 		}
 	}
+	for _, r := range current.Replace {
+		diffs = append(diffs, fmt.Sprintf("untested drift: replace %s with %s %s", r.Old.Path, r.New.Path, r.New.Version))
+	}
 	slices.Sort(diffs)
 	return diffs, nil
+}
+
+func saveDrift(dir string, m Manifest) error {
+	diffs, err := drift(dir, m)
+	if err != nil {
+		return err
+	}
+	m.Drift = diffs
+	return saveManifest(dir, m)
 }
 
 func readMod(dir, path string) (*modfile.File, error) {
@@ -155,15 +174,34 @@ func Doctor(ctx context.Context, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err = command(ctx, dir, "scripts/vuln.sh"); err != nil {
+	// govulncheck runs Go subprocesses. Use the toolchain selected by this
+	// project's go.mod even when the host go executable is an older launcher.
+	goRoot, err := command(ctx, dir, "go", "env", "GOROOT")
+	if err != nil {
+		return "", pre(err)
+	}
+	toolPath := filepath.Join(goRoot, "bin") + string(os.PathListSeparator) + os.Getenv("PATH")
+	if _, err = command(ctx, dir, "env", "PATH="+toolPath, "scripts/vuln.sh"); err != nil {
 		return "", &Error{Code: 3, Err: err}
+	}
+	if mod.Module == nil || mod.Module.Mod.Path != m.Module {
+		return "", pre(errors.New("manifest module disagrees with go.mod"))
 	}
 	date, err := time.Parse("2006.01", strings.Join(strings.Split(m.Lockset, ".")[:2], "."))
 	if err != nil {
 		return "", err
 	}
 	summary := fmt.Sprintf("go%s · lockset %s (%d days from release month) · gate integrity verified · no called vulnerabilities", l.Go, m.Lockset, int(time.Since(date).Hours()/24))
-	return strings.Join(append([]string{summary}, diffs...), "\n"), nil
+	names := slices.Clone(m.Installed)
+	slices.Sort(names)
+	label := "combination outside the published acceptance matrix"
+	for _, row := range l.Matrix {
+		if slices.Equal(row, names) {
+			label = "combination verified by the published acceptance matrix"
+			break
+		}
+	}
+	return strings.Join(append([]string{summary, label}, diffs...), "\n"), nil
 }
 
 func Check(ctx context.Context, dir string) error {
@@ -182,8 +220,13 @@ func Prefetch(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	dir, err := os.MkdirTemp("", "gobatt-prefetch-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
 	for _, m := range slices.Sorted(maps.Keys(l.Modules)) {
-		if _, err := command(ctx, "", "go", "mod", "download", m+"@"+l.Modules[m]); err != nil {
+		if _, err := command(ctx, dir, "go", "mod", "download", m+"@"+l.Modules[m]); err != nil {
 			return err
 		}
 	}
@@ -192,11 +235,19 @@ func Prefetch(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	dir, err := os.MkdirTemp("", "gobatt-prefetch-")
-	if err != nil {
+
+	for _, ext := range []string{"mod", "sum"} {
+		graph, err := catalog.Files.ReadFile("locksets/" + l.ID + "/graph." + ext)
+		if err != nil {
+			return err
+		}
+		if err := write(dir, "go."+ext, graph); err != nil {
+			return err
+		}
+	}
+	if _, err := command(ctx, dir, "go", "mod", "download", "all"); err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
 	for _, src := range []string{"core/tools/schema", "batteries/ai/files/tools/reducer"} {
 		for _, p := range []string{"package.json", "pnpm-lock.yaml"} {
 			data, e := catalog.Files.ReadFile(src + "/" + p)
@@ -213,6 +264,14 @@ func Prefetch(ctx context.Context) (err error) {
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
+		return err
+	}
+	nilaway := l.Modules["go.uber.org/nilaway"]
+	binaryDir := filepath.Join(cache, "gobatt", "nilaway-"+nilaway+"-go"+l.Go)
+	if err := os.MkdirAll(binaryDir, 0o750); err != nil {
+		return err
+	}
+	if _, err := command(ctx, dir, "env", "GOBIN="+binaryDir, "GOTOOLCHAIN=go"+l.Go, "go", "install", "go.uber.org/nilaway/cmd/nilaway@"+nilaway); err != nil {
 		return err
 	}
 	if _, err := command(ctx, dir, "curl", "--fail", "--silent", "--show-error", "--location", "https://vuln.go.dev/vulndb.zip", "--output", "vulndb.zip"); err != nil {

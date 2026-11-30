@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gobatt/gobatt/internal/catalog"
 )
 
 func TestUpgradeResolution(t *testing.T) {
@@ -26,6 +28,15 @@ func TestUpgradeResolution(t *testing.T) {
 	files, err := pristine(t.Context(), t.TempDir(), m)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Start from the full earlier release, including its trusted gate.
+	for path, data := range files {
+		if err := write(dir, path, data); err != nil {
+			t.Fatal(err)
+		}
+		if err := write(dir, ".gobatt/base/"+path, data); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const owned = "internal/password/password.go"
 	original := string(files[owned])
@@ -74,7 +85,7 @@ func TestUpgradeResolution(t *testing.T) {
 			t.Fatal(err)
 		}
 		m, err = load(dir)
-		if err != nil || m.Lockset != "2026.11.1" {
+		if err != nil || m.Lockset != catalog.Current {
 			t.Fatal(m, err)
 		}
 		if _, err := pending(t.Context(), dir); !errors.Is(err, fs.ErrNotExist) {

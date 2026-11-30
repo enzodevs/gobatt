@@ -2,6 +2,7 @@ package rag
 
 import (
 	"context"
+"example.com/stack/internal/platform/ids"
 	"errors"
 	"io"
 	"log/slog"
@@ -86,7 +87,7 @@ func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid title", http.StatusBadRequest)
 		return
 	}
-	id := uuid.New()
+	id,err:=ids.New();if err!=nil{http.Error(w,"document unavailable",http.StatusInternalServerError);return}
 	key := wid.String() + "/" + uuid.NewString()
 	if e := http.NewResponseController(w).SetReadDeadline(time.Now().Add(45 * time.Second)); e != nil {
 		http.Error(w, "upload deadline unavailable", http.StatusServiceUnavailable)

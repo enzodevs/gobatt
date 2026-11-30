@@ -1,0 +1,13 @@
+// Package ids allocates time-ordered IDs before a row can be inserted.
+package ids
+
+import (
+ v7 "github.com/gofrs/uuid/v5"
+ "github.com/google/uuid"
+)
+
+// New returns a UUIDv7 in the representation used by sqlc's pgx bindings.
+func New() (uuid.UUID, error) {
+ value, err := v7.NewV7()
+ return uuid.UUID(value), err
+}

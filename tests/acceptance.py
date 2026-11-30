@@ -1,0 +1,426 @@
+"""Exercise the installed command against real disposable Go repositories."""
+
+import concurrent.futures
+import contextlib
+import json
+import os
+from pathlib import Path
+import shutil
+import re
+import subprocess
+import tempfile
+import time
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = Path.home() / ".cache" / "gobatt-tmp"
+CACHE.mkdir(parents=True, exist_ok=True)
+os.environ["TMPDIR"] = str(CACHE)
+tempfile.tempdir = str(CACHE)
+for key in (
+    "COMPOSE_PROJECT_NAME",
+    "COMPOSE_FILE",
+    "POSTGRES_PORT",
+    "TIKA_PORT",
+    "GEMINI_API_KEY",
+    "GEMINI_API_KEY_FILE",
+    "GOBATT_POSTGRES_PORT",
+    "GOBATT_TIKA_PORT",
+):
+    os.environ.pop(key, None)
+os.environ["AI_FAKE"] = "1"
+
+
+def run(args, cwd, want=0, env=None):
+    result = subprocess.run(
+        list(map(str, args)),
+        cwd=cwd,
+        env=os.environ | (env or {}),
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    if result.returncode != want:
+        raise RuntimeError(
+            f"{cwd}: {args} returned {result.returncode}, expected {want}\n{result.stdout}"
+        )
+    return result.stdout.strip()
+
+
+def commit(cwd, msg):
+    run(["git", "add", "."], cwd)
+    run(
+        [
+            "git",
+            "-c",
+            "user.name=acceptance",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-qm",
+            msg,
+        ],
+        cwd,
+    )
+
+
+def status(cwd):
+    assert run(["git", "status", "--porcelain"], cwd) == ""
+    return run(["git", "rev-parse", "HEAD"], cwd), (cwd / "go.mod").read_bytes()
+
+
+def stop(cwd):
+    if (cwd / ".env").exists():
+        run(["docker", "compose", "down", "--volumes", "--remove-orphans"], cwd)
+
+
+@contextlib.contextmanager
+def services(cwd):
+    try:
+        if (cwd / ".env").exists():
+            run(["docker", "compose", "up", "-d", "--wait"], cwd)
+        else:
+            run(["python3", "scripts/local-services.py"], cwd)
+            run(["docker", "compose", "up", "-d", "--wait"], cwd)
+        yield
+    finally:
+        stop(cwd)
+
+
+def shell(cwd, script):
+    return run(
+        ["bash", "-ec", "set -a; source .env.example; source .env; set +a; " + script],
+        cwd,
+    )
+
+
+def clone(src, dest):
+    run(["git", "clone", "--quiet", "--local", src, dest], src)
+    return dest
+
+
+def new(binary, dest, extra, env=None, limited=True):
+    start = time.monotonic()
+    out = run(
+        [binary, "new", dest, "--module", "example.test/acceptance", *extra, "--json"],
+        ROOT,
+        env=env,
+    )
+    sec = time.monotonic() - start
+    assert json.loads(out)["code"] == 0 and status(dest)[0]
+    if limited:
+        assert sec <= 180, f"warm generation exceeded 180 seconds: {sec:.1f}"
+    print(f"new {' '.join(extra)}: {sec:.1f}s", flush=True)
+    return sec
+
+
+def selection(app):
+    return tuple(
+        sorted(tomllib.loads((app / "gobatt.toml").read_text()).get("installed") or [])
+    )
+
+
+def lifecycle(binary, core, battery):
+    with tempfile.TemporaryDirectory(prefix="gobatt-cycle-") as tmp:
+        app = clone(core, Path(tmp) / "app")
+        run([binary, "add", battery], app)
+        status(app)
+        covered = selection(app)
+        if battery == "auth-password":
+            assert "required by" in run([binary, "remove", "mail"], app, want=2)
+        run([binary, "remove", battery], app)
+        status(app)
+        assert battery in (app / "gobatt.toml").read_text()
+        print(f"add/remove {battery}: passed", flush=True)
+        return [covered, selection(app)]
+
+
+def probes(binary, all_app, batteries):
+    # Each mutation gets a clean checkout. Use the candidate's real gate, and
+    # independently require the named regression test to fail on that mutation.
+    for battery in batteries + ["nilaway"]:
+        with tempfile.TemporaryDirectory(prefix="gobatt-probe-") as tmp:
+            app = clone(all_app, Path(tmp) / "app")
+            for folder in ["schema", "reducer"]:
+                run(
+                    [
+                        "pnpm",
+                        "--dir",
+                        "tools/" + folder,
+                        "install",
+                        "--frozen-lockfile",
+                    ],
+                    app,
+                )
+            with services(app):
+                if battery == "nilaway":
+                    p = app / "internal/platform/httpx/nilprobe.go"
+                    p.write_text(
+                        'package httpx\n\nfunc nilProbe(m map[string]*int) int { return *m["absent"] }\n'
+                    )
+                else:
+                    probe = json.loads(
+                        (
+                            ROOT
+                            / "internal/catalog/batteries"
+                            / battery
+                            / "probes/regression.json"
+                        ).read_text()
+                    )
+                    p = app / probe["path"]
+                    src = p.read_text()
+                    assert src.count(probe["old"]) == 1, (battery, probe["old"])
+                    p.write_text(src.replace(probe["old"], probe["new"]))
+                    out = run(
+                        [
+                            "bash",
+                            "-ec",
+                            'set -a; source .env; set +a; go test -count=1 -run "$1" "$2"',
+                            "probe",
+                            probe["test"],
+                            "./" + str(p.parent.relative_to(app)),
+                        ],
+                        app,
+                        want=1,
+                    )
+                    assert "--- FAIL: " + probe["test"] in out, out
+                    if battery == "ai":
+                        assert "corrupt" in out and (
+                            "pinned reducer:" in out or "persisted parts differ" in out
+                        ), out
+                out = run(["scripts/check.sh", "fast"], app, want=1)
+                assert (
+                    "nilaway      fail" if battery == "nilaway" else "test         fail"
+                ) in out, out
+                print(f"defect {battery}: rejected", flush=True)
+
+
+def restore(binary, core, scratch):
+    app = clone(core, scratch / "rollback")
+    before = status(app)
+    shim = scratch / "failure-bin"
+    shim.mkdir()
+    (shim / "govulncheck").write_text(
+        '#!/bin/sh\nif test -d internal/password; then echo planted-candidate-failure;exit 1;fi\nexec "$REAL_SCAN" "$@"\n'
+    )
+    (shim / "govulncheck").chmod(0o700)
+    out = run(
+        [binary, "add", "auth-password"],
+        app,
+        want=3,
+        env={
+            "REAL_SCAN": shutil.which("govulncheck"),
+            "PATH": str(shim) + os.pathsep + os.environ["PATH"],
+        },
+    )
+    assert "planted-candidate-failure" in out and status(app) == before
+    print("candidate rollback: passed", flush=True)
+
+
+def data(binary, core, scratch):
+    app = clone(core, scratch / "rows")
+    run([binary, "add", "webhooks"], app)
+    with services(app):
+        shell(app, "go run ./cmd/migrate")
+
+        def query(sql):
+            return run(
+                [
+                    "docker",
+                    "compose",
+                    "exec",
+                    "-T",
+                    "postgres",
+                    "psql",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-U",
+                    "app",
+                    "-d",
+                    "app",
+                    "-Atc",
+                    sql,
+                ],
+                app,
+            )
+
+        wid = query("SELECT uuidv7()")
+        query(
+            f"INSERT INTO workspaces(id,name) VALUES('{wid}','retain'); INSERT INTO webhook_events(workspace_id,event_id,kind,payload) VALUES('{wid}','retained','test','test')"
+        )
+        run([binary, "remove", "--drop-data", "webhooks"], app)
+        assert (app / ".gobatt/review/webhooks-down.sql").is_file()
+        assert (
+            query("SELECT count(*) FROM webhook_events WHERE event_id='retained'")
+            == "1"
+        )
+        run([binary, "add", "webhooks"], app)
+        shell(app, "go run ./cmd/migrate")
+        assert (
+            query("SELECT count(*) FROM webhook_events WHERE event_id='retained'")
+            == "1"
+        )
+        assert (
+            query(
+                "SELECT count(*) FROM goose_db_version WHERE version_id=501 AND is_applied"
+            )
+            == "1"
+        )
+        path = app / "cmd/server/consumer.go"
+        path.write_text(
+            'package main\n\nimport _ "example.test/acceptance/internal/webhooks"\n'
+        )
+        commit(app, "Off-battery consumer")
+        assert "consumer.go" in run([binary, "remove", "webhooks"], app, want=2)
+    print("migration resume, retained row and external consumer: passed", flush=True)
+
+
+def doctor(binary, core, scratch):
+    app = clone(core, scratch / "health")
+    assert "gate integrity verified" in run([binary, "doctor"], app)
+    p = app / "scripts/check.sh"
+    p.write_text(p.read_text() + "\n# changed\n")
+    sums = app / ".guardrails/SHA256SUMS"
+    import hashlib
+
+    sums.write_text(
+        "".join(
+            f"{hashlib.sha256((app / path).read_bytes()).hexdigest()}  {path}\n"
+            for path in [
+                line.split("  ", 1)[1] for line in sums.read_text().splitlines()
+            ]
+        )
+    )
+    assert "scripts/check.sh" in run([binary, "doctor"], app, want=3)
+    run(["git", "restore", "."], app)
+    p = app / "go.mod"
+    p.write_text(re.sub(r"(?m)^go [0-9.]+$", "go 1.26.3", p.read_text()))
+    assert "toolchain mismatch" in run([binary, "doctor"], app, want=2)
+    run(["git", "restore", "."], app)
+    p = app / "gobatt.toml"
+    p.write_text(
+        re.sub(r"(?m)^gobatt_version = .*", "gobatt_version = '9.0.0'", p.read_text())
+    )
+    assert "go install" in run([binary, "doctor"], app, want=2)
+    print("doctor tampering, toolchain and minimum binary version: passed", flush=True)
+
+
+def suite(scratch):
+    checkout = clone(ROOT, scratch / "source")
+    # Include tracked candidate edits when run before the green-step commit.
+    patch = scratch / "candidate.patch"
+    run(["git", "diff", "--binary", "--output=" + str(patch), "HEAD"], ROOT)
+    if patch.stat().st_size:
+        run(["git", "apply", patch], checkout)
+    sentinel = checkout / "internal/catalog/core/untracked-sentinel"
+    sentinel.write_text("must stay local")
+    binary = scratch / "gobatt"
+    run(["go", "build", "-o", binary, "./cmd/gobatt"], checkout)
+    core = scratch / "core"
+    rich = scratch / "rich"
+    all_app = scratch / "all"
+    shim = scratch / "unborn-bin"
+    shim.mkdir()
+    (shim / "govulncheck").write_text(
+        '#!/bin/sh\nif git rev-parse --verify HEAD >/dev/null 2>&1; then echo premature-commit;exit 1;fi\nexec "$REAL_SCAN" "$@"\n'
+    )
+    (shim / "govulncheck").chmod(0o700)
+    env = {
+        "REAL_SCAN": shutil.which("govulncheck"),
+        "PATH": str(shim) + os.pathsep + os.environ["PATH"],
+    }
+    if os.getenv("GOBATT_WARMUP") == "1":
+        new(binary, scratch / "warm-core", ["--core-only"], limited=False)
+        new(binary, scratch / "warm-rich", ["--with", "ai,rag"], limited=False)
+    new(binary, core, ["--core-only"], env)
+    new(binary, rich, ["--with", "ai,rag"], env)
+    assert not (core / "untracked-sentinel").exists() and not (rich / "web").exists()
+    assert "non-empty" in run(
+        [binary, "new", core, "--module", "example.test/again"], scratch, want=2
+    )
+    configs = [
+        dict(
+            line.split("=", 1)
+            for line in (p / ".env").read_text().splitlines()
+            if "=" in line and not line.startswith("#")
+        )
+        for p in [core, rich]
+    ]
+    for key in ["COMPOSE_PROJECT_NAME", "POSTGRES_PORT", "TIKA_PORT", "HTTP_ADDR"]:
+        assert configs[0][key] != configs[1][key], key
+    saved = (core / "api/openapi.json").read_bytes()
+    (core / "api/openapi.json").write_text("{}\n")
+    run(["scripts/generated-drift.sh"], core, want=1)
+    (core / "api/openapi.json").write_bytes(saved)
+    entries = json.loads(run([binary, "list", "--json"], scratch))["batteries"]
+    batteries = [b["name"] for b in entries if b["kind"] == "code"]
+    new(binary, all_app, ["--with", ",".join(batteries)], limited=False)
+    covered = {selection(app) for app in [core, rich, all_app]}
+    doctor(binary, core, scratch)
+    tasks = [(lifecycle, (binary, core, b)) for b in batteries] + [
+        (restore, (binary, core, scratch)),
+        (data, (binary, core, scratch)),
+        (probes, (binary, all_app, batteries)),
+    ]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(fn, *args) for fn, args in tasks]
+        for f in concurrent.futures.as_completed(futures):
+            try:
+                rows = f.result()
+            except Exception as failure:
+                print(failure, flush=True)
+                raise
+            if rows:
+                covered.update(rows)
+    run([ROOT / "tests/upgrade.sh"], ROOT)
+    print("upgrade: passed", flush=True)
+    print(run([ROOT / "tests/postgres.sh", all_app], ROOT), flush=True)
+    by_name = {b["name"]: b for b in entries}
+
+    def closure(names):
+        resolved = set(names)
+        for name in names:
+            resolved.update(closure(by_name[name]["requires"] or []))
+        return tuple(sorted(resolved))
+
+    for name in batteries:
+        assert closure([name]) in covered
+        for other in by_name[name].get("interacts", []):
+            pair = closure([name, other])
+            if pair not in covered:
+                pair_app = scratch / ("pair-" + name + "-" + other)
+                new(
+                    binary,
+                    pair_app,
+                    ["--core-only", "--with", name + "," + other],
+                    limited=False,
+                )
+                covered.add(selection(pair_app))
+    lockset = tomllib.loads((all_app / "gobatt.toml").read_text())["lockset"]
+    lockpath = ROOT / "internal/catalog/locksets" / (lockset + ".json")
+    lock = json.loads(lockpath.read_text())
+    matrix = [list(row) for row in sorted(covered)]
+    hashes = {
+        path: sha
+        for sha, path in (
+            line.split("  ", 1)
+            for line in (core / ".guardrails/SHA256SUMS").read_text().splitlines()
+        )
+    }
+    if os.getenv("GOBATT_RECORD_GRAPH") == "1":
+        for ext in ["mod", "sum"]:
+            shutil.copyfile(
+                all_app / ("go." + ext), lockpath.parent / lockset / ("graph." + ext)
+            )
+        lock.update(matrix=matrix, coreGateSHA256=hashes)
+        lockpath.write_text(json.dumps(lock, indent=2) + "\n")
+    else:
+        assert hashes == lock["coreGateSHA256"] and matrix == lock["matrix"], (
+            "release evidence differs from matrix"
+        )
+    print("SPEC §9 items 1–10 passed", flush=True)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="gobatt-accept-") as tmp:
+        suite(Path(tmp))

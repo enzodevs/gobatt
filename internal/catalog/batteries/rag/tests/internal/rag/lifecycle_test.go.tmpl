@@ -50,7 +50,7 @@ func TestUploadOutbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Bucket: b, Jobs: j, Models: ai.New(ctx, ai.Config{Fake: true}), Tika: "http://127.0.0.1:1"}
+	s := Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Bucket: b, Jobs: j, Models: ai.NewModels(ctx, ai.Config{Fake: true}), Tika: "http://127.0.0.1:1"}
 	mux := http.NewServeMux()
 	s.Register(humago.New(mux, huma.DefaultConfig("docs", "1")))
 	mux.HandleFunc("POST "+route, s.Upload)

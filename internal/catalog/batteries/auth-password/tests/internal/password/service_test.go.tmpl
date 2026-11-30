@@ -49,7 +49,8 @@ func TestAccountLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := password.New(s, jobs)
+	p, err := password.New(s, jobs)
+ if err!=nil {t.Fatal(err)}
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	s.Register(api)

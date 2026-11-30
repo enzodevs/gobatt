@@ -11,5 +11,5 @@ modules = ["github.com/riverqueue/river", "github.com/riverqueue/river/riverdriv
 extensions = []
 compose = ""
 env = ["WORKER_IN_SERVER"]
-managed_blocks = ["env"]
+managed_blocks = ["agents", "env", "required"]
 e2e = ["TestWorkerConfiguration"]

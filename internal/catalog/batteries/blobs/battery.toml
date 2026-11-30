@@ -11,5 +11,5 @@ modules = ["gocloud.dev"]
 extensions = []
 compose = ""
 env = ["BLOB_URL"]
-managed_blocks = ["required", "env"]
+managed_blocks = ["agents", "env", "required"]
 e2e = ["TestLocalBucket"]

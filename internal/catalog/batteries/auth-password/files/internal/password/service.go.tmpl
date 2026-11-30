@@ -2,6 +2,7 @@ package password
 
 import (
 	"context"
+ "errors"
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
 	"github.com/danielgtaylor/huma/v2"
@@ -15,8 +16,12 @@ type Service struct {
 	Jobs *river.Client[pgx.Tx]
 }
 
-func New(accounts *auth.Service, jobs *river.Client[pgx.Tx]) *Service {
-	return &Service{Service: accounts, Jobs: jobs}
+// Config has no environment settings. Password hashing uses the shipped policy.
+type Config struct{}
+
+func New(accounts *auth.Service, jobs *river.Client[pgx.Tx]) (*Service,error) {
+    if accounts==nil { return nil,errors.New("password authentication requires accounts") }
+	return &Service{Service: accounts, Jobs: jobs},nil
 }
 
 type (

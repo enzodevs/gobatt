@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+"example.com/stack/internal/platform/ids"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,7 +72,7 @@ func (t *turn) reserve(ctx context.Context, text string) error {
 		if err := q.BeginTurn(ctx, sqlc.BeginTurnParams{ID: t.id, WorkspaceID: t.input.Workspace, ConversationID: t.input.ID, UserID: t.user, Model: t.input.Model, Submission: t.input.RequestID}); err != nil {
 			return err
 		}
-		return t.append(ctx, q, uuid.New(), "user", []uistream.Frame{{"type": "text", "text": text}}, []*sdk.Message{sdk.NewUserTextMessage(text)})
+		id,e:=ids.New();if e!=nil{return e};return t.append(ctx, q, id, "user", []uistream.Frame{{"type": "text", "text": text}}, []*sdk.Message{sdk.NewUserTextMessage(text)})
 	})
 }
 

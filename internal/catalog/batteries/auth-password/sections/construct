@@ -1,2 +1,2 @@
-password.New(accounts,jobService.Client).Register(api)
+passwords,err:=password.New(accounts,jobService.Client);if err!=nil{return err};passwords.Register(api)
 river.AddWorker(jobService.Workers,&password.EmailWorker{Pool:pool,Mail:mailer,Origin:cfg.PublicURL})

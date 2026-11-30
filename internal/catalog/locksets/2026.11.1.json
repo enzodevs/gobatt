@@ -69,5 +69,84 @@
   "goldens": {
     "echo.parts.json": "222f68cd79c04afa81724f9490274c54611d5e4561ee8d31047056d9a35461c7",
     "echo.sse": "b2fec2f5f088d53216e90075006996b780bca8ae4e63a1064fc63fb04d3979dd"
+  },
+  "toolkit": "0.1.0",
+  "services": {
+    "gotenberg": "gotenberg/gotenberg:9.10.3",
+    "postgis": "postgis/postgis:18-3.7"
+  },
+  "matrix": [
+    [],
+    [
+      "ai"
+    ],
+    [
+      "ai",
+      "auth-oidc",
+      "auth-password",
+      "blobs",
+      "jobs",
+      "mail",
+      "payments",
+      "rag",
+      "webhooks"
+    ],
+    [
+      "ai",
+      "auth-password",
+      "blobs",
+      "jobs",
+      "mail",
+      "rag"
+    ],
+    [
+      "ai",
+      "blobs",
+      "jobs"
+    ],
+    [
+      "ai",
+      "blobs",
+      "jobs",
+      "rag"
+    ],
+    [
+      "auth-oidc"
+    ],
+    [
+      "auth-password",
+      "jobs",
+      "mail"
+    ],
+    [
+      "blobs"
+    ],
+    [
+      "jobs"
+    ],
+    [
+      "jobs",
+      "mail"
+    ],
+    [
+      "jobs",
+      "payments"
+    ],
+    [
+      "jobs",
+      "webhooks"
+    ]
+  ],
+  "coreGateSHA256": {
+    ".golangci.yml": "437a805a37c5c74d1452abece29d22d42964b5baf0128320b82c583b262391d4",
+    ".guardrails/golangci.yml": "437a805a37c5c74d1452abece29d22d42964b5baf0128320b82c583b262391d4",
+    ".guardrails/e2e-required.txt": "d5d7381f79dc7505b80d9c8a608bbb1963f457b769e425abef189bccf838599e",
+    "scripts/check.sh": "0fa05f8d5d19488084e5babf41fad0a1db700cf796272eca980d7eb10c6502a5",
+    "scripts/gen.sh": "7397e65aed5f00108704bf60fbd7eeba8eb5c8c2f6fda9b3083809320b49b31b",
+    "scripts/generated-drift.sh": "e03c4ae22de04ca10b408fce40afb179b2c17f64817b0e306ffcd97eda8fd479",
+    "scripts/test-policy.py": "138043dbb5091a1f7a1cbfe6e5471b4d4173a29cf0a918b66b3c567b2b883fd0",
+    "scripts/e2e.sh": "7fcc0dafab21c09f79ec6a2920b250b0d8eaa135b787dc4199fbf55eea894342",
+    "scripts/local-services.py": "0d797de9b15399b722d64b7058b43015ac1940d231ff377de1e28933e60ba4b2",
+    "scripts/vuln.sh": "68ea71da1779d70d3c05a03c6ae63f97ab0395f6e29a3ee988fcd4d64d7d9c82"
   }
 }

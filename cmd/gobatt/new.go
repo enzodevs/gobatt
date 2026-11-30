@@ -9,7 +9,7 @@ import (
 	"github.com/gobatt/gobatt/internal/project"
 )
 
-func newProject(args []string) result {
+func newProject(ctx context.Context, args []string) result {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return result{Code: usage, Summary: "usage: gobatt new <target> --module <path> [--core-only] [--with ai,rag]"}
 	}
@@ -31,7 +31,7 @@ func newProject(args []string) result {
 	if *with != "" {
 		names = append(names, strings.Split(*with, ",")...)
 	}
-	head, err := project.New(context.Background(), args[0], *mod, names)
+	head, err := project.New(ctx, args[0], *mod, names)
 	if err != nil {
 		return result{Code: project.Code(err), Summary: err.Error()}
 	}

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 @@dbimports@@
 	"github.com/pressly/goose/v3"
+"github.com/pressly/goose/v3/lock"
 	
 	
 )
@@ -27,10 +28,11 @@ func Migrate(ctx context.Context, url string) (err error) {
 			err = fmt.Errorf("close migration handle: %w", e)
 		}
 	}()
+ locker,err:=lock.NewPostgresSessionLocker();if err!=nil{return err}
  for _, name := range []string{@@migrationdirs@@} {
  dir, e := fs.Sub(migrations.Files,name)
  if e!=nil{return e}
- provider,e:=goose.NewProvider(goose.DialectPostgres,sqlDB,dir,goose.WithAllowOutofOrder(true))
+ provider,e:=goose.NewProvider(goose.DialectPostgres,sqlDB,dir,goose.WithAllowOutofOrder(true),goose.WithSessionLocker(locker))
  if e!=nil{return fmt.Errorf("migration provider %s: %w",name,e)}
  if _,e=provider.Up(ctx);e!=nil{return fmt.Errorf("migrate %s: %w",name,e)}
  }

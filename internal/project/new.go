@@ -26,6 +26,7 @@ type Manifest struct {
 	Lockset    string   `toml:"lockset"`
 	Installed  []string `toml:"installed"`
 	Removed    []string `toml:"removed,omitempty"`
+	Drift      []string `toml:"drift,omitempty"`
 	Exceptions []string `toml:"exceptions,omitempty"`
 }
 type Error struct {
@@ -50,7 +51,7 @@ func command(ctx context.Context, dir string, name string, args ...string) (stri
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // Commands and flag positions are selected by the toolkit.
 	cmd.Dir = dir
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
-		for _, k := range []string{"COMPOSE_PROJECT_NAME=", "POSTGRES_PORT=", "TIKA_PORT=", "GEMINI_API_KEY=", "GEMINI_API_KEY_FILE="} {
+		for _, k := range []string{"COMPOSE_PROJECT_NAME=", "COMPOSE_FILE=", "GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_COMMON_DIR=", "POSTGRES_PORT=", "TIKA_PORT=", "GEMINI_API_KEY=", "GEMINI_API_KEY_FILE="} {
 			if strings.HasPrefix(v, k) {
 				return true
 			}
@@ -189,6 +190,9 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 		return "", pre(err)
 	}
 	if err := prerequisites(ctx); err != nil {
+		return "", pre(err)
+	}
+	if err := offlineReady(ctx, catalog.Current, order); err != nil {
 		return "", pre(err)
 	}
 	dest, err := filepath.Abs(target)

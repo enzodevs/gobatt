@@ -27,7 +27,7 @@ func TestConcurrentRecovery(t *testing.T) {
 	s := auth.New(pool, false)
 	defer s.Close()
 	mux := http.NewServeMux()
-	password.New(s, nil).Register(humago.New(mux, huma.DefaultConfig("test", "1")))
+	passwords,err:=password.New(s,nil);if err!=nil{t.Fatal(err)};passwords.Register(humago.New(mux, huma.DefaultConfig("test", "1")))
 	tokens := []string{"grant-one", "grant-two"}
 	for _, token := range tokens {
 		digest := sha256.Sum256([]byte(token))

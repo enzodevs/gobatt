@@ -2,6 +2,7 @@ package rag
 
 import (
 	"context"
+"example.com/stack/internal/platform/ids"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,6 +18,13 @@ import (
 	"github.com/riverqueue/river"
 	"gocloud.dev/blob"
 )
+
+func New(pool *pgxpool.Pool, tenants tenancy.Service, models *ai.Models, bucket *blob.Bucket, jobs *river.Client[pgx.Tx]) (*Service,error) {
+    config,err:=Load()
+    if err!=nil {return nil,err}
+    if pool==nil || models==nil || bucket==nil || jobs==nil {return nil,errors.New("missing RAG service dependency")}
+    return &Service{Pool:pool,Tenants:tenants,Models:models,Bucket:bucket,Jobs:jobs,Tika:config.TikaURL},nil
+}
 
 type (
 	Service struct {
@@ -47,9 +55,9 @@ func (w *Worker) Work(parent context.Context, job *river.Job[Args]) error {
 	s, a := w.Service, job.Args
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-	claim := uuid.New()
+	claim,err:=ids.New();if err!=nil{return err}
 	var key string
-	err := s.Pool.QueryRow(ctx, "UPDATE documents SET claim=$4,lease_until=now()+interval '150 seconds' WHERE workspace_id=$1 AND id=$2 AND revision=$3 AND status<>'ready' AND (claim IS NULL OR lease_until<=now()) RETURNING blob_key", a.Workspace, a.Document, a.Revision, claim).Scan(&key)
+	err = s.Pool.QueryRow(ctx, "UPDATE documents SET claim=$4,lease_until=now()+interval '150 seconds' WHERE workspace_id=$1 AND id=$2 AND revision=$3 AND status<>'ready' AND (claim IS NULL OR lease_until<=now()) RETURNING blob_key", a.Workspace, a.Document, a.Revision, claim).Scan(&key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		doc, e := s.Tenants.Q.GetRevision(ctx, sqlc.GetRevisionParams{WorkspaceID: a.Workspace, ID: a.Document, Revision: a.Revision})
 		if errors.Is(e, pgx.ErrNoRows) || (e == nil && doc.Status == "ready") {

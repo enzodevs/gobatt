@@ -1,0 +1,62 @@
+name: Refresh lockset
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+  repository_dispatch:
+    types: [security-advisory]
+concurrency:
+  group: release-lockset
+  cancel-in-progress: false
+permissions:
+  contents: write
+  issues: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --global pnpm@11.17.0
+      - run: python3 scripts/refresh-lockset.py
+      - run: scripts/install-tools.sh "$RUNNER_TEMP/gobatt-tools"
+      - name: Verify refreshed candidate
+        shell: bash
+        run: |
+          set -o pipefail
+          { scripts/check.sh && GOBATT_RECORD_GRAPH=1 GOBATT_WARMUP=1 python3 -u tests/acceptance.py; } 2>&1 | tee "$RUNNER_TEMP/matrix.log"
+      - name: Publish the verified lockset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name gobatt-release
+          git config user.email release@localhost
+          tag="v$(awk '/Version[[:space:]]*=[[:space:]]*"/ {gsub(/"/,"",$3);print $3}' internal/catalog/catalog.go)"
+          git add go.mod internal/catalog
+          git commit -m "Release lockset $tag"
+          git tag "$tag"
+          git push --atomic origin "HEAD:$GITHUB_REF_NAME" "$tag"
+          gh release create "$tag" --verify-tag --generate-notes
+      - name: Report the failing candidate
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          report="$RUNNER_TEMP/issue.md"
+          {
+            echo "Refresh failed in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            if test -f "$RUNNER_TEMP/matrix.log"; then
+              echo 'Last matrix output'
+              echo '~~~'
+              tail -60 "$RUNNER_TEMP/matrix.log"
+              echo '~~~'
+            fi
+          } >"$report"
+          gh issue create --title "Lockset verification failed in run $GITHUB_RUN_ID" --body-file "$report"

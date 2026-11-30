@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/gobatt/gobatt/internal/catalog"
 )
 
 func TestCLI(t *testing.T) {
@@ -12,9 +14,9 @@ func TestCLI(t *testing.T) {
 		args string
 		code int
 		want string
-	}{{"list", 0, "auth-password"}, {"version", 0, "0.1.0"}, {"", 2, "usage"}, {"bad", 2, "unknown"}, {"help", 0, "prefetch"}, {"list stray", 2, "unexpected"}} {
+	}{{"list", 0, "auth-password"}, {"version", 0, catalog.Version}, {"", 2, "usage"}, {"bad", 2, "unknown"}, {"help", 0, "prefetch"}, {"list stray", 2, "unexpected"}} {
 		var out bytes.Buffer
-		if got := run(append(strings.Fields(tc.args), "--json"), &out); got != tc.code {
+		if got := run(t.Context(), append(strings.Fields(tc.args), "--json"), &out); got != tc.code {
 			t.Fatalf("%q exit %d", tc.args, got)
 		}
 		var r result
@@ -23,7 +25,7 @@ func TestCLI(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	if run([]string{"version"}, &out) != 0 || !strings.Contains(out.String(), "lockset") {
+	if run(t.Context(), []string{"version"}, &out) != 0 || !strings.Contains(out.String(), "lockset") {
 		t.Fatal(&out)
 	}
 }

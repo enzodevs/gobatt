@@ -1,2 +1,3 @@
 internal/password TestAccountLifecycle
 internal/password TestConcurrentRecovery
+internal/password TestPasswordPolicy

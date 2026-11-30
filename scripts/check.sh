@@ -3,8 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export TMPDIR="${HOME}/.cache/gobatt-tmp" GOWORK=off
 mkdir -p "$TMPDIR"
-export PATH="$(go env GOROOT)/bin:$PATH"
+go_root=$(go env GOROOT)
+export PATH="$go_root/bin:$PATH"
 cmp .golangci.yml internal/catalog/core/.guardrails/golangci.yml
+# shellcheck disable=SC2016 # The Go template evaluates $d.
 listed=$(go list -f '{{ $d := .Dir }}{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .TestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}' ./...)
 unbuilt=$(comm -23 <(rg --files --hidden -g '*.go' -g '!.git/' | awk -v root="$PWD/" '{print root $0}' | sort) <(echo "$listed" | sort -u))
 [[ -z "$unbuilt" ]] || { echo "Files outside the build: $unbuilt"; exit 1; }

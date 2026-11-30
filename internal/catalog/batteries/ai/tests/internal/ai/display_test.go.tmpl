@@ -8,7 +8,7 @@ import (
 )
 
 func TestDisplayToolsValidate(t *testing.T) {
-	m := New(t.Context(), Config{Fake: true})
+	m := NewModels(t.Context(), Config{Fake: true})
 
 	chartOK := chart{"Count", "bar", []string{"April"}, []series{{"Count", []float64{4}}}}
 	tableOK := table{"Quarter", []string{"Month"}, [][]string{{"April"}}}

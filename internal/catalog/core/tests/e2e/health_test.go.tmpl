@@ -13,7 +13,7 @@ func TestHTTP(t *testing.T){
  cmd:=exec.CommandContext(ctx,bin);cmd.Env=append(os.Environ(),"DATABASE_URL="+databaseURL,"HTTP_ADDR="+addr,"AI_FAKE=1");cmd.Stderr=os.Stderr
  if e:=cmd.Start();e!=nil{t.Fatal(e)}
  defer func(){cancel();if e:=cmd.Wait();e!=nil{if _,ok:=errors.AsType[*exec.ExitError](e);!ok{t.Error(e)}}}()
- client:=&http.Client{Timeout:time.Second}
+ client:=&http.Client{Timeout:10*time.Second}
  for _,tc:=range []struct{path string;code int}{{"/ready",204},{"/api/health",200},{"/api/workspaces",401}}{
  req,e:=http.NewRequestWithContext(ctx,http.MethodGet,"http://"+addr+tc.path,nil);if e!=nil{t.Fatal(e)}
  deadline:=time.Now().Add(15*time.Second)

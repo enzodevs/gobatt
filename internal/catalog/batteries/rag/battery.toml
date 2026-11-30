@@ -11,5 +11,5 @@ modules = ["github.com/pgvector/pgvector-go", "github.com/pgvector/pgvector-go/p
 extensions = ["vector"]
 compose = "compose.d/rag.yaml"
 env = ["TIKA_PORT", "TIKA_URL"]
-managed_blocks = ["required", "env"]
+managed_blocks = ["agents", "env", "required"]
 e2e = ["TestStructuredSpans"]

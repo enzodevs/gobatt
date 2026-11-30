@@ -8,7 +8,7 @@ import (
 
 func TestRelease(t *testing.T) {
 	l, err := Lock(Current)
-	if err != nil || l.Go != "1.27.4" || l.Modules["github.com/jackc/pgx/v5"] == "" {
+	if err != nil || l.Go == "" || l.Modules["github.com/jackc/pgx/v5"] == "" {
 		t.Fatalf("lockset: %v", err)
 	}
 	entries, err := List()

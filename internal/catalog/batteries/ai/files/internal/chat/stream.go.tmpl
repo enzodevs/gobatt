@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+"example.com/stack/internal/platform/ids"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,7 +79,9 @@ func (s *Service) Stream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "model capacity exhausted", http.StatusTooManyRequests)
 		return
 	}
-	t := turn{s: s, input: in, user: user.ID, id: uuid.New(), assistant: uuid.New(), reason: "stop"}
+	turnID,err:=ids.New();if err!=nil{http.Error(w,"turn unavailable",http.StatusInternalServerError);return}
+ assistant,err:=ids.New();if err!=nil{http.Error(w,"message unavailable",http.StatusInternalServerError);return}
+ t := turn{s: s, input: in, user: user.ID, id: turnID, assistant: assistant, reason: "stop"}
 	if err := t.reserve(ctx, in.Text); err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, errBusy) {
@@ -303,7 +306,8 @@ func (t *turn) tool(ctx context.Context, p *sdk.Part) error {
 		} else {
 			input = raw
 			req.Input = raw
-			t.approval = &sqlc.RequireApprovalParams{ID: uuid.New(), WorkspaceID: t.input.Workspace, ConversationID: t.input.ID, UserID: t.user, ToolCallID: call, Input: raw, ToolName: action.Name, MessageID: t.assistant, ModelRef: req.Ref}
+			approvalID,err:=ids.New();if err!=nil{return err}
+ t.approval = &sqlc.RequireApprovalParams{ID: approvalID, WorkspaceID: t.input.Workspace, ConversationID: t.input.ID, UserID: t.user, ToolCallID: call, Input: raw, ToolName: action.Name, MessageID: t.assistant, ModelRef: req.Ref}
 		}
 	}
 	if err := t.stream.ToolInputAvailable(ui.ToolInputAvailable{Call: call, Name: req.Name, Input: input}); err != nil {

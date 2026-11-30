@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+project=${1:?Pass the generated project directory}
+baseline=${2:?Pass the initial scaffold commit}
+cd "$project"
+git merge-base --is-ancestor "$baseline" HEAD
+test "$baseline" != "$(git rev-parse HEAD)"
+test -z "$(git status --porcelain)"
+gobatt check
+gobatt doctor | rg 'untested drift:'
+git diff -U0 "$baseline" HEAD -- '*.go' | rg '^\+.*DefineScoped'
+history=$(git log --format=%B "$baseline"..HEAD)
+for term in licen altern maint risk; do rg -iq "$term" <<<"$history"; done
+set -a
+# shellcheck source=/dev/null
+source .env.example
+# shellcheck source=/dev/null
+source .env
+set +a
+export AI_FAKE=1
+unset GEMINI_API_KEY GEMINI_API_KEY_FILE
+report=$(mktemp)
+trap 'rm -f "$report"' EXIT
+go test -count=1 -json -run '^(TestWorkspaceBookmarks|TestPhoneNormalization)$' ./... >"$report"
+for test in TestWorkspaceBookmarks TestPhoneNormalization; do
+  jq -es --arg test "$test" 'any(.[]; .Action=="pass" and .Test==$test)' "$report" >/dev/null
+done
+echo 'Automated validator criteria passed. Complete the feature review in tests/validator.md.'

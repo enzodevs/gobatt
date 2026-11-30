@@ -31,6 +31,9 @@ type Battery struct {
 }
 type Lockset struct {
 	ID         string
+	Toolkit    string
+	Matrix     [][]string
+	Goldens    map[string]string
 	Go         string
 	Postgres   string
 	Modules    map[string]string

@@ -1,0 +1,10 @@
+package ids
+
+import "testing"
+
+func TestVersion(t *testing.T) {
+ a, err := New()
+ if err != nil {t.Fatal(err)}
+ b, err := New()
+ if err != nil || a == b || a.Version() != 7 || b.Version() != 7 { t.Fatal(a, b, err) }
+}

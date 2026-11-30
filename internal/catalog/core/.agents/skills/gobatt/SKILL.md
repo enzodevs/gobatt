@@ -1,6 +1,9 @@
 ---
 name: gobatt
 description: Extend and maintain this generated Go backend.
+metadata:
+  gobatt-version: "@@version@@"
+  lockset: "@@lockset@@"
 ---
 Run `gobatt list` to find a capability. Install a matching code battery with `gobatt add`.
 Read its recipe under .agents/skills/gobatt/recipes. Recipe-only entries supply instructions.

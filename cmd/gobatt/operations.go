@@ -9,8 +9,7 @@ import (
 	"github.com/gobatt/gobatt/internal/project"
 )
 
-func operation(args []string) result {
-	ctx := context.Background()
+func operation(ctx context.Context, args []string) result {
 	var summary string
 	var err error
 	switch args[0] {

@@ -11,5 +11,5 @@ modules = ["github.com/coreos/go-oidc/v3", "github.com/go-jose/go-jose/v4", "gol
 extensions = []
 compose = ""
 env = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]
-managed_blocks = ["required", "env"]
+managed_blocks = ["agents", "env", "required"]
 e2e = ["TestGoogleBinding"]

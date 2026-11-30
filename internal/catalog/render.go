@@ -30,8 +30,12 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 	if err := collect(files, "core", ""); err != nil {
 		return nil, err
 	}
-	sections := map[string]string{"toolkit": Module, "app": strconv.Quote(app), "postgres": lock.Images["postgres"]}
-	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/caarlos0/env/v11 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
+	sections := map[string]string{
+		"toolkit": Module, "version": lock.Toolkit, "lockset": lock.ID, "toolchain": lock.Go,
+		"lint": lock.Modules["github.com/golangci/golangci-lint/v2"], "sqlc": lock.Modules["github.com/sqlc-dev/sqlc"], "vuln": lock.Modules["golang.org/x/vuln"], "nilaway": lock.Modules["go.uber.org/nilaway"],
+		"tika": lock.Images["tika"], "proxy": lock.Images["tika-ingress"], "app": strconv.Quote(app), "postgres": lock.Images["postgres"],
+	}
+	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/caarlos0/env/v11 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/gofrs/uuid/v5 github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
 	names := []string{"core"}
 	entries, err := List()
 	if err != nil {
@@ -44,9 +48,11 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 			}
 		}
 	}
+	var agents strings.Builder
 	for _, b := range order {
 		root := "batteries/" + b.Name
 		names = append(names, b.Name)
+		fmt.Fprintf(&agents, "# gobatt:begin %s\nRead .agents/skills/gobatt/recipes/%s/ before extending %s.\n# gobatt:end %s\n", b.Name, b.Name, b.Name, b.Name)
 		for _, folder := range []string{"files", "tests", "recipes", "migrations"} {
 			prefix := ""
 			switch folder {
@@ -89,6 +95,7 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 			sections["postgres"] = lock.Images["pgvector"]
 		}
 	}
+	sections["agents"] += agents.String()
 	for _, key := range []string{"imports", "dbimports"} {
 		lines := strings.Split(strings.TrimSpace(sections[key]), "\n")
 		slices.Sort(lines)

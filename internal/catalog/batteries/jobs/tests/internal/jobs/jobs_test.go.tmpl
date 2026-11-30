@@ -3,11 +3,27 @@ package jobs
 import (
 	"log/slog"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestWorkerConfiguration(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://localhost/jobs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	t.Setenv("WORKER_IN_SERVER", "false")
+	service, err := New(pool, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service.Enabled {
+		t.Fatal("WORKER_IN_SERVER=false enabled the worker")
+	}
 	t.Setenv("WORKER_IN_SERVER", "invalid")
-	if _, err := New(nil, slog.Default()); err == nil {
-		t.Fatal("invalid worker config accepted")
+	if _, err := New(pool, slog.Default()); err == nil {
+		t.Fatal("invalid worker configuration accepted")
 	}
 }

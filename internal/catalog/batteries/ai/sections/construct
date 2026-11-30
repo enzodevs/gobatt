@@ -1,1 +1,1 @@
-modelConfig,err:=ai.Load();if err!=nil{return err};models:=ai.New(ctx,modelConfig);chatService:=chat.Service{Pool:pool,Tenants:tenants,Models:models,Default:modelConfig.Model};chatService.Register(api);mux.HandleFunc("POST /api/chat",chatService.Stream)
+models,err:=ai.New(ctx);if err!=nil{return err};chatService:=chat.Service{Pool:pool,Tenants:tenants,Models:models,Default:models.DefaultModel()};chatService.Register(api);mux.HandleFunc("POST /api/chat",chatService.Stream)
