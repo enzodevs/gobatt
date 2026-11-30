@@ -56,5 +56,30 @@ CREATE TABLE approvals (
  FOREIGN KEY(workspace_id,conversation_id,message_id,message_role) REFERENCES messages(workspace_id,conversation_id,id,role) ON DELETE CASCADE
 );
 
+-- +goose StatementBegin
+CREATE FUNCTION cancel_member_approvals() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE proposal record;
+BEGIN
+ FOR proposal IN UPDATE approvals SET approved=false
+  WHERE workspace_id=OLD.workspace_id AND user_id=OLD.user_id AND approved IS NULL
+  RETURNING id,message_id,tool_call_id LOOP
+  UPDATE messages SET parts=(SELECT jsonb_agg(
+   CASE WHEN part->>'toolCallId'=proposal.tool_call_id THEN
+    part || jsonb_build_object('state','output-denied','approval',jsonb_build_object('id',proposal.id,'approved',false))
+   ELSE part END ORDER BY ordinal)
+   FROM jsonb_array_elements(parts) WITH ORDINALITY AS source(part,ordinal))
+   WHERE id=proposal.message_id;
+  UPDATE turns SET state='interrupted', incomplete=true WHERE state='pending'
+   AND id=(SELECT turn_id FROM messages WHERE id=proposal.message_id);
+ END LOOP;
+ RETURN NULL;
+END;
+$$;
+-- +goose StatementEnd
+CREATE TRIGGER cancel_departed_approver AFTER DELETE ON memberships
+FOR EACH ROW EXECUTE FUNCTION cancel_member_approvals();
+
 -- +goose Down
+DROP TRIGGER cancel_departed_approver ON memberships;
+DROP FUNCTION cancel_member_approvals();
 DROP TABLE approvals, messages, turns, conversations;

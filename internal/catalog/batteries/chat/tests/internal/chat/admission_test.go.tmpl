@@ -215,3 +215,13 @@ func TestExpiredTurnReconciliation(t *testing.T) {
 	var state string
 	if e:=database.QueryRow(ctx,"SELECT state FROM turns WHERE id=$1",stale.id).Scan(&state);e!=nil || state!="interrupted"{t.Fatal("stale turn survived retry",state,e)}
 }
+
+func TestRemovedApproverSettlesTurn(t *testing.T) {
+	ctx,s,p,user:=fixture(t)
+	s.Models=scripted{func(context.Context,[]*sdk.Message,sdk.ModelStreamCallback)(*sdk.ModelResponse,error){return toolResponse("confirm_operation"),nil}}
+	if wire:=submit(ctx,t,s,p,"pending","fake").Body.String();!strings.Contains(wire,"tool-approval-request"){t.Fatal(wire)}
+	if _,e:=database.Exec(ctx,"DELETE FROM memberships WHERE workspace_id=$1 AND user_id=$2",p.Workspace,user);e!=nil{t.Fatal(e)}
+	var denied bool
+	var state,part string
+	if e:=database.QueryRow(ctx,"SELECT approved IS FALSE,t.state,m.parts->-1->>'state' FROM approvals a JOIN messages m ON a.message_id=m.id JOIN turns t ON m.turn_id=t.id WHERE a.workspace_id=$1",p.Workspace).Scan(&denied,&state,&part);e!=nil || !denied || state!="interrupted" || part!="output-denied"{t.Fatal(denied,state,part,e)}
+}

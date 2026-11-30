@@ -191,6 +191,7 @@ func (t *turn) settle(ctx context.Context, outcome settlement) error {
 			state = "interrupted"
 		case pending:
 			state = "pending"
+			if _,e:=q.LockDecisionMember(ctx,sqlc.LockDecisionMemberParams{WorkspaceID:t.input.Workspace,UserID:t.user}); e!=nil{return e}
 			if e := q.RequireApproval(ctx, v.proposal); e != nil {
 				return e
 			}
