@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / ".cache" / "gobatt-tmp"
@@ -431,13 +432,82 @@ def doctor(binary, core, scratch):
     print("doctor tampering, toolchain and minimum binary version: passed", flush=True)
 
 
+def schema_upgrade(source, core, scratch):
+    app = clone(core, scratch / "schema-upgrade")
+    schema = Path("internal/db/migrations/app/1000000_bookmarks.sql")
+    query = Path("internal/db/queries/app/bookmarks.sql")
+    (app / schema).write_text("-- +goose Up\nCREATE TABLE bookmarks (id int PRIMARY KEY, workspace_id uuid REFERENCES workspaces, title text NOT NULL);\n")
+    (app / query).write_text("-- name: BookmarkTitle :one\nSELECT title FROM bookmarks WHERE id = $1;\n")
+    run(["sqlc", "generate"], app)
+    generated = app / "internal/db/sqlc/bookmarks.sql.go"
+    assert "BookmarkTitle" in generated.read_text()
+    commit(app, "Add product bookmarks")
+    before = status(app)[0]
+
+    # Build the next lockset only in the disposable source checkout. Archive the
+    # actual tested templates, including tracked candidate edits in a CI build.
+    manifest = tomllib.loads((app / "gobatt.toml").read_text())
+    old = manifest["lockset"]
+    prefix, patch = old.rsplit(".", 1)
+    new_id = f"{prefix}.{int(patch) + 1}"
+    catalog = source / "internal/catalog"
+    locks = catalog / "locksets"
+    archive = locks / old / "templates.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as templates:
+        for path in run(["git", "ls-files", "-z", "--", "core", "batteries"], catalog).split("\x00"):
+            if path:
+                templates.write(catalog / path, path)
+    lock = json.loads((locks / (old + ".json")).read_text())
+    lock["id"] = new_id
+    candidate = locks / (new_id + ".json")
+    candidate.write_text(json.dumps(lock, indent=2) + "\n")
+    (locks / new_id).mkdir()
+    graphs = [locks / new_id / ("graph." + ext) for ext in ("mod", "sum")]
+    for graph in graphs:
+        shutil.copyfile(locks / old / graph.name, graph)
+    code = catalog / "catalog.go"
+    text = code.read_text().replace(f'Current = "{old}"', f'Current = "{new_id}"')
+    code.write_text(text.replace('if id != "2026.11.1"', f'if id != "{old}" && id != "2026.11.1"'))
+    shipped = [*catalog.glob("core/internal/db/migrations/*/*.sql"), *catalog.glob("batteries/*/migrations/*.sql")]
+    used_ids = {int(path.name.split("_", 1)[0]) for path in shipped}
+    core_id = next(version for version in range(1, 1000000) if version not in used_ids)
+    core_migration = Path(f"internal/db/migrations/core/{core_id:05d}_upgrade_probe.sql")
+    fixture = catalog / "core" / core_migration
+    fixture.write_text("-- +goose Up\nCREATE TABLE core_upgrade_probe (id int PRIMARY KEY);\n")
+    run(["git", "add", "--", archive, candidate, fixture, *graphs], source)
+    run(["scripts/embed.sh"], source)
+    future = scratch / "schema-gobatt"
+    run(["go", "build", "-o", future, "./cmd/gobatt"], source)
+
+    def sql(statement):
+        return run(["docker", "compose", "exec", "-T", "postgres", "psql",
+                    "-v", "ON_ERROR_STOP=1", "-U", "app", "-d", "app", "-Atc", statement], app)
+
+    with services(app):
+        shell(app, "go run ./cmd/migrate")
+        sql("INSERT INTO bookmarks(id,title) VALUES (1,'kept')")
+        assert str(core_migration) in run([future, "upgrade", "--check"], app)
+        run([future, "upgrade"], app)
+        status(app)
+        assert run(["git", "diff", "--name-only", before, "HEAD", "--", schema.parent, query.parent], app) == ""
+        assert not (app / ".gobatt/base" / schema.parent).exists()
+        assert not (app / ".gobatt/base" / query.parent).exists()
+        assert "BookmarkTitle" in generated.read_text()
+        shell(app, "go run ./cmd/migrate")
+        shell(app, "go run ./cmd/migrate")
+        assert sql("SELECT title FROM bookmarks WHERE id=1") == "kept"
+        assert sql("SELECT to_regclass('core_upgrade_probe') IS NOT NULL") == "t"
+        assert sql(f"SELECT count(*) FROM goose_db_version WHERE version_id IN ({core_id},1000000) AND is_applied") == "2"
+    print("new core migration upgraded alongside preserved product schema, queries and data", flush=True)
+
+
 def suite(scratch):
     checkout = clone(ROOT, scratch / "source")
     # Include tracked candidate edits when run before the green-step commit.
     patch = scratch / "candidate.patch"
     run(["git", "diff", "--binary", "--output=" + str(patch), "HEAD"], ROOT)
     if patch.stat().st_size:
-        run(["git", "apply", patch], checkout)
+        run(["git", "apply", "--index", patch], checkout)
     sentinel = checkout / "internal/catalog/core/untracked-sentinel"
     sentinel.write_text("must stay local")
     binary = scratch / "gobatt"
@@ -552,6 +622,7 @@ def suite(scratch):
         assert hashes == lock["coreGateSHA256"] and matrix == lock["matrix"], (
             "release evidence differs from matrix"
         )
+    schema_upgrade(checkout, core, scratch)
     print("SPEC §9 items 1–10 passed", flush=True)
 
 

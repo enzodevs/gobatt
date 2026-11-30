@@ -113,6 +113,9 @@ func TestSyntheticSchemaMatchesRelease(t *testing.T) {
 	}
 	owners := map[string]int{}
 	for p, data := range release {
+		if strings.HasPrefix(p, "internal/db/migrations/app/") || strings.HasPrefix(p, "internal/db/queries/app/") {
+			t.Fatalf("catalog claims adopter SQL path %s", p)
+		}
 		if !strings.HasPrefix(p, "internal/db/migrations/") || !strings.HasSuffix(p, ".sql") {
 			continue
 		}
