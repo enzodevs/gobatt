@@ -1,6 +1,6 @@
 # Register a product tool
 
-Use `registerApp(r registries)` in `cmd/server/app.go`. Define a read with `ai.DefineScoped(r.Models.G, name, description, run)` and append its reference to `r.Models.Tools`. Capture the product service in the callback. Take the authorized workspace from the callback argument and scope each query to that ID. Register writes with `r.Models.RegisterAction` to require approval.
+Use `registerApp(r registries)` in `cmd/server/app.go`. Define a read with `ai.DefineScoped(r.Models.G, name, description, run)` and append its reference to `r.Models.Tools`. Build the product service with `r.Queries` in the hook and capture it in the callback. Take the authorized workspace from the callback argument and scope each query to that ID. Register writes with `r.Models.RegisterAction` to require approval.
 
 For a tool backed by a product table, add a Goose migration such as `internal/db/migrations/app/1000000_bookmarks.sql` using the next app ID. Put its workspace-scoped query in `internal/db/queries/app/` and run `scripts/gen.sh`.
 

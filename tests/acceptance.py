@@ -432,6 +432,60 @@ def doctor(binary, core, scratch):
     print("doctor tampering, toolchain and minimum binary version: passed", flush=True)
 
 
+def core_product_hook(core, scratch):
+    app = clone(core, scratch / "core-product")
+    assert not selection(app)
+    (app / "internal/db/migrations/app/1000000_status.sql").write_text(
+        "-- +goose Up\nCREATE TABLE product_status (message text NOT NULL);\n"
+        "INSERT INTO product_status VALUES ('online');\n")
+    (app / "internal/db/queries/app/status.sql").write_text(
+        "-- name: ProductStatus :one\nSELECT message FROM product_status LIMIT 1;\n")
+    (app / "cmd/server/app.go").write_text("""package main
+
+import (
+    "errors"
+    "net/http"
+    "example.test/acceptance/internal/tenancy"
+)
+
+func configure(o *appOptions) {
+    o.WorkspaceScope = func(t tenancy.Service) tenancy.Scope { return tenancy.Scope{Service: t, Implicit: true} }
+}
+
+func registerApp(r registries) error {
+    if r.Pool == nil || r.Logger == nil || r.Auth == nil || r.Access.Service.Auth != r.Auth || !r.Access.Implicit {
+        return errors.New("incomplete product dependencies")
+    }
+    r.Mux.HandleFunc("GET /product-status", func(w http.ResponseWriter, req *http.Request) {
+        message, err := r.Queries.ProductStatus(req.Context())
+        if err != nil {
+            http.Error(w, "query failed", http.StatusInternalServerError)
+            return
+        }
+        _, _ = w.Write([]byte(message))
+    })
+    return nil
+}
+""")
+    run(["sqlc", "generate"], app)
+    server = scratch / "product-server"
+    run(["go", "build", "-o", server, "./cmd/server"], app)
+    with services(app):
+        shell(app, "go run ./cmd/migrate")
+        out = shell(app, shlex.quote(str(server)) + """ serve >server.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+for ((i=0; i<100; i++)); do
+    if ! kill -0 "$pid"; then cat server.log >&2; exit 1; fi
+    if curl -fsS "$PUBLIC_URL/product-status" 2>/dev/null; then exit 0; fi
+    sleep 0.1
+done
+cat server.log >&2
+exit 1""")
+        assert out == "online", out
+    print("core-only product handler read app SQL through registerApp", flush=True)
+
+
 def schema_upgrade(source, core, scratch):
     app = clone(core, scratch / "schema-upgrade")
     schema = Path("internal/db/migrations/app/1000000_bookmarks.sql")
@@ -552,6 +606,7 @@ def suite(scratch):
     new(binary, all_app, ["--with", ",".join(batteries)], limited=False)
     noop_removal(all_app, scratch)
     covered = {selection(app) for app in [core, rich, all_app]}
+    core_product_hook(core, scratch)
     dotenv_gate(core)
     validator_schema(core, scratch)
     migration_collision(core, scratch)

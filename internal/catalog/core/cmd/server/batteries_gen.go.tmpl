@@ -3,6 +3,7 @@ package main
 import("context";"fmt";"log/slog";"net/http";"time"
 "example.com/stack/internal/auth";"example.com/stack/internal/config";"example.com/stack/internal/tenancy";"example.com/stack/internal/platform/httpx"
 "github.com/danielgtaylor/huma/v2";"github.com/jackc/pgx/v5/pgxpool"
+"example.com/stack/internal/db/sqlc"
 @@imports@@
 )
 type appOptions struct {
@@ -12,6 +13,12 @@ Provision auth.ProvisionFunc
 @@options@@
 }
 type registries struct {
+Pool *pgxpool.Pool
+Queries *sqlc.Queries
+Logger *slog.Logger
+Auth *auth.Service
+Access tenancy.Scope
+Mux *http.ServeMux
 @@registries@@
 }
 func (o appOptions) access(t tenancy.Service) tenancy.Scope {if o.WorkspaceScope!=nil{return o.WorkspaceScope(t)};return tenancy.Scope{Service:t}}
@@ -23,7 +30,10 @@ func contracts(api huma.API, options appOptions){@@contracts@@}
 func serveBatteries(ctx context.Context,log *slog.Logger,mux *http.ServeMux,api huma.API,pool *pgxpool.Pool,accounts *auth.Service,tenants tenancy.Service,cfg config.Config,options appOptions)(err error){
 @@models@@
 @@construct@@
-if err := registerApp(registries{@@registryvalues@@}); err != nil { return err }
+if err := registerApp(registries{
+Pool: pool, Queries: tenants.Q, Logger: log,
+Auth: accounts, Access: options.access(tenants), Mux: mux,
+@@registryvalues@@}); err != nil { return err }
 @@start@@
 	srv := &http.Server{Addr: cfg.Addr, Handler: httpx.Wrap(accounts.Sessions.LoadAndSave(httpx.LimitAPI(mux, func(r *http.Request) string { return accounts.Sessions.GetString(r.Context(), "uid") })), log), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, BaseContext: nil}
 	done := make(chan error, 1)

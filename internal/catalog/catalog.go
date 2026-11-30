@@ -16,8 +16,8 @@ import (
 
 const (
 	Module  = "github.com/gobatt/gobatt"
-	Version = "0.1.6"
-	Current = "2026.11.7"
+	Version = "0.1.7"
+	Current = "2026.11.8"
 )
 
 type Battery struct {
@@ -60,7 +60,7 @@ func Lock(id string) (Lockset, error) {
 }
 
 func releaseFiles(id string) (fs.FS, error) {
-	if id != "2026.11.1" && id != "2026.11.2" && id != "2026.11.3" && id != "2026.11.4" && id != "2026.11.5" && id != "2026.11.6" {
+	if id != "2026.11.1" && id != "2026.11.2" && id != "2026.11.3" && id != "2026.11.4" && id != "2026.11.5" && id != "2026.11.6" && id != "2026.11.7" {
 		return Files, nil
 	}
 	data, err := Files.ReadFile("locksets/" + id + "/templates.zip")
