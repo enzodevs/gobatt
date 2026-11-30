@@ -19,7 +19,7 @@ jobs:
           go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@@@lint@@
           go install golang.org/x/vuln/cmd/govulncheck@@@vuln@@
           go install @@toolkit@@/cmd/gobatt@v@@version@@
-          cp .env.example .env
+          python3 scripts/local-services.py
           pnpm --dir tools/schema install --frozen-lockfile
           if [ -d tools/reducer ]; then pnpm --dir tools/reducer install --frozen-lockfile; fi
       - run: gobatt check

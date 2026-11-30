@@ -83,12 +83,20 @@ func TestGoogleBinding(t *testing.T) {
 			t.Fatal("missing PKCE")
 		}
 		nonce, state := values.Get("nonce"), values.Get("state")
+		var secondFlow url.Values
 		if mode == "success" {
 			second := httptest.NewRecorder()
-			routes.ServeHTTP(second,httptest.NewRequestWithContext(session,http.MethodGet,"/api/auth/google",nil))
+			routes.ServeHTTP(second, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google", nil))
+			loc, e := url.Parse(second.Header().Get("Location"))
+			if e != nil {
+				t.Fatal(e)
+			}
+			secondFlow = loc.Query()
 			bad := httptest.NewRecorder()
-			routes.ServeHTTP(bad,httptest.NewRequestWithContext(session,http.MethodGet,"/api/auth/google/callback?state=unknown",nil))
-			if second.Code != http.StatusSeeOther || bad.Code != http.StatusUnauthorized { t.Fatal(second.Code,bad.Code) }
+			routes.ServeHTTP(bad, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google/callback?state=unknown", nil))
+			if second.Code != http.StatusSeeOther || bad.Code != http.StatusUnauthorized {
+				t.Fatal(second.Code, bad.Code)
+			}
 		}
 		if mode == "nonce" {
 			nonce = "wrong"
@@ -105,6 +113,22 @@ func TestGoogleBinding(t *testing.T) {
 		want := http.StatusUnauthorized
 		if mode == "success" {
 			want = http.StatusSeeOther
+		}
+		if mode == "success" && rec.Code == want {
+			replay := httptest.NewRecorder()
+			routes.ServeHTTP(replay, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google/callback?code=test&state="+state, nil))
+			if replay.Code != http.StatusUnauthorized {
+				t.Fatal("callback replay accepted")
+			}
+			token, e = jwt.Signed(sign).Claims(map[string]any{"iss": "https://accounts.google.com", "aud": "test", "sub": "user-subject", "exp": time.Now().Add(time.Minute).Unix(), "nonce": secondFlow.Get("nonce"), "email": "oidc@example.test", "email_verified": true}).Serialize()
+			if e != nil {
+				t.Fatal(e)
+			}
+			second := httptest.NewRecorder()
+			routes.ServeHTTP(second, httptest.NewRequestWithContext(session, http.MethodGet, "/api/auth/google/callback?code=test&state="+secondFlow.Get("state"), nil))
+			if second.Code != http.StatusSeeOther {
+				t.Fatal("second tab could not finish", second.Code)
+			}
 		}
 		if rec.Code != want {
 			t.Fatalf("%s: HTTP %d", mode, rec.Code)

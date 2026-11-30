@@ -1,10 +1,10 @@
 package httpx
 
 import (
- "strings"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -57,11 +57,17 @@ func TestVisitorsExpire(t *testing.T) {
 	}
 }
 
-type readDeadlineWriter struct { *httptest.ResponseRecorder; until time.Time }
-func (w *readDeadlineWriter) SetReadDeadline(d time.Time) error { w.until=d;return nil }
+type readDeadlineWriter struct {
+	*httptest.ResponseRecorder
+	until time.Time
+}
+
+func (w *readDeadlineWriter) SetReadDeadline(d time.Time) error { w.until = d; return nil }
 func TestBodyReadDeadline(t *testing.T) {
-	w:=&readDeadlineWriter{ResponseRecorder:httptest.NewRecorder()}
-	Wrap(http.HandlerFunc(func(http.ResponseWriter,*http.Request){
-		if left:=time.Until(w.until);left<=0 || left>time.Minute{t.Fatal("body read has no bounded deadline",left)}
-	}),slog.Default()).ServeHTTP(w,httptest.NewRequestWithContext(t.Context(),http.MethodPost,"/api/test",strings.NewReader("body")))
+	w := &readDeadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+	Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		if left := time.Until(w.until); left <= 0 || left > time.Minute {
+			t.Fatal("body read has no bounded deadline", left)
+		}
+	}), slog.Default()).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/test", strings.NewReader("body")))
 }

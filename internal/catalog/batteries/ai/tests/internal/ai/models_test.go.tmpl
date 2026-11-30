@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	sdk "github.com/firebase/genkit/go/ai"
 	"github.com/google/uuid"
- sdk "github.com/firebase/genkit/go/ai"
 )
 
 func TestWorkspaceToolScope(t *testing.T) {
@@ -63,9 +63,14 @@ func TestStandaloneGeneration(t *testing.T) {
 }
 
 func TestEmbeddingModelConfig(t *testing.T) {
-	t.Setenv("AI_FAKE","true")
-	t.Setenv("AI_EMBEDDING_MODEL","googleai/custom-model")
-	cfg,err:=Load();if err!=nil || cfg.EmbeddingModel!="googleai/custom-model"{t.Fatal(cfg.EmbeddingModel,err)}
-	t.Setenv("AI_EMBEDDING_MODEL","other/")
-	if _,err:=Load();err==nil{t.Fatal("invalid embedding model accepted")}
+	t.Setenv("AI_FAKE", "true")
+	t.Setenv("AI_EMBEDDING_MODEL", "googleai/custom-model")
+	cfg, err := Load()
+	if err != nil || cfg.EmbeddingModel != "googleai/custom-model" {
+		t.Fatal(cfg.EmbeddingModel, err)
+	}
+	t.Setenv("AI_EMBEDDING_MODEL", "other/")
+	if _, err := Load(); err == nil {
+		t.Fatal("invalid embedding model accepted")
+	}
 }

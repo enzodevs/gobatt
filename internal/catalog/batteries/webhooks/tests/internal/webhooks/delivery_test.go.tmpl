@@ -2,6 +2,7 @@ package webhooks
 
 import (
 	"bytes"
+	"errors"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
 	"github.com/google/uuid"
@@ -12,9 +13,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
- "errors"
- "strings"
 )
 
 func TestSignedDelivery(t *testing.T) {
@@ -72,14 +72,22 @@ func TestSignedDelivery(t *testing.T) {
 	replacement := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { replacementCalls++ }))
 	defer replacement.Close()
 	s.cfg.DeliveryURL = replacement.URL
-	if err := s.configureDelivery(); err != nil { t.Fatal(err) }
+	if err := s.configureDelivery(); err != nil {
+		t.Fatal(err)
+	}
 	s.client.Transport = replacement.Client().Transport
-	if err := worker.Work(ctx, job); err == nil || replacementCalls != 0 { t.Fatal("queued message reached replacement",err) }
-	s.cfg.DeliveryURL = dest.URL+"/callback?access=sensitive"
-	if err := s.configureDelivery(); err != nil { t.Fatal(err) }
+	if err := worker.Work(ctx, job); err == nil || replacementCalls != 0 {
+		t.Fatal("queued message reached replacement", err)
+	}
+	s.cfg.DeliveryURL = dest.URL + "/callback?access=sensitive"
+	if err := s.configureDelivery(); err != nil {
+		t.Fatal(err)
+	}
 	s.client.Transport = dest.Client().Transport
 	s.client.Transport = brokenTransport{}
-	if err:=worker.Work(ctx,job); err==nil || strings.Contains(err.Error(),"sensitive") || !strings.Contains(err.Error(),id.String()) { t.Fatal("unsafe transport diagnostic",err) }
+	if err := worker.Work(ctx, job); err == nil || strings.Contains(err.Error(), "sensitive") || !strings.Contains(err.Error(), id.String()) {
+		t.Fatal("unsafe transport diagnostic", err)
+	}
 	s.client.Transport = dest.Client().Transport
 	for range 2 {
 		if err := worker.Work(ctx, job); err != nil {
@@ -92,4 +100,7 @@ func TestSignedDelivery(t *testing.T) {
 }
 
 type brokenTransport struct{}
-func (brokenTransport) RoundTrip(*http.Request)(*http.Response,error){return nil,errors.New("network failure")}
+
+func (brokenTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("network failure")
+}

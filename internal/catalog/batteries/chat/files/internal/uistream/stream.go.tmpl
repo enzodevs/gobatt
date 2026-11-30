@@ -3,10 +3,10 @@ package uistream
 
 import (
 	"encoding/json"
-	"fmt"
 	"errors"
- "time"
+	"fmt"
 	"net/http"
+	"time"
 )
 
 type Stream struct {
@@ -33,15 +33,19 @@ func (s *Stream) send(kind string, fields Frame) error {
 	if err != nil {
 		return fmt.Errorf("marshal stream frame: %w", err)
 	}
-	return s.write("data: "+string(b)+"\n\n")
+	return s.write("data: " + string(b) + "\n\n")
 }
 
 func (s *Stream) write(frame string) error {
-	if err:=s.controller.SetWriteDeadline(time.Now().Add(5*time.Second)); err!=nil && !errors.Is(err,http.ErrNotSupported) {
-		return fmt.Errorf("stream deadline: %w",err)
+	if err := s.controller.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return fmt.Errorf("stream deadline: %w", err)
 	}
-	if _,err:=fmt.Fprint(s.w,frame); err!=nil {return fmt.Errorf("stream frame: %w",err)}
-	if err:=s.controller.Flush();err!=nil{return fmt.Errorf("flush stream: %w",err)}
+	if _, err := fmt.Fprint(s.w, frame); err != nil {
+		return fmt.Errorf("stream frame: %w", err)
+	}
+	if err := s.controller.Flush(); err != nil {
+		return fmt.Errorf("flush stream: %w", err)
+	}
 	return nil
 }
 func (s *Stream) Done() error { return s.write("data: [DONE]\n\n") }

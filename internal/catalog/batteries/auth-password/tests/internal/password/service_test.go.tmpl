@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,8 +29,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
- "github.com/riverqueue/river/rivertype"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
 )
 
 var pool *pgxpool.Pool
@@ -90,8 +91,8 @@ func TestAccountLifecycle(t *testing.T) {
 		return b
 	}
 	credentials := `{"email":"alice@example.test","password":"some-test-password"}`
-	call("/api/auth/resend-verification","{}",401)
- call("/api/auth/register", credentials, 200)
+	call("/api/auth/resend-verification", "{}", 401)
+	call("/api/auth/register", credentials, 200)
 	call("/api/auth/login", credentials, 200)
 	var acct struct {
 		ID uuid.UUID `json:"id"`
@@ -99,12 +100,16 @@ func TestAccountLifecycle(t *testing.T) {
 	if err := json.Unmarshal(call("/api/auth/me", "", 200), &acct); err != nil {
 		t.Fatal(err)
 	}
-	call("/api/auth/resend-verification","{}",429)
-	if _,err:=pool.Exec(t.Context(),"UPDATE password_credentials SET verify_requested_at=now()-interval '21 minutes' WHERE user_id=$1",acct.ID);err!=nil{t.Fatal(err)}
-	call("/api/auth/resend-verification","{}",204)
-	call("/api/auth/resend-verification","{}",429)
+	call("/api/auth/resend-verification", "{}", 429)
+	if _, err := pool.Exec(t.Context(), "UPDATE password_credentials SET verify_requested_at=now()-interval '21 minutes' WHERE user_id=$1", acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	call("/api/auth/resend-verification", "{}", 204)
+	call("/api/auth/resend-verification", "{}", 429)
 	var verifyJobs int
-	if err:=pool.QueryRow(t.Context(),"SELECT count(*) FROM river_job WHERE kind='account_email' AND args->>'purpose'='verify' AND args->>'user'=$1",acct.ID.String()).Scan(&verifyJobs);err!=nil || verifyJobs!=2 {t.Fatal(verifyJobs,err)}
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM river_job WHERE kind='account_email' AND args->>'purpose'='verify' AND args->>'user'=$1", acct.ID.String()).Scan(&verifyJobs); err != nil || verifyJobs != 2 {
+		t.Fatal(verifyJobs, err)
+	}
 	var spaces []tenancy.Workspace
 	if err := json.Unmarshal(call("/api/workspaces", "", 200), &spaces); err != nil || len(spaces) != 1 {
 		t.Fatalf("workspaces: %v %v", spaces, err)
@@ -118,12 +123,13 @@ func TestAccountLifecycle(t *testing.T) {
 	call("/api/auth/request-reset", `{"email":"missing@example.test"}`, 204)
 	call("/api/auth/request-reset", `{"email":"alice@example.test"}`, 204)
 	call("/api/auth/login", `{"email":"alice@example.test","password":"incorrect-password"}`, 401)
-	m, err := mail.New(mail.Config{Profile: "local", MailDir: filepath.Join(t.TempDir(), "mail")}, slog.Default())
+	mailDir := filepath.Join(t.TempDir(), "mail")
+	m, err := mail.New(mail.Config{Profile: "local", MailDir: mailDir}, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := password.EmailWorker{Pool: pool, Mail: m, Origin: "http://localhost",Key:bytes.Repeat([]byte{3},32)}
-	job := &river.Job[password.EmailArgs]{JobRow:&rivertype.JobRow{ID:1}, Args: password.EmailArgs{User: acct.ID, Purpose: "reset"}}
+	worker := password.EmailWorker{Pool: pool, Mail: m, Origin: "http://localhost", Key: bytes.Repeat([]byte{3}, 32)}
+	job := &river.Job[password.EmailArgs]{JobRow: &rivertype.JobRow{ID: 1}, Args: password.EmailArgs{User: acct.ID, Purpose: "reset"}}
 	count := func(want int) {
 		var got int
 		if e := pool.QueryRow(t.Context(), "SELECT count(*) FROM email_tokens WHERE user_id=$1 AND purpose='reset'", acct.ID).Scan(&got); e != nil || got != want {
@@ -137,9 +143,25 @@ func TestAccountLifecycle(t *testing.T) {
 		}
 		count(1)
 		var digest []byte
-		if err := pool.QueryRow(t.Context(),"SELECT digest FROM email_tokens WHERE user_id=$1 AND purpose='reset'",acct.ID).Scan(&digest); err != nil { t.Fatal(err) }
-		if original != nil && !bytes.Equal(original,digest) { t.Fatal("retry invalidated the first delivered link") }
-		original=digest
+		if err := pool.QueryRow(t.Context(), "SELECT digest FROM email_tokens WHERE user_id=$1 AND purpose='reset'", acct.ID).Scan(&digest); err != nil {
+			t.Fatal(err)
+		}
+		if original != nil && !bytes.Equal(original, digest) {
+			t.Fatal("retry invalidated the first delivered link")
+		}
+		original = digest
+	}
+	mailFiles, err := os.ReadDir(mailDir)
+	if err != nil || len(mailFiles) != 2 {
+		t.Fatal("expected two delivered messages", err)
+	}
+	first, err := os.ReadFile(filepath.Join(mailDir, mailFiles[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := os.ReadFile(filepath.Join(mailDir, mailFiles[1].Name()))
+	if err != nil || !bytes.Equal(first, retry) {
+		t.Fatal("retry changed delivered link", err)
 	}
 	for _, purpose := range []string{"verify", "reset"} {
 		for _, valid := range []bool{false, true} {
@@ -169,7 +191,19 @@ func TestAccountLifecycle(t *testing.T) {
 	count(0)
 	call("/api/auth/me", "", 401)
 	call("/api/auth/login", `{"email":"alice@example.test","password":"new-test-password"}`, 200)
-	call("/api/auth/resend-verification","{}",409)
- call("/api/auth/logout", "{}", 204)
+	call("/api/auth/resend-verification", "{}", 409)
+	call("/api/auth/logout", "{}", 204)
 	call("/api/auth/me", "", 401)
+}
+
+func TestPersistentDeliveryKey(t *testing.T) {
+	t.Setenv("ACCOUNT_EMAIL_KEY", "")
+	if _, err := password.DeliveryKey(); err == nil {
+		t.Fatal("accepted missing key")
+	}
+	t.Setenv("ACCOUNT_EMAIL_KEY", strings.Repeat("ab", 32))
+	key, err := password.DeliveryKey()
+	if err != nil || len(key) != 32 {
+		t.Fatal(len(key), err)
+	}
 }

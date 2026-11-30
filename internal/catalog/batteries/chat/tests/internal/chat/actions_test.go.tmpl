@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"example.com/stack/internal/db/sqlc"
+	"fmt"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
- "net/http"
- "net/http/httptest"
- "fmt"
- "example.com/stack/internal/db/sqlc"
- "github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"example.com/stack/internal/ai"
 	"github.com/danielgtaylor/huma/v2"
@@ -48,7 +48,9 @@ func TestStoredAction(t *testing.T) {
 			return nil, e
 		}
 		if tag.RowsAffected() != 1 {
-			if _,err:=tx.Exec(ctx,"UPDATE workspaces SET name='partial' WHERE id=$1",scope.Workspace);err!=nil{return nil,err}
+			if _, err := tx.Exec(ctx, "UPDATE workspaces SET name='partial' WHERE id=$1", scope.Workspace); err != nil {
+				return nil, err
+			}
 			return nil, huma.Error403Forbidden("workspace is locked")
 		}
 		return map[string]string{"renamed": in.Title}, nil
@@ -79,28 +81,47 @@ func TestStoredAction(t *testing.T) {
 	if _, e := database.Exec(ctx, "UPDATE workspaces SET name='locked' WHERE id=$1", p.Workspace); e != nil {
 		t.Fatal(e)
 	}
-	mux:=http.NewServeMux()
-	s.Register(humago.New(mux,huma.DefaultConfig("chat","1")))
-	path:=fmt.Sprintf("/api/workspaces/%s/conversations/%s/approvals/%s",p.Workspace,p.Conversation,d.Approval)
-	body,e:=json.Marshal(d.Body);if e!=nil{t.Fatal(e)}
-	req:=httptest.NewRequestWithContext(ctx,http.MethodPost,path,strings.NewReader(string(body)))
-	req.Header.Set("Content-Type","application/json")
-	rec:=httptest.NewRecorder()
-	mux.ServeHTTP(rec,req)
+	mux := http.NewServeMux()
+	s.Register(humago.New(mux, huma.DefaultConfig("chat", "1")))
+	path := fmt.Sprintf("/api/workspaces/%s/conversations/%s/approvals/%s", p.Workspace, p.Conversation, d.Approval)
+	body, e := json.Marshal(d.Body)
+	if e != nil {
+		t.Fatal(e)
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
 	var frames []json.RawMessage
-	if rec.Code!=200 || json.Unmarshal(rec.Body.Bytes(),&frames)!=nil || len(frames)!=2 || !strings.Contains(string(frames[1]),"tool-output-error") {t.Fatal(rec.Code,rec.Body.String())}
-	wire:=strings.TrimSuffix(w.Body.String(),"data: [DONE]\n\n")
-	for _,frame:=range frames{wire+="data: "+string(frame)+"\n\n"}
-	rows,e:=s.Tenants.Q.History(ctx,sqlc.HistoryParams{WorkspaceID:p.Workspace,ConversationID:p.Conversation})
-	if e!=nil || len(rows)!=2{t.Fatal(rows,e)}
-	checkReducer(ctx,t,wire+"data: [DONE]\n\n",rows[1])
-	if _,e:=s.decide(ctx,&d);e==nil{t.Fatal("terminal proposal executed twice")}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &frames) != nil || len(frames) != 2 || !strings.Contains(string(frames[1]), "tool-output-error") {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	wire := strings.TrimSuffix(w.Body.String(), "data: [DONE]\n\n")
+	for _, frame := range frames {
+		wire += "data: " + string(frame) + "\n\n"
+	}
+	rows, e := s.Tenants.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
+	if e != nil || len(rows) != 2 {
+		t.Fatal(rows, e)
+	}
+	checkReducer(ctx, t, wire+"data: [DONE]\n\n", rows[1])
+	if _, e := s.decide(ctx, &d); e == nil {
+		t.Fatal("terminal proposal executed twice")
+	}
 	var workspaceName string
-	if e:=database.QueryRow(ctx,"SELECT name FROM workspaces WHERE id=$1",p.Workspace).Scan(&workspaceName);e!=nil || workspaceName!="locked"{t.Fatal("partial action committed",workspaceName,e)}
-	if _,e:=database.Exec(ctx,"UPDATE workspaces SET name='editable' WHERE id=$1",p.Workspace);e!=nil{t.Fatal(e)}
-	submit(ctx,t,s,p,"rename-again","fake")
-	if e:=database.QueryRow(ctx,"SELECT id,tool_call_id FROM approvals WHERE workspace_id=$1 AND approved IS NULL",p.Workspace).Scan(&d.Approval,&d.Body.Call);e!=nil{t.Fatal(e)}
-	if _,e:=s.decide(ctx,&d);e!=nil{t.Fatal(e)}
+	if e := database.QueryRow(ctx, "SELECT name FROM workspaces WHERE id=$1", p.Workspace).Scan(&workspaceName); e != nil || workspaceName != "locked" {
+		t.Fatal("partial action committed", workspaceName, e)
+	}
+	if _, e := database.Exec(ctx, "UPDATE workspaces SET name='editable' WHERE id=$1", p.Workspace); e != nil {
+		t.Fatal(e)
+	}
+	submit(ctx, t, s, p, "rename-again", "fake")
+	if e := database.QueryRow(ctx, "SELECT id,tool_call_id FROM approvals WHERE workspace_id=$1 AND approved IS NULL", p.Workspace).Scan(&d.Approval, &d.Body.Call); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.decide(ctx, &d); e != nil {
+		t.Fatal(e)
+	}
 	var tool, result, uiResult string
 	if e := database.QueryRow(ctx, `SELECT model_messages->-1->'content'->0->'toolResponse'->>'name',model_messages->-1->'content'->0->'toolResponse'->'output'->>'renamed',parts->-1->'output'->>'renamed' FROM messages WHERE workspace_id=$1 AND role='assistant' ORDER BY seq DESC LIMIT 1`, p.Workspace).Scan(&tool, &result, &uiResult); e != nil || tool != name || result != stored.Title || uiResult != result {
 		t.Fatal(tool, result, uiResult, e)

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"example.com/stack/internal/platform/ids"
 	"fmt"
- "log/slog"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -26,17 +26,25 @@ const expireRunning = "UPDATE turns SET state='interrupted',incomplete=true WHER
 
 // Reconcile runs with the server lifetime so abandoned turns settle even on idle workspaces.
 func (s *Service) Reconcile(ctx context.Context) {
-	ticker:=time.NewTicker(time.Minute)
+	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
-		if _,err:=s.Pool.Exec(ctx,expireRunning); err!=nil && ctx.Err()==nil { slog.ErrorContext(ctx,"could not reconcile expired turns") }
-		select {case <-ctx.Done():return;case <-ticker.C:}
+		if _, err := s.Pool.Exec(ctx, expireRunning); err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "could not reconcile expired turns")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
 func (t *turn) reserve(ctx context.Context, text string) error {
-	if _,err:=t.s.Pool.Exec(ctx,expireRunning+" AND workspace_id=$1 AND conversation_id=$2",t.input.Workspace,t.input.ID);err!=nil{return err}
- return pgx.BeginFunc(ctx, t.s.Pool, func(tx pgx.Tx) error {
+	if _, err := t.s.Pool.Exec(ctx, expireRunning+" AND workspace_id=$1 AND conversation_id=$2", t.input.Workspace, t.input.ID); err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, t.s.Pool, func(tx pgx.Tx) error {
 		// Workspace lock covers only the admission counters; no model call occurs in this transaction.
 		var lock int
 		if err := tx.QueryRow(ctx, "SELECT 1 FROM workspaces WHERE id=$1 FOR UPDATE", t.input.Workspace).Scan(&lock); err != nil {
@@ -50,9 +58,11 @@ func (t *turn) reserve(ctx context.Context, text string) error {
 		if blocked {
 			return errBusy
 		}
-		limit:=t.s.DailyTurnLimit
- if limit==0 {limit=500}
- if daily >= limit {
+		limit := t.s.DailyTurnLimit
+		if limit == 0 {
+			limit = 500
+		}
+		if daily >= limit {
 			return errBudget
 		}
 		tag, e := tx.Exec(ctx, "UPDATE conversations SET updated_at=now() WHERE workspace_id=$1 AND id=$2 AND NOT deleted", t.input.Workspace, t.input.ID)
@@ -193,7 +203,9 @@ func (t *turn) settle(ctx context.Context, outcome settlement) error {
 			state = "interrupted"
 		case pending:
 			state = "pending"
-			if _,e:=q.LockDecisionMember(ctx,sqlc.LockDecisionMemberParams{WorkspaceID:t.input.Workspace,UserID:t.user}); e!=nil{return e}
+			if _, e := q.LockDecisionMember(ctx, sqlc.LockDecisionMemberParams{WorkspaceID: t.input.Workspace, UserID: t.user}); e != nil {
+				return e
+			}
 			if e := q.RequireApproval(ctx, v.proposal); e != nil {
 				return e
 			}

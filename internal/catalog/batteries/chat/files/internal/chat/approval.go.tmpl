@@ -11,7 +11,7 @@ import (
 	sdk "github.com/firebase/genkit/go/ai"
 )
 
-func recordDecision(ctx context.Context, q *sqlc.Queries, in *Decision, d sqlc.DecideRow, result any,terminal uistream.Frame) error {
+func recordDecision(ctx context.Context, q *sqlc.Queries, in *Decision, d sqlc.DecideRow, result any, terminal uistream.Frame) error {
 	row, err := q.LockAssistant(ctx, sqlc.LockAssistantParams{WorkspaceID: in.Workspace, ConversationID: in.Conversation, ID: d.MessageID})
 	if err != nil {
 		return fmt.Errorf("lock message: %w", err)
@@ -31,7 +31,10 @@ func recordDecision(ctx context.Context, q *sqlc.Queries, in *Decision, d sqlc.D
 		}
 		found = true
 		p["state"] = "output-denied"
-		if message,failed:=terminal["errorText"];failed{p["state"]="output-error";p["errorText"]=message} else if in.Body.Approved {
+		if message, failed := terminal["errorText"]; failed {
+			p["state"] = "output-error"
+			p["errorText"] = message
+		} else if in.Body.Approved {
 			p["state"] = "output-available"
 			p["output"] = result
 		}

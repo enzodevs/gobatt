@@ -3,7 +3,7 @@ package password
 import (
 	"context"
 	"crypto/hmac"
- "encoding/hex"
+	"encoding/hex"
 
 	"crypto/sha256"
 	"errors"
@@ -33,14 +33,18 @@ type EmailWorker struct {
 	Pool   *pgxpool.Pool
 	Mail   *mail.Mailer
 	Origin string
- Key []byte
+	Key    []byte
 }
 
 func (w *EmailWorker) Work(ctx context.Context, job *river.Job[EmailArgs]) error {
-	if len(w.Key)!=32 || job.JobRow==nil || job.ID<=0 { return errors.New("invalid email delivery identity or key") }
-	mac:=hmac.New(sha256.New,w.Key)
-	if _,err:=fmt.Fprintf(mac,"%s/%s/%d/%d",job.Args.User,job.Args.Purpose,job.Args.Epoch,job.ID);err!=nil{return err}
-	token:=hex.EncodeToString(mac.Sum(nil))
+	if len(w.Key) != 32 || job.JobRow == nil || job.ID <= 0 {
+		return errors.New("invalid email delivery identity or key")
+	}
+	mac := hmac.New(sha256.New, w.Key)
+	if _, err := fmt.Fprintf(mac, "%s/%s/%d/%d", job.Args.User, job.Args.Purpose, job.Args.Epoch, job.ID); err != nil {
+		return err
+	}
+	token := hex.EncodeToString(mac.Sum(nil))
 	digest := sha256.Sum256([]byte(token))
 	var email string
 	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
@@ -53,15 +57,21 @@ func (w *EmailWorker) Work(ctx context.Context, job *river.Job[EmailArgs]) error
 			return nil
 		}
 		var issued bool
-		e=tx.QueryRow(ctx,`INSERT INTO account_email_deliveries(user_id,purpose,job_id) VALUES($1,$2,$3)
-ON CONFLICT(user_id,purpose) DO UPDATE SET job_id=excluded.job_id WHERE account_email_deliveries.job_id < excluded.job_id RETURNING true`,u.ID,job.Args.Purpose,job.ID).Scan(&issued)
-		if errors.Is(e,pgx.ErrNoRows) {
+		e = tx.QueryRow(ctx, `INSERT INTO account_email_deliveries(user_id,purpose,job_id) VALUES($1,$2,$3)
+ON CONFLICT(user_id,purpose) DO UPDATE SET job_id=excluded.job_id WHERE account_email_deliveries.job_id < excluded.job_id RETURNING true`, u.ID, job.Args.Purpose, job.ID).Scan(&issued)
+		if errors.Is(e, pgx.ErrNoRows) {
 			var valid bool
-			if e:=tx.QueryRow(ctx,"SELECT EXISTS(SELECT FROM email_tokens WHERE digest=$1 AND expires_at>now())",digest[:]).Scan(&valid); e!=nil{return e}
-			if valid {email=u.Email}
+			if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM email_tokens WHERE digest=$1 AND expires_at>now())", digest[:]).Scan(&valid); e != nil {
+				return e
+			}
+			if valid {
+				email = u.Email
+			}
 			return nil
 		}
-		if e!=nil{return e}
+		if e != nil {
+			return e
+		}
 		email = u.Email
 		if e := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: u.ID, Purpose: job.Args.Purpose}); e != nil {
 			return e
@@ -138,26 +148,42 @@ func (s *Service) consume(ctx context.Context, token, purpose, password string) 
 	return nil
 }
 
-func (s *Service) resendVerification(ctx context.Context,_ *struct{})(*struct{},error){
-	account,err:=s.User(ctx)
-	if err!=nil{return nil,err}
-	err=pgx.BeginFunc(ctx,s.Pool,func(tx pgx.Tx)error{
-		u,e:=sqlc.New(tx).LockUser(ctx,account.ID)
-		if e!=nil{return e}
-		if u.CredentialEpoch!=account.CredentialEpoch{return huma.Error401Unauthorized("login required")}
-		if u.VerifiedAt.Valid{return huma.Error409Conflict("account already verified")}
-		tag,e:=tx.Exec(ctx,"UPDATE password_credentials SET verify_requested_at=now() WHERE user_id=$1 AND verify_requested_at<=now()-interval '1 minute'",u.ID)
-		if e!=nil{return e}
-		if tag.RowsAffected()!=1{return huma.Error429TooManyRequests("verification requested recently")}
-		_,e=s.Jobs.InsertTx(ctx,tx,EmailArgs{User:u.ID,Purpose:"verify",Epoch:u.CredentialEpoch},nil)
+func (s *Service) resendVerification(ctx context.Context, _ *struct{}) (*struct{}, error) {
+	account, err := s.User(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		u, e := sqlc.New(tx).LockUser(ctx, account.ID)
+		if e != nil {
+			return e
+		}
+		if u.CredentialEpoch != account.CredentialEpoch {
+			return huma.Error401Unauthorized("login required")
+		}
+		if u.VerifiedAt.Valid {
+			return huma.Error409Conflict("account already verified")
+		}
+		tag, e := tx.Exec(ctx, "UPDATE password_credentials SET verify_requested_at=now() WHERE user_id=$1 AND verify_requested_at<=now()-interval '1 minute'", u.ID)
+		if e != nil {
+			return e
+		}
+		if tag.RowsAffected() != 1 {
+			return huma.Error429TooManyRequests("verification requested recently")
+		}
+		_, e = s.Jobs.InsertTx(ctx, tx, EmailArgs{User: u.ID, Purpose: "verify", Epoch: u.CredentialEpoch}, nil)
 		return e
 	})
-	if status,ok:=errors.AsType[huma.StatusError](err);ok{return nil,status}
-	if err!=nil{return nil,huma.Error500InternalServerError("verification request unavailable")}
-	return new(struct{}),nil
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return nil, status
+	}
+	if err != nil {
+		return nil, huma.Error500InternalServerError("verification request unavailable")
+	}
+	return new(struct{}), nil
 }
 func (s *Service) tokenRoutes(api huma.API) {
-	huma.Post(api,"/api/auth/resend-verification",s.resendVerification)
+	huma.Post(api, "/api/auth/resend-verification", s.resendVerification)
 	huma.Post(api, "/api/auth/verify", func(ctx context.Context, in *TokenRequest) (*struct{}, error) {
 		return new(struct{}), s.consume(ctx, in.Body.Token, "verify", "")
 	})

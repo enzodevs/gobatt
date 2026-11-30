@@ -75,6 +75,6 @@ func (s *Service) reserveUpload(ctx context.Context, a CleanupArgs) error {
 }
 
 func (s *Service) remove(ctx context.Context, in sqlc.DeleteDocumentParams) error {
-	_,err := sqlc.New(s.Pool).DeleteDocument(ctx,in)
- return err
+	_, err := sqlc.New(s.Pool).DeleteDocument(ctx, in)
+	return err
 }

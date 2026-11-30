@@ -2,14 +2,14 @@ package password
 
 import (
 	"context"
- "encoding/hex"
- "os"
- "errors"
+	"encoding/hex"
+	"errors"
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"os"
 	"strings"
 )
 
@@ -19,11 +19,14 @@ type Service struct {
 }
 
 // DeliveryKey loads a stable secret kept outside the database and job arguments.
-func DeliveryKey() ([]byte,error) {
-	key,err:=hex.DecodeString(os.Getenv("ACCOUNT_EMAIL_KEY"))
-	if err!=nil || len(key)!=32 {return nil,errors.New("ACCOUNT_EMAIL_KEY requires 32 hex-encoded random bytes")}
-	return key,nil
+func DeliveryKey() ([]byte, error) {
+	key, err := hex.DecodeString(os.Getenv("ACCOUNT_EMAIL_KEY"))
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("ACCOUNT_EMAIL_KEY requires 32 hex-encoded random bytes")
+	}
+	return key, nil
 }
+
 type Config struct{}
 
 func New(accounts *auth.Service, jobs *river.Client[pgx.Tx]) (*Service,error) {

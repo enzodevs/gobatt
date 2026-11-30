@@ -37,8 +37,8 @@ type (
 		Location string `json:"location"`
 	}
 	Scope struct {
-		workspace uuid.UUID
- retrieved bool
+		workspace     uuid.UUID
+		retrieved     bool
 		DisableSearch bool
 		RequireSearch bool
 		PlainAnswer   bool
@@ -54,19 +54,23 @@ func Scoped(ctx context.Context, w uuid.UUID, s Scope) context.Context {
 }
 
 // ForStep freezes the tool policy against the history sent to the provider.
-func ForStep(ctx context.Context,history []*sdk.Message) context.Context {
-	s,_:=ctx.Value(scopeKey{}).(Scope)
-	s.retrieved=retrievalIndex(history)>=0
-	s.RequireSearch=s.RequireSearch && !s.DisableSearch && !s.PlainAnswer && !s.retrieved && len(history)>0 && history[len(history)-1].Role==sdk.RoleUser
-	return context.WithValue(ctx,scopeKey{},s)
+func ForStep(ctx context.Context, history []*sdk.Message) context.Context {
+	s, _ := ctx.Value(scopeKey{}).(Scope)
+	s.retrieved = retrievalIndex(history) >= 0
+	s.RequireSearch = s.RequireSearch && !s.DisableSearch && !s.PlainAnswer && !s.retrieved && len(history) > 0 && history[len(history)-1].Role == sdk.RoleUser
+	return context.WithValue(ctx, scopeKey{}, s)
 }
-func StepAllows(ctx context.Context,name string)bool{
-	s,_:=ctx.Value(scopeKey{}).(Scope)
+func StepAllows(ctx context.Context, name string) bool {
+	s, _ := ctx.Value(scopeKey{}).(Scope)
 	switch {
-	case s.PlainAnswer:return false
-	case s.retrieved:return IsDisplay(name)
-	case s.RequireSearch:return name=="search_documents"
-	default:return !s.DisableSearch || name!="search_documents"
+	case s.PlainAnswer:
+		return false
+	case s.retrieved:
+		return IsDisplay(name)
+	case s.RequireSearch:
+		return name == "search_documents"
+	default:
+		return !s.DisableSearch || name != "search_documents"
 	}
 }
 
@@ -91,8 +95,10 @@ func (m *Models) DefaultModel() string { return m.config.Model }
 
 // NewModels binds explicitly configured model and tool implementations.
 func NewModels(ctx context.Context, c Config) *Models {
-	if c.EmbeddingModel==""{c.EmbeddingModel="googleai/gemini-embedding-2"}
- var opts []genkit.GenkitOption
+	if c.EmbeddingModel == "" {
+		c.EmbeddingModel = "googleai/gemini-embedding-2"
+	}
+	var opts []genkit.GenkitOption
 	if !c.Fake {
 		opts = append(opts, genkit.WithPlugins(&googlegenai.GoogleAI{APIKey: c.Key}))
 	}
@@ -221,7 +227,7 @@ func fakeLibraryMatch(text string, titles []string) bool {
 }
 
 func (m *Models) RunTool(ctx context.Context, name string, input any) (any, error) {
-	if _, action := m.Approval(name); action || !StepAllows(ctx,name) || !slices.ContainsFunc(m.Tools, func(ref sdk.ToolRef) bool { return ref.Name() == name }) {
+	if _, action := m.Approval(name); action || !StepAllows(ctx, name) || !slices.ContainsFunc(m.Tools, func(ref sdk.ToolRef) bool { return ref.Name() == name }) {
 		return nil, errors.New("tool not enabled for direct execution")
 	}
 	tool := genkit.LookupTool(m.G, name)
@@ -263,10 +269,12 @@ func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Messa
 	if !slices.Contains(m.config.Models, name) {
 		return nil, errors.New("model is not allowed")
 	}
-	ctx=ForStep(ctx,history)
- refs:=slices.DeleteFunc(slices.Clone(m.Tools),func(ref sdk.ToolRef)bool{return !StepAllows(ctx,ref.Name())})
+	ctx = ForStep(ctx, history)
+	refs := slices.DeleteFunc(slices.Clone(m.Tools), func(ref sdk.ToolRef) bool { return !StepAllows(ctx, ref.Name()) })
 	scope, _ := ctx.Value(scopeKey{}).(Scope)
-	if len(history) == 0 { return nil, errors.New("empty model history") }
+	if len(history) == 0 {
+		return nil, errors.New("empty model history")
+	}
 	force := scope.RequireSearch
 	// After retrieval keep the same grounded question for every remaining
 	// provider call, including the prose following a display.
@@ -298,7 +306,12 @@ func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Messa
 	return resp, nil
 }
 
-func (m *Models) EmbeddingModel()string{if m.config.Fake{return "local/fake/"+m.config.EmbeddingModel};return m.config.EmbeddingModel}
+func (m *Models) EmbeddingModel() string {
+	if m.config.Fake {
+		return "local/fake/" + m.config.EmbeddingModel
+	}
+	return m.config.EmbeddingModel
+}
 
 func (m *Models) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	if m.config.Fake {

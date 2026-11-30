@@ -2,8 +2,8 @@ package rag
 
 import (
 	"context"
-"example.com/stack/internal/platform/ids"
 	"errors"
+	"example.com/stack/internal/platform/ids"
 	"fmt"
 	"slices"
 	"time"
@@ -32,7 +32,7 @@ type (
 		Tenants tenancy.Service
 		Bucket  *blob.Bucket
 		Models  interface {
-			EmbeddingModel()string
+			EmbeddingModel() string
 			Embed(context.Context, []string) ([][]float32, error)
 		}
 		Tika string
@@ -110,14 +110,16 @@ func (s *Service) index(ctx context.Context, a Args, key string, claim uuid.UUID
 		vectors = append(vectors, v...)
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		tag, e := tx.Exec(ctx, "UPDATE documents SET status='ready',claim=NULL,lease_until=NULL,extracted=$5,page_count=$6,embedding_model=$7,embedding_dimensions=$8 WHERE workspace_id=$1 AND id=$2 AND revision=$3 AND claim=$4", a.Workspace, a.Document, a.Revision, claim, text, pages,s.Models.EmbeddingModel(),ai.Dimensions)
+		tag, e := tx.Exec(ctx, "UPDATE documents SET status='ready',claim=NULL,lease_until=NULL,extracted=$5,page_count=$6,embedding_model=$7,embedding_dimensions=$8 WHERE workspace_id=$1 AND id=$2 AND revision=$3 AND claim=$4", a.Workspace, a.Document, a.Revision, claim, text, pages, s.Models.EmbeddingModel(), ai.Dimensions)
 		if e != nil {
 			return fmt.Errorf("publish revision: %w", e)
 		}
 		if tag.RowsAffected() == 0 {
 			return nil
 		}
-		if _,e:=tx.Exec(ctx,"DELETE FROM chunks WHERE workspace_id=$1 AND document_id=$2 AND revision=$3",a.Workspace,a.Document,a.Revision);e!=nil{return e}
+		if _, e := tx.Exec(ctx, "DELETE FROM chunks WHERE workspace_id=$1 AND document_id=$2 AND revision=$3", a.Workspace, a.Document, a.Revision); e != nil {
+			return e
+		}
 		for i, span := range spans {
 			if _, e := tx.Exec(ctx, "INSERT INTO chunks(workspace_id,document_id,revision,position,location,start_byte,end_byte,body,embedding) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", a.Workspace, a.Document, a.Revision, i, span.Location, span.Start, span.End, span.Text, pgvector.NewHalfVector(vectors[i])); e != nil {
 				return fmt.Errorf("insert chunk: %w", e)
@@ -129,7 +131,7 @@ func (s *Service) index(ctx context.Context, a Args, key string, claim uuid.UUID
 
 const scopedSearch = `WITH scoped AS MATERIALIZED (SELECT concat(c.document_id,':',c.revision,':',c.position) AS id,d.title,c.document_id,c.revision,c.position,c.location,c.embedding FROM chunks c JOIN documents d ON (c.workspace_id,c.document_id,c.revision)=(d.workspace_id,d.id,d.revision) WHERE c.workspace_id=$1 AND d.status='ready') , hits AS (SELECT *,embedding <=> $2 AS distance FROM scoped ORDER BY distance,id LIMIT 5) SELECT id,title,(SELECT string_agg(n.body,E'\n' ORDER BY n.position) FROM chunks n WHERE n.workspace_id=$1 AND (n.document_id,n.revision,n.location)=(h.document_id,h.revision,h.location) AND n.position BETWEEN h.position-4 AND h.position+4),location FROM hits h ORDER BY distance,id`
 
-var errReindex=errors.New("reindex workspace documents for the configured embedding model and dimension")
+var errReindex = errors.New("reindex workspace documents for the configured embedding model and dimension")
 
 func (s *Service) Search(ctx context.Context, workspace uuid.UUID, query string) ([]ai.Source, error) {
 	v, err := s.Models.Embed(ctx, []string{query})
@@ -137,15 +139,23 @@ func (s *Service) Search(ctx context.Context, workspace uuid.UUID, query string)
 		return nil, err
 	}
 	var hits []ai.Source
-	err=pgx.BeginTxFunc(ctx,s.Pool,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly},func(tx pgx.Tx)error{
+	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var mismatch bool
-		if e:=tx.QueryRow(ctx,"SELECT EXISTS(SELECT FROM documents WHERE workspace_id=$1 AND status='ready' AND (embedding_model IS DISTINCT FROM $2 OR embedding_dimensions IS DISTINCT FROM $3))",workspace,s.Models.EmbeddingModel(),ai.Dimensions).Scan(&mismatch);e!=nil{return e}
-		if mismatch{return errReindex}
-		rows,e:=tx.Query(ctx,scopedSearch,workspace,pgvector.NewHalfVector(v[0]))
-		if e!=nil{return e}
-		hits,e=pgx.CollectRows(rows,pgx.RowToStructByPos[ai.Source])
+		if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM documents WHERE workspace_id=$1 AND status='ready' AND (embedding_model IS DISTINCT FROM $2 OR embedding_dimensions IS DISTINCT FROM $3))", workspace, s.Models.EmbeddingModel(), ai.Dimensions).Scan(&mismatch); e != nil {
+			return e
+		}
+		if mismatch {
+			return errReindex
+		}
+		rows, e := tx.Query(ctx, scopedSearch, workspace, pgvector.NewHalfVector(v[0]))
+		if e != nil {
+			return e
+		}
+		hits, e = pgx.CollectRows(rows, pgx.RowToStructByPos[ai.Source])
 		return e
 	})
-	if err!=nil{return nil,fmt.Errorf("retrieve: %w",err)}
-	return hits,nil
+	if err != nil {
+		return nil, fmt.Errorf("retrieve: %w", err)
+	}
+	return hits, nil
 }

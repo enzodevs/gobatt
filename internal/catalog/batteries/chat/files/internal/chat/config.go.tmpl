@@ -1,9 +1,19 @@
 package chat
 
-import ("github.com/caarlos0/env/v11";"errors")
+import (
+	"errors"
+	"github.com/caarlos0/env/v11"
+)
 
 type Config struct {
-    DailyTurnLimit int `env:"CHAT_DAILY_TURN_LIMIT" envDefault:"500"`
- SystemPrompt string `env:"CHAT_SYSTEM_PROMPT"`
+	DailyTurnLimit int    `env:"CHAT_DAILY_TURN_LIMIT" envDefault:"500"`
+	SystemPrompt   string `env:"CHAT_SYSTEM_PROMPT"`
 }
-func Load()(Config,error){c,err:=env.ParseAs[Config]();if err!=nil || c.DailyTurnLimit<=0{return Config{},errors.New("CHAT_DAILY_TURN_LIMIT must be a positive integer")};return c,nil}
+
+func Load() (Config, error) {
+	c, err := env.ParseAs[Config]()
+	if err != nil || c.DailyTurnLimit <= 0 {
+		return Config{}, errors.New("CHAT_DAILY_TURN_LIMIT must be a positive integer")
+	}
+	return c, nil
+}
