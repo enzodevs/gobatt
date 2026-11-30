@@ -32,7 +32,7 @@ listed="$(go list -e -f '{{$d := .Dir}}{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{e
 present="$(find "$PWD" -name '*.go' -not -path '*/node_modules/*' -not -path '*/vendor/*' -not -path '*/testdata/*' -not -path '*/.*/*' | sort)"
 hidden="$(comm -23 <(echo "$present") <(echo "$listed" | sort -u))"
 if [ $lrc -ne 0 ]; then step coverage fail; echo "$listed"
-elif [ -n "$hidden" ]; then step coverage fail; echo "  files outside the build (build tags, ignore directives, nested modules):"; echo "$hidden" | sed "s|$PWD/|  |"
+elif [ -n "$hidden" ]; then step coverage fail; echo "  files outside the build (build tags, ignore directives, nested modules):"; printf '%s\n' "${hidden//"$PWD"\//  }"
 else step coverage pass; fi
 
 out="$(golangci-lint fmt --diff -c .golangci.yml ./... 2>&1)"; rc=$?
@@ -64,8 +64,8 @@ elif [ $rc -eq 3 ]; then step nilaway fail; echo "$out"
 else step nilaway fail; echo "  nilaway error (exit $rc):"; echo "$out"; fi
 
 profile=$(mktemp) || exit 2
-events=$(mktemp) || exit 2
-trap 'rm -f "$profile" "$events"' EXIT
+events=$GOBATT_TEST_EVENTS
+trap 'rm -f "$profile"' EXIT
 owned=$(go list ./... | rg -v '/internal/db/sqlc$' | paste -sd, -) || exit 2
 out="$(go test -race -count=1 -coverpkg="$owned" -coverprofile="$profile" -json ./... 2>&1)"; rc=$?
 printf '%s\n' "$out" >"$events"

@@ -330,7 +330,7 @@ def dotenv_gate(core):
         assert len(out.splitlines()) <= 22 and "vuln         fail" in out, out
         log = Path(re.search(r"(?m)^Full log: (.+)$", out)[1])
         raw = log.read_text()
-        assert "30" in raw, raw
+        assert "30" in raw and "Go race test events" in raw and '"Action":"pass"' in raw, raw
         for step in ("drift", "compose", "generated", "coverage", "fmt", "lint", "nolint", "suppress",
                      "nilaway", "critical", "statements", "test", "e2e"):
             assert re.search(rf"(?m)^{step}\s+pass$", raw), raw
