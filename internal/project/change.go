@@ -372,7 +372,17 @@ func mutationLock(ctx context.Context, dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(root, "gobatt.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	gitRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	f, err := gitRoot.OpenFile("gobatt.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if e := gitRoot.Close(); e != nil {
+		if f != nil {
+			return nil, errors.Join(err, e, f.Close())
+		}
+		return nil, errors.Join(err, e)
+	}
 	if err != nil {
 		return nil, err
 	}

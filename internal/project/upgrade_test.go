@@ -15,6 +15,7 @@ import (
 func TestUpgradeResolution(t *testing.T)                               { exerciseUpgrade(t, false) }
 func TestInterruptedPublicationResumesVerifiedResolution(t *testing.T) { exerciseUpgrade(t, true) }
 func exerciseUpgrade(t *testing.T, interrupt bool) {
+	t.Helper()
 	stubCommands(t)
 	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/upgrade", []string{"auth-password"}); err != nil {
