@@ -2,7 +2,9 @@ package project
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -286,5 +288,42 @@ func TestArchivedGateTreatsEnvAsData(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "evaluated")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
+	}
+}
+
+func TestOnlyReservedServiceIdentitiesAreCleaned(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte("#!/bin/sh\nif test -n \"$RESERVED\"; then echo \"COMPOSE_PROJECT_NAME=$RESERVED\" > .env; fi\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$@\" > teardown\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	for _, partial := range []bool{false, true} {
+		dir := t.TempDir()
+		root, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256([]byte(root))
+		project := fmt.Sprintf("gobatt-%x", digest[:12])
+		t.Setenv("RESERVED", "")
+		if partial {
+			t.Setenv("RESERVED", project)
+		}
+		if err := withServices(t.Context(), dir, func() error { t.Fatal("startup failed"); return nil }); err == nil {
+			t.Fatal("allocator failure lost")
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "teardown"))
+		if !partial {
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("unreserved: %s %v", data, err)
+			}
+			continue
+		}
+		if err != nil || string(data) != "compose -p "+project+" down --volumes\n" {
+			t.Fatalf("partially started: %s %v", data, err)
+		}
 	}
 }

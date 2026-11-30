@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -213,6 +214,21 @@ func gitCommit(ctx context.Context, dir, message string) error {
 	return err
 }
 
+// The allocator writes this header exclusively before starting Compose. On a
+// failed startup it distinguishes a partially created stack from an unused name.
+func serviceReserved(dir, project string) (bool, error) {
+	f, err := os.OpenInRoot(dir, ".env")
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	header := "COMPOSE_PROJECT_NAME=" + project + "\n"
+	data, e := io.ReadAll(io.LimitReader(f, int64(len(header))))
+	return string(data) == header, errors.Join(e, f.Close())
+}
+
 // The allocator derives its unique Compose identity from this disposable worktree.
 func withServices(ctx context.Context, dir string, run func() error) (err error) {
 	if _, e := os.Lstat(filepath.Join(dir, ".env")); !errors.Is(e, fs.ErrNotExist) {
@@ -227,7 +243,18 @@ func withServices(ctx context.Context, dir string, run func() error) (err error)
 	}
 	digest := sha256.Sum256([]byte(absolute))
 	project := fmt.Sprintf("gobatt-%x", digest[:12])
+	started := false
 	defer func() {
+		if !started {
+			reserved, e := serviceReserved(dir, project)
+			if e != nil {
+				err = errors.Join(err, e)
+				return
+			}
+			if !reserved {
+				return
+			}
+		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		_, e := command(cleanup, dir, "docker", "compose", "-p", project, "down", "--volumes")
@@ -236,6 +263,7 @@ func withServices(ctx context.Context, dir string, run func() error) (err error)
 	if _, err := command(ctx, dir, "python3", "scripts/local-services.py"); err != nil {
 		return err
 	}
+	started = true
 	return run()
 }
 
