@@ -2,9 +2,9 @@ package chat
 
 import (
 	"context"
-"example.com/stack/internal/platform/ids"
 	"encoding/json"
 	"errors"
+	"example.com/stack/internal/platform/ids"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -79,9 +79,17 @@ func (s *Service) Stream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "model capacity exhausted", http.StatusTooManyRequests)
 		return
 	}
-	turnID,err:=ids.New();if err!=nil{http.Error(w,"turn unavailable",http.StatusInternalServerError);return}
- assistant,err:=ids.New();if err!=nil{http.Error(w,"message unavailable",http.StatusInternalServerError);return}
- t := turn{s: s, input: in, user: user.ID, id: turnID, assistant: assistant, reason: "stop"}
+	turnID, err := ids.New()
+	if err != nil {
+		http.Error(w, "turn unavailable", http.StatusInternalServerError)
+		return
+	}
+	assistant, err := ids.New()
+	if err != nil {
+		http.Error(w, "message unavailable", http.StatusInternalServerError)
+		return
+	}
+	t := turn{s: s, input: in, user: user.ID, id: turnID, assistant: assistant, reason: "stop"}
 	if err := t.reserve(ctx, in.Text); err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, errBusy) {
@@ -98,7 +106,7 @@ func (s *Service) Stream(w http.ResponseWriter, r *http.Request) {
 		t.parts = append(t.parts, ui.Frame{"type": "data-turn-status", "data": "interrupted"})
 		c, stop := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 		defer stop()
-		if e := t.settle(c, "interrupted"); e != nil && !errors.Is(e, errBusy) {
+		if e := t.settle(c, interrupted{}); e != nil && !errors.Is(e, errBusy) {
 			slog.ErrorContext(c, "could not settle interrupted turn", "turn", t.id)
 		}
 		if r.Context().Err() != nil {
@@ -180,12 +188,12 @@ func (t *turn) run(ctx context.Context) error {
 				scope.DisableSearch = true
 			}
 		}
-		state := "complete"
+		var outcome settlement = complete{}
 		switch {
 		case t.toolFailed:
 			t.reason = "error"
 		case t.approval != nil:
-			state = "pending"
+			outcome = pending{*t.approval}
 			t.reason = "tool-calls"
 		case resp.FinishReason == sdk.FinishReasonLength:
 			t.reason = "length"
@@ -197,7 +205,7 @@ func (t *turn) run(ctx context.Context) error {
 			t.reason = "other"
 		}
 		if len(calls) == 0 || t.approval != nil || t.toolFailed {
-			if err := t.settle(ctx, state); err != nil {
+			if err := t.settle(ctx, outcome); err != nil {
 				return err
 			}
 			if t.approval != nil {
@@ -303,8 +311,11 @@ func (t *turn) tool(ctx context.Context, p *sdk.Part) error {
 		} else {
 			input = raw
 			req.Input = raw
-			approvalID,err:=ids.New();if err!=nil{return err}
- t.approval = &sqlc.RequireApprovalParams{ID: approvalID, WorkspaceID: t.input.Workspace, ConversationID: t.input.ID, UserID: t.user, ToolCallID: call, Input: raw, ToolName: action.Name, MessageID: t.assistant, ModelRef: req.Ref}
+			approvalID, err := ids.New()
+			if err != nil {
+				return err
+			}
+			t.approval = &sqlc.RequireApprovalParams{ID: approvalID, WorkspaceID: t.input.Workspace, ConversationID: t.input.ID, UserID: t.user, ToolCallID: call, Input: raw, ToolName: action.Name, MessageID: t.assistant, ModelRef: req.Ref}
 		}
 	}
 	if err := t.stream.ToolInputAvailable(ui.ToolInputAvailable{Call: call, Name: req.Name, Input: input}); err != nil {

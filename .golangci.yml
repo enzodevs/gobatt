@@ -32,6 +32,7 @@ linters:
     - unused
     - ineffassign
     - wastedassign
+    - gochecksumtype   # exhaustive type switches on sealed interfaces
     - exhaustive      # switch over enums must cover every value
     - gocritic
     - unparam
@@ -78,6 +79,8 @@ linters:
         - name: var-naming
     gocritic:
       enabled-tags: [diagnostic]
+    gochecksumtype:
+      default-signifies-exhaustive: false
     exhaustive:
       default-signifies-exhaustive: false
     gomoddirectives:

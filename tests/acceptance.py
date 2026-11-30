@@ -138,7 +138,7 @@ def lifecycle(binary, core, battery):
 def probes(binary, all_app, batteries):
     # Each mutation gets a clean checkout. Use the candidate's real gate, and
     # independently require the named regression test to fail on that mutation.
-    for battery in batteries + ["nilaway"]:
+    for battery in batteries + ["nilaway", "sumtype"]:
         with tempfile.TemporaryDirectory(prefix="gobatt-probe-") as tmp:
             app = clone(all_app, Path(tmp) / "app")
             for folder in ["schema", "reducer"]:
@@ -153,7 +153,13 @@ def probes(binary, all_app, batteries):
                     app,
                 )
             with services(app):
-                if battery == "nilaway":
+                if battery == "sumtype":
+                    p = app / "internal/chat/admission.go"
+                    src = p.read_text()
+                    marker = 'case interrupted:\n\t\t\tstate = "interrupted"'
+                    assert src.count(marker) == 1
+                    p.write_text(src.replace(marker, ""))
+                elif battery == "nilaway":
                     p = app / "internal/platform/httpx/nilprobe.go"
                     p.write_text(
                         'package httpx\n\nfunc nilProbe(m map[string]*int) int { return *m["absent"] }\n'
@@ -189,9 +195,10 @@ def probes(binary, all_app, batteries):
                             "pinned reducer:" in out or "persisted parts differ" in out
                         ), out
                 out = run(["scripts/check.sh", "fast"], app, want=1)
-                assert (
-                    "nilaway      fail" if battery == "nilaway" else "test         fail"
-                ) in out, out
+                if battery == "sumtype":
+                    assert "lint         fail" in out and "gochecksumtype" in out and "interrupted" in out, out
+                else:
+                    assert ("nilaway      fail" if battery == "nilaway" else "test         fail") in out, out
                 print(f"defect {battery}: rejected", flush=True)
 
 

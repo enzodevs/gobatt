@@ -72,6 +72,16 @@ func clearPending(ctx context.Context, dir string) error {
 	return removeFile(root, stateName)
 }
 
+// The original AI installation included chat. Preserve that capability when upgrading.
+func upgradedManifest(m Manifest) Manifest {
+	if (m.Lockset == "2026.10.0" || m.Lockset == "2026.11.1") && slices.Contains(m.Installed, "ai") && !slices.Contains(m.Installed, "chat") {
+		m.Installed = append(slices.Clone(m.Installed), "chat")
+	}
+	m.Version = catalog.Version
+	m.Lockset = catalog.Current
+	return m
+}
+
 func upgradeReport(dir string, m Manifest) (string, error) {
 	current, err := catalog.Lock(m.Lockset)
 	if err != nil {
@@ -95,7 +105,11 @@ func upgradeReport(dir string, m Manifest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	next, err := catalog.Render(m.Module, m.App, catalog.Current, order)
+	nextOrder, err := ordered(upgradedManifest(m))
+	if err != nil {
+		return "", err
+	}
+	next, err := catalog.Render(m.Module, m.App, catalog.Current, nextOrder)
 	if err != nil {
 		return "", err
 	}
@@ -139,8 +153,7 @@ func Upgrade(ctx context.Context, dir, mode string) (string, error) {
 	if err := integrity(dir, m); err != nil {
 		return "", err
 	}
-	m.Version = catalog.Version
-	m.Lockset = catalog.Current
+	m = upgradedManifest(m)
 	err = isolated(ctx, dir, func(stage, temp string) error {
 		fresh := filepath.Join(temp, "pristine")
 		if err := os.Mkdir(fresh, 0o750); err != nil {

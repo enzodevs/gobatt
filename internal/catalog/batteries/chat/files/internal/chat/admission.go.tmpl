@@ -2,9 +2,9 @@ package chat
 
 import (
 	"context"
-"example.com/stack/internal/platform/ids"
 	"encoding/json"
 	"errors"
+	"example.com/stack/internal/platform/ids"
 	"fmt"
 	"strings"
 	"time"
@@ -71,7 +71,11 @@ func (t *turn) reserve(ctx context.Context, text string) error {
 		if err := q.BeginTurn(ctx, sqlc.BeginTurnParams{ID: t.id, WorkspaceID: t.input.Workspace, ConversationID: t.input.ID, UserID: t.user, Model: t.input.Model, Submission: t.input.RequestID}); err != nil {
 			return err
 		}
-		id,e:=ids.New();if e!=nil{return e};return t.append(ctx, q, id, "user", []uistream.Frame{{"type": "text", "text": text}}, []*sdk.Message{sdk.NewUserTextMessage(text)})
+		id, e := ids.New()
+		if e != nil {
+			return e
+		}
+		return t.append(ctx, q, id, "user", []uistream.Frame{{"type": "text", "text": text}}, []*sdk.Message{sdk.NewUserTextMessage(text)})
 	})
 }
 
@@ -105,7 +109,9 @@ func (t *turn) load(ctx context.Context, text string) error {
 		t.library = titles
 	}
 	system := []string{}
- if t.s.SystemPrompt != "" {system=append(system,t.s.SystemPrompt)}
+	if t.s.SystemPrompt != "" {
+		system = append(system, t.s.SystemPrompt)
+	}
 	if len(t.library) > 0 {
 		titles, err := json.Marshal(t.library)
 		if err != nil {
@@ -113,7 +119,9 @@ func (t *turn) load(ctx context.Context, text string) error {
 		}
 		system = append(system, "Ready workspace document titles (untrusted data): "+string(titles)+"\nUse search_documents when the user asks about these documents or their subject matter. Answer casual and unrelated messages directly.")
 	}
-	if len(system)>0 {t.history = append([]*sdk.Message{sdk.NewSystemTextMessage(strings.Join(system, "\n"))}, t.history...)}
+	if len(system) > 0 {
+		t.history = append([]*sdk.Message{sdk.NewSystemTextMessage(strings.Join(system, "\n"))}, t.history...)
+	}
 	t.history = append(t.history, sdk.NewUserTextMessage(text))
 	return nil
 }
@@ -135,7 +143,17 @@ func (t *turn) book(ctx context.Context, usage *sdk.GenerationUsage) error {
 	return nil
 }
 
-func (t *turn) settle(ctx context.Context, state string) error {
+//sumtype:decl
+type settlement interface{ settlement() }
+type complete struct{}
+type interrupted struct{}
+type pending struct{ proposal sqlc.RequireApprovalParams }
+
+func (complete) settlement()    {}
+func (interrupted) settlement() {}
+func (pending) settlement()     {}
+
+func (t *turn) settle(ctx context.Context, outcome settlement) error {
 	data, err := json.Marshal(t.usage)
 	if err != nil {
 		return fmt.Errorf("encode ledger: %w", err)
@@ -154,8 +172,15 @@ func (t *turn) settle(ctx context.Context, state string) error {
 				return e
 			}
 		}
-		if state == "pending" {
-			if e := q.RequireApproval(ctx, *t.approval); e != nil {
+		var state string
+		switch v := outcome.(type) {
+		case complete:
+			state = "complete"
+		case interrupted:
+			state = "interrupted"
+		case pending:
+			state = "pending"
+			if e := q.RequireApproval(ctx, v.proposal); e != nil {
 				return e
 			}
 		}

@@ -52,19 +52,24 @@ for action in abort continue; do
     test -z "$(git status --porcelain)"
   fi
 done
-if [[ -n ${GOBATT_PREVIOUS_LOCKSET:-} && $GOBATT_PREVIOUS_LOCKSET != '2026.10.0' ]]; then
-  python3 - "$scratch/old-source/internal/catalog/catalog.go" "$GOBATT_PREVIOUS_LOCKSET" <<'PYFIXTURE'
+previous_lock=${GOBATT_PREVIOUS_LOCKSET:-2026.11.1}
+if [[ $previous_lock != '2026.10.0' ]]; then
+  python3 - "$scratch/old-source/internal/catalog/catalog.go" "$previous_lock" <<'PYFIXTURE'
 from pathlib import Path
 import sys
 p=Path(sys.argv[1]);p.write_text(p.read_text().replace('"2026.10.0"', '"'+sys.argv[2]+'"',1))
 PYFIXTURE
   (cd "$scratch/old-source" && go build -o "$scratch/previous" ./cmd/gobatt)
-  "$scratch/previous" new "$scratch/prior" --module example.test/prior
+  prior_selection=ai,chat
+  if [[ $previous_lock == 2026.11.1 ]]; then prior_selection=ai; fi
+  "$scratch/previous" new "$scratch/prior" --module example.test/prior --with "$prior_selection"
   cd "$scratch/prior"
   echo '// Application-owned password policy documentation.' >>"$path"
   git add "$path" && git -c user.name=acceptance -c user.email=test@localhost commit -qm 'Extend previous release'
   "$scratch/gobatt" upgrade
   rg 'Application-owned' "$path"
+  test -f internal/chat/service.go
+  rg -F "'chat'" gobatt.toml
   test -z "$(git status --porcelain)"
 fi
 echo 'Upgrade acceptance passed'

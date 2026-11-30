@@ -2,6 +2,8 @@
 package catalog
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -12,8 +14,8 @@ import (
 
 const (
 	Module  = "github.com/gobatt/gobatt"
-	Version = "0.1.0"
-	Current = "2026.11.1"
+	Version = "0.1.1"
+	Current = "2026.11.2"
 )
 
 type Battery struct {
@@ -51,14 +53,33 @@ func Lock(id string) (Lockset, error) {
 	return l, err
 }
 
-func List() ([]Battery, error) {
-	paths, err := fs.Glob(Files, "batteries/*/battery.toml")
+func releaseFiles(id string) (fs.FS, error) {
+	if id != "2026.11.1" && id != "2026.10.0" {
+		return Files, nil
+	}
+	data, err := Files.ReadFile("locksets/2026.11.1/templates.zip")
+	if err != nil {
+		return nil, err
+	}
+	return zip.NewReader(bytes.NewReader(data), int64(len(data)))
+}
+func List() ([]Battery, error) { return ListFor(Current) }
+func ListFor(id string) ([]Battery, error) {
+	files, err := releaseFiles(id)
+	if err != nil {
+		return nil, err
+	}
+	return listFiles(files)
+}
+
+func listFiles(files fs.FS) ([]Battery, error) {
+	paths, err := fs.Glob(files, "batteries/*/battery.toml")
 	if err != nil {
 		return nil, err
 	}
 	result := make([]Battery, 0, len(paths))
 	for _, path := range paths {
-		data, err := Files.ReadFile(path)
+		data, err := fs.ReadFile(files, path)
 		if err != nil {
 			return nil, err
 		}

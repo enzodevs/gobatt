@@ -38,7 +38,7 @@ func load(dir string) (Manifest, error) {
 }
 
 func ordered(m Manifest) ([]catalog.Battery, error) {
-	entries, err := catalog.List()
+	entries, err := catalog.ListFor(m.Lockset)
 	if err != nil {
 		return nil, err
 	}

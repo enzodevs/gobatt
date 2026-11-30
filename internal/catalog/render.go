@@ -26,8 +26,12 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 	if err != nil {
 		return nil, err
 	}
+	source, err := releaseFiles(id)
+	if err != nil {
+		return nil, err
+	}
 	files := map[string][]byte{}
-	if err := collect(files, "core", ""); err != nil {
+	if err := collect(source, files, "core", ""); err != nil {
 		return nil, err
 	}
 	sections := map[string]string{
@@ -37,13 +41,13 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 	}
 	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/caarlos0/env/v11 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/gofrs/uuid/v5 github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
 	names := []string{"core"}
-	entries, err := List()
+	entries, err := listFiles(source)
 	if err != nil {
 		return nil, err
 	}
 	for _, entry := range entries {
 		if entry.Kind == "recipe-only" {
-			if err := collect(files, "batteries/"+entry.Name+"/recipes", ".agents/skills/gobatt/recipes/"+entry.Name+"/"); err != nil {
+			if err := collect(source, files, "batteries/"+entry.Name+"/recipes", ".agents/skills/gobatt/recipes/"+entry.Name+"/"); err != nil {
 				return nil, err
 			}
 		}
@@ -61,16 +65,16 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 			case "migrations":
 				prefix = "internal/db/migrations/" + b.Name + "/"
 			}
-			if err := collect(files, root+"/"+folder, prefix); err != nil {
+			if err := collect(source, files, root+"/"+folder, prefix); err != nil {
 				return nil, err
 			}
 		}
-		parts, err := fs.Glob(Files, root+"/sections/*")
+		parts, err := fs.Glob(source, root+"/sections/*")
 		if err != nil {
 			return nil, err
 		}
 		for _, p := range parts {
-			data, err := Files.ReadFile(p)
+			data, err := fs.ReadFile(source, p)
 			if err != nil {
 				return nil, err
 			}
@@ -128,7 +132,7 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 		}
 	}
 	overlays := map[string][]byte{}
-	if err := collect(overlays, "locksets/"+id+"/overlays", ""); err != nil {
+	if err := collect(Files, overlays, "locksets/"+id+"/overlays", ""); err != nil {
 		return nil, err
 	}
 	for p, data := range overlays {
@@ -152,14 +156,14 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 
 var trustedPaths = []string{".golangci.yml", ".guardrails/golangci.yml", ".guardrails/e2e-required.txt", "scripts/check.sh", "scripts/gen.sh", "scripts/generated-drift.sh", "scripts/test-policy.py", "scripts/e2e.sh", "scripts/local-services.py", "scripts/vuln.sh"}
 
-func collect(dest map[string][]byte, root, prefix string) error {
-	if _, err := fs.Stat(Files, root); err != nil {
+func collect(source fs.FS, dest map[string][]byte, root, prefix string) error {
+	if _, err := fs.Stat(source, root); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	return fs.WalkDir(Files, root, func(p string, d fs.DirEntry, err error) error {
+	return fs.WalkDir(source, root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -170,7 +174,7 @@ func collect(dest map[string][]byte, root, prefix string) error {
 		if _, ok := dest[name]; ok {
 			return fmt.Errorf("duplicate template path: %s", name)
 		}
-		data, err := Files.ReadFile(p)
+		data, err := fs.ReadFile(source, p)
 		if err != nil {
 			return err
 		}

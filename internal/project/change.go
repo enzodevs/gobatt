@@ -313,7 +313,7 @@ func dependents(ctx context.Context, dir, name string, m Manifest, remaining []c
 }
 
 func updateSelection(ctx context.Context, dir, name string, adding, force bool, m *Manifest) error {
-	entries, err := catalog.List()
+	entries, err := catalog.ListFor(m.Lockset)
 	if err != nil {
 		return err
 	}

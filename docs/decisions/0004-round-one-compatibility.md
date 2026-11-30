@@ -1,0 +1,9 @@
+# Fix round one upgrade compatibility
+
+Lockset 2026.11.2 introduces separate model and chat installations, per-session grants and an additional gate analyzer. The lockset retains PostgreSQL 18.7 and the proven dependency pins.
+
+Older projects must pass their original trusted gate integrity check before an upgrade. The release archives the original catalog inputs from commit 60431ae. Reproduce the archive with `git archive --format=zip -o internal/catalog/locksets/2026.11.1/templates.zip 60431ae:internal/catalog core batteries`. The synthetic 2026.10.0 fixture uses the same inputs with its historical overlays.
+
+An existing AI installation retains chat on upgrade. Goose keeps the original migration numbers and their contents. Migration 312 preserves populated notes and instructions in legacy tables for application-owned recipes. Empty installations finish without either table. Existing sessions must sign in again to obtain a hashed token and a per-session database grant.
+
+The pinned SCS constructor starts a memory cleanup worker before allowing store replacement. The server constructs one manager with an explicit cookie, codec and error handler. Its database store uses a cancellable expiry job so shutdown can respect a deadline.

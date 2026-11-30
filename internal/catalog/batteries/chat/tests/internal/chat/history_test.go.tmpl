@@ -21,7 +21,7 @@ func TestBoundedHistoryAndScopedRelations(t *testing.T) {
 	}
 	large.parts = []uistream.Frame{{"type": "text", "text": "answer"}}
 	large.generated = []*sdk.Message{sdk.NewModelTextMessage(strings.Repeat("passage", 15000))}
-	if e := large.settle(ctx, "complete"); e != nil {
+	if e := large.settle(ctx, complete{}); e != nil {
 		t.Fatal(e)
 	}
 	next := newTurn()
@@ -50,12 +50,19 @@ func TestBoundedHistoryAndScopedRelations(t *testing.T) {
 	}
 }
 
-func TestSystemPrompt(t *testing.T){
-    t.Setenv("CHAT_SYSTEM_PROMPT","Answer in one sentence.")
-    cfg,err:=Load();if err!=nil{t.Fatal(err)}
-    ctx,s,path,_:=fixture(t)
-    s.SystemPrompt=cfg.SystemPrompt
-    turn:=turn{s:s,input:request{ID:path.Conversation,Workspace:path.Workspace}}
-    if err:=turn.load(ctx,"hello");err!=nil{t.Fatal(err)}
-    if len(turn.history)!=2 || turn.history[0].Text()!=cfg.SystemPrompt {t.Fatal("configured prompt missing")}
+func TestSystemPrompt(t *testing.T) {
+	t.Setenv("CHAT_SYSTEM_PROMPT", "Answer in one sentence.")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, s, path, _ := fixture(t)
+	s.SystemPrompt = cfg.SystemPrompt
+	turn := turn{s: s, input: request{ID: path.Conversation, Workspace: path.Workspace}}
+	if err := turn.load(ctx, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if len(turn.history) != 2 || turn.history[0].Text() != cfg.SystemPrompt {
+		t.Fatal("configured prompt missing")
+	}
 }
