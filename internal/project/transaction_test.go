@@ -218,3 +218,39 @@ func TestDoctorRejectsInvalidInventory(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandPhasesAndFailureLog(t *testing.T) {
+	stubCommands(t)
+	var progress strings.Builder
+	ctx, out := WithOutput(t.Context(), &progress)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(ctx, dir, "example.test/progress", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.Finish(true); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Checking prerequisites\nGenerating project\nRunning generated project gate\nPublishing scaffold\n"; progress.String() != want {
+		t.Fatal(progress.String())
+	}
+	progress.Reset()
+	ctx, out = WithOutput(t.Context(), &progress)
+	t.Setenv("FAIL_CANDIDATE", "1")
+	if _, err := Change(ctx, dir, "auth-password", true, false, false); Code(err) != 3 {
+		t.Fatal(err)
+	}
+	log, err := out.Finish(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "planted failure") || strings.Contains(progress.String(), "planted failure") || !strings.Contains(progress.String(), "Running candidate gate") {
+		t.Fatalf("progress: %s", progress.String())
+	}
+}

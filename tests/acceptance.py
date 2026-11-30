@@ -39,13 +39,13 @@ def run(args, cwd, want=0, env=None):
         env=os.environ | (env or {}),
         text=True,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
     )
     if result.returncode != want:
         raise RuntimeError(
-            f"{cwd}: {args} returned {result.returncode}, expected {want}\n{result.stdout}"
+            f"{cwd}: {args} returned {result.returncode}, expected {want}\n{result.stderr}{result.stdout}"
         )
-    return result.stdout.strip()
+    return (result.stdout if "--json" in args and want == 0 else result.stderr + result.stdout).strip()
 
 
 def commit(cwd, msg):

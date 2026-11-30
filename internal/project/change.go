@@ -497,6 +497,7 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (su
 	}
 	err = isolated(ctx, dir, head, func(stage, temp string) error {
 		if adding && !force {
+			phase(ctx, "Checking the installed project")
 			if err := setupTest(ctx, stage); err != nil {
 				return err
 			}
@@ -507,6 +508,7 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (su
 				return err
 			}
 		}
+		phase(ctx, "Generating battery changes")
 		fresh := filepath.Join(temp, "pristine")
 		if err := os.Mkdir(fresh, 0o750); err != nil {
 			return err
@@ -536,6 +538,7 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (su
 		if err := saveDrift(stage, m); err != nil {
 			return err
 		}
+		phase(ctx, "Running candidate gate")
 		if err := withServices(ctx, stage, func() error { return Check(ctx, stage) }); err != nil {
 			return err
 		}
@@ -545,6 +548,7 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (su
 		if err := verifyStaged(ctx, stage, next); err != nil {
 			return err
 		}
+		phase(ctx, "Publishing battery changes")
 		return gitCommit(ctx, stage, msg)
 	})
 	return msg, err

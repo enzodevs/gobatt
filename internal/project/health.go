@@ -231,6 +231,11 @@ func Doctor(ctx context.Context, dir string) (string, error) {
 	return strings.Join(append([]string{summary, label}, diffs...), "\n"), nil
 }
 
+func CheckCommand(ctx context.Context, dir string) error {
+	phase(ctx, "Checking gate integrity and running tests")
+	return Check(ctx, dir)
+}
+
 func Check(ctx context.Context, dir string) error {
 	m, err := load(dir)
 	if err != nil {

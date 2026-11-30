@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/gobatt/gobatt/internal/catalog"
+	"github.com/gobatt/gobatt/internal/project"
 )
 
 const (
@@ -72,7 +73,17 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 			inputs = append(inputs, arg)
 		}
 	}
+	ctx, output := project.WithOutput(ctx, diagnostics)
 	r := execute(ctx, inputs)
+	log, logErr := output.Finish(r.Code == ok)
+	if logErr != nil {
+		r = result{Code: failed, Summary: logErr.Error()}
+	}
+	gate := output.GateReport()
+	if r.Code == ok && len(inputs) == 1 && inputs[0] == "check" && gate != "" {
+		r.Summary = gate
+	}
+
 	if r.Code != ok {
 		cmd := ""
 		if len(inputs) > 0 {
@@ -91,8 +102,19 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		case "prefetch":
 			fix = "check connectivity and run `gobatt prefetch`"
 		}
-		if !strings.Contains(r.Summary, "`") {
-			r.Summary = strings.TrimSpace(r.Summary) + " — " + fix
+		if r.Code == findings && strings.Contains(gate, "check: fail (") {
+			r.Summary = fix + "\n" + gate
+			if log != "" {
+				r.Summary = fix + " — command log: " + log + "\n" + gate
+			}
+		} else {
+			if log != "" {
+				line, _, _ := strings.Cut(r.Summary, "\n")
+				r.Summary = line + " — log: " + log
+			}
+			if !strings.Contains(r.Summary, "`") {
+				r.Summary = strings.TrimSpace(r.Summary) + " — " + fix
+			}
 		}
 		if !structured {
 			out = diagnostics

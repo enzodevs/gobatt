@@ -64,6 +64,9 @@ func command(ctx context.Context, dir string, name string, args ...string) (stri
 		cmd.Env = append(cmd.Env, "GOPROXY=off", "npm_config_offline=true")
 	}
 	out, err := cmd.CombinedOutput()
+	if e := record(ctx, name, args, out); e != nil {
+		return "", errors.Join(err, e)
+	}
 	if err != nil {
 		if os.Getenv("GOBATT_OFFLINE") == "1" {
 			out = append(out, []byte("\nRun gobatt prefetch while online to warm the cache.")...)
@@ -205,6 +208,7 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 	if err != nil {
 		return "", pre(err)
 	}
+	phase(ctx, "Checking prerequisites")
 	if err := prerequisites(ctx); err != nil {
 		return "", pre(err)
 	}
@@ -253,6 +257,7 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 	if _, err = command(ctx, stage, "git", "init", "-q"); err != nil {
 		return "", err
 	}
+	phase(ctx, "Generating project")
 	if err := generate(ctx, stage); err != nil {
 		return "", err
 	}
@@ -265,6 +270,7 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 			return "", e
 		}
 	}
+	phase(ctx, "Running generated project gate")
 	if err := withServices(ctx, stage, func() error {
 		if _, err := command(ctx, stage, "git", "add", "."); err != nil {
 			return err
@@ -277,6 +283,7 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 	}); err != nil {
 		return "", err
 	}
+	phase(ctx, "Publishing scaffold")
 	if err := gitCommit(ctx, stage, "Scaffold gated Go backend"); err != nil {
 		return "", err
 	}

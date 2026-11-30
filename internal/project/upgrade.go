@@ -198,6 +198,7 @@ func Upgrade(ctx context.Context, dir, mode string) (summary string, err error) 
 	squash := m.Lockset == "2026.11.1" || m.Lockset == "2026.11.2"
 	m = upgradedManifest(m)
 	err = isolated(ctx, dir, head, func(stage, temp string) error {
+		phase(ctx, "Merging the new lockset")
 		fresh := filepath.Join(temp, "pristine")
 		if err := os.Mkdir(fresh, 0o750); err != nil {
 			return err
@@ -218,10 +219,11 @@ func Upgrade(ctx context.Context, dir, mode string) (summary string, err error) 
 		}
 		return finishUpgrade(ctx, stage)
 	})
-	return report, err
+	return "Upgraded to " + catalog.Current, err
 }
 
 func finishUpgrade(ctx context.Context, dir string) error {
+	phase(ctx, "Regenerating the resolved project")
 	if err := regenerate(ctx, dir); err != nil {
 		return err
 	}
@@ -235,12 +237,14 @@ func finishUpgrade(ctx context.Context, dir string) error {
 	if err := saveDrift(dir, m); err != nil {
 		return err
 	}
+	phase(ctx, "Running upgrade gate")
 	if err := withServices(ctx, dir, func() error { return Check(ctx, dir) }); err != nil {
 		return err
 	}
 	if _, err := command(ctx, dir, "git", "add", "-A"); err != nil {
 		return err
 	}
+	phase(ctx, "Preparing verified upgrade commit")
 	return gitCommit(ctx, dir, "Upgrade to lockset "+catalog.Current)
 }
 
@@ -328,6 +332,7 @@ func exposePending(ctx context.Context, dir string, state *upgradeState) error {
 }
 
 func publishPending(ctx context.Context, dir string, state upgradeState) (string, error) {
+	phase(ctx, "Restoring pending paths")
 	if err := restorePending(ctx, dir, state.Head, state.Paths); err != nil {
 		return "", err
 	}
@@ -388,6 +393,7 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 		return "", pre(errors.New("HEAD changed since upgrade began"))
 	}
 	if abort {
+		phase(ctx, "Restoring pending paths")
 		if err := restorePending(ctx, dir, state.Head, state.Paths); err != nil {
 			return "", err
 		}

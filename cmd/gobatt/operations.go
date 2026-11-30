@@ -46,7 +46,7 @@ func operation(ctx context.Context, args []string) result {
 		}
 		switch args[0] {
 		case "check":
-			err = project.Check(ctx, ".")
+			err = project.CheckCommand(ctx, ".")
 			summary = "Gate passed"
 		case "doctor":
 			summary, err = project.Doctor(ctx, ".")
