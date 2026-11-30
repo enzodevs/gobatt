@@ -1,0 +1,107 @@
+package ai
+
+import (
+ "context"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "slices"
+ "strings"
+ "time"
+ "unicode"
+
+ sdk "github.com/firebase/genkit/go/ai"
+)
+
+func fake(ctx context.Context, r *sdk.ModelRequest, _ *struct{}, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
+	if len(r.Messages) == 0 {
+		return nil, errors.New("empty prompt")
+	}
+	last := r.Messages[len(r.Messages)-1]
+	if len(r.Tools) == 0 && last.Role == sdk.RoleUser {
+        answer := last.Text()
+        if cb != nil {
+            if err := cb(ctx,&sdk.ModelResponseChunk{Content:[]*sdk.Part{sdk.NewTextPart(answer)}}); err != nil {return nil,err}
+        }
+        return &sdk.ModelResponse{Message:sdk.NewModelTextMessage(answer),FinishReason:sdk.FinishReasonStop},nil
+    }
+    if response := fakeDisplay(r); response != nil {
+		return response, nil
+	}
+	if last.Role == sdk.RoleUser {
+		txt := last.Text()
+		scope, _ := ctx.Value(scopeKey{}).(Scope)
+		tool := "echo"
+		switch {
+		case len(r.Tools) == 1 && r.Tools[0].Name == "search_documents":
+			tool = "search_documents"
+		case strings.HasPrefix(txt, "tool:"):
+            requested, input, _ := strings.Cut(strings.TrimPrefix(txt,"tool:"), " ")
+            if slices.ContainsFunc(r.Tools,func(d *sdk.ToolDefinition) bool{return d.Name==requested}) { tool,txt=requested,input }
+		case strings.Contains(strings.ToLower(txt), "current time"):
+			tool = "current_time"
+		case fakeLibraryMatch(txt, scope.ReadyTitles) && slices.ContainsFunc(r.Tools, func(d *sdk.ToolDefinition) bool { return d.Name == "search_documents" }):
+			tool = "search_documents"
+		}
+		args := map[string]any{"text": txt}
+		if tool == "search_documents" {
+			args = map[string]any{"query": txt}
+		}
+		if tool == "current_time" {
+			args = map[string]any{}
+		}
+		return &sdk.ModelResponse{Message: sdk.NewMessage(sdk.RoleModel, nil, sdk.NewToolRequestPart(&sdk.ToolRequest{Name: tool, Ref: "call-1", Input: args})), FinishReason: sdk.FinishReasonStop}, nil
+	}
+	tail := "the tool result."
+	if index := retrievalIndex(r.Messages); index >= 0 {
+		var hits []Source
+		b, e := json.Marshal(r.Messages[index].Content[0].ToolResponse.Output)
+		if e != nil {
+			return nil, fmt.Errorf("encode fake evidence: %w", e)
+		}
+		if e = json.Unmarshal(b, &hits); e != nil {
+			return nil, fmt.Errorf("decode fake evidence: %w", e)
+		}
+		if len(hits) > 0 {
+			tail = hits[0].Text + " [" + hits[0].Title + ", " + hits[0].Location + "]"
+		} else {
+			tail = "the library but found no evidence."
+		}
+	}
+	text := "I checked " + tail
+	if cb != nil {
+		for i, part := range []string{"I checked ", tail} {
+			if i == 1 {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(450 * time.Millisecond):
+				}
+			}
+			if err := cb(ctx, &sdk.ModelResponseChunk{Content: []*sdk.Part{sdk.NewTextPart(part)}}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return &sdk.ModelResponse{Message: sdk.NewModelTextMessage(text), FinishReason: sdk.FinishReasonStop, Usage: &sdk.GenerationUsage{InputTokens: 8, OutputTokens: 6}}, nil
+}
+
+// The deterministic test model uses title words to exercise AUTO selection.
+func fakeLibraryMatch(text string, titles []string) bool {
+	words := func(s string) []string {
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	}
+	query := words(text)
+	if slices.Contains(query, "document") || slices.Contains(query, "documents") {
+		return true
+	}
+	for _, title := range titles {
+		for _, word := range words(title) {
+			if !slices.Contains([]string{"a", "in", "the", "of", "and", "pdf", "docx"}, word) && slices.Contains(query, word) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
