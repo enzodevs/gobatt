@@ -18,7 +18,7 @@ step() { printf '%-12s %s\n' "$1" "$2"; [ "$2" = pass ] || fail=1; }
 if cmp -s "$G/golangci.yml" .golangci.yml; then step drift pass; else
   step drift fail; echo "  .golangci.yml differs from $G/golangci.yml: fix the code, do not change the lint config"; fi
 
-set -a; source .env; set +a
+set -a; source .env.example; source .env; set +a
 export AI_FAKE=1
 unset GEMINI_API_KEY GEMINI_API_KEY_FILE
 if ! docker compose up -d --wait; then step compose fail; docker compose logs --tail 30; exit 1; fi
@@ -79,7 +79,7 @@ else step test fail; jq -Rr 'fromjson? // {Output: (. + "\n")} | select(.Output 
 
 if ! scripts/e2e.sh; then step e2e fail; else step e2e pass; fi
 if [ "$MODE" != fast ]; then
-  out="$(govulncheck ./... 2>&1)"; rc=$?
+  out="$(scripts/vuln.sh 2>&1)"; rc=$?
   if [ $rc -eq 0 ]; then step vuln pass; else step vuln fail; echo "$out" | tail -20; fi
 fi
 if [ $fail -ne 0 ]; then echo "check: fail"; exit 1; fi

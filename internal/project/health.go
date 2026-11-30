@@ -1,0 +1,234 @@
+package project
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gobatt/gobatt/internal/catalog"
+	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/semver"
+)
+
+func load(dir string) (Manifest, error) {
+	var m Manifest
+	data, err := fs.ReadFile(os.DirFS(dir), "gobatt.toml")
+	if err != nil {
+		return m, pre(err)
+	}
+	if err := toml.Unmarshal(data, &m); err != nil {
+		return m, pre(err)
+	}
+	if !semver.IsValid("v"+m.Version) || semver.Compare("v"+m.Version, "v"+catalog.Version) > 0 {
+		return m, pre(fmt.Errorf("project needs gobatt %s; install with go install %s/cmd/gobatt@latest", m.Version, catalog.Module))
+	}
+	if _, err := catalog.Lock(m.Lockset); err != nil {
+		return m, pre(err)
+	}
+	return m, nil
+}
+
+func ordered(m Manifest) ([]catalog.Battery, error) {
+	entries, err := catalog.List()
+	if err != nil {
+		return nil, err
+	}
+	return catalog.Resolve(entries, m.Installed)
+}
+
+func integrity(dir string, m Manifest) error {
+	order, err := ordered(m)
+	if err != nil {
+		return pre(err)
+	}
+	if len(order) != len(m.Installed) {
+		return pre(errors.New("manifest has missing or repeated dependencies"))
+	}
+	files, err := catalog.Render(m.Module, m.App, m.Lockset, order)
+	if err != nil {
+		return err
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(files[".guardrails/SHA256SUMS"])), "\n") {
+		hash, path, found := strings.Cut(line, "  ")
+		if !found {
+			return errors.New("bad embedded checksum")
+		}
+		data, err := fs.ReadFile(os.DirFS(dir), path)
+		if err != nil {
+			return err
+		}
+		if fmt.Sprintf("%x", sha256.Sum256(data)) != hash {
+			return &Error{Code: 3, Err: fmt.Errorf("trusted gate file changed: %s", path)}
+		}
+	}
+	return nil
+}
+
+func drift(dir string, m Manifest) ([]string, error) {
+	current, err := readMod(dir, "go.mod")
+	if err != nil {
+		return nil, err
+	}
+	base, err := readMod(dir, ".gobatt/base/go.mod")
+	if err != nil {
+		return nil, err
+	}
+	lock, err := catalog.Lock(m.Lockset)
+	if err != nil {
+		return nil, err
+	}
+	expected := map[string]string{}
+	for _, r := range base.Require {
+		expected[r.Mod.Path] = r.Mod.Version
+	}
+	var diffs []string
+	for _, r := range current.Require {
+		v, ok := expected[r.Mod.Path]
+		if locked, exists := lock.Modules[r.Mod.Path]; exists {
+			v = locked
+		}
+		if !ok && !r.Indirect || v != "" && semver.Compare(r.Mod.Version, v) != 0 {
+			diffs = append(diffs, fmt.Sprintf("untested drift: %s %s (base %s)", r.Mod.Path, r.Mod.Version, v))
+		}
+	}
+	slices.Sort(diffs)
+	return diffs, nil
+}
+
+func readMod(dir, path string) (*modfile.File, error) {
+	data, err := fs.ReadFile(os.DirFS(dir), path)
+	if err != nil {
+		return nil, err
+	}
+	return modfile.Parse(path, data, nil)
+}
+
+func Doctor(ctx context.Context, dir string) (string, error) {
+	m, err := load(dir)
+	if err != nil {
+		return "", err
+	}
+	l, err := catalog.Lock(m.Lockset)
+	if err != nil {
+		return "", err
+	}
+	g, err := command(ctx, dir, "go", "env", "GOVERSION")
+	if err != nil {
+		return "", pre(err)
+	}
+	mod, err := readMod(dir, "go.mod")
+	if err != nil {
+		return "", pre(err)
+	}
+	if g != "go"+l.Go || mod.Go == nil || mod.Go.Version != l.Go {
+		return "", pre(fmt.Errorf("toolchain mismatch: expected go%s, selected %s; check go.mod and GOTOOLCHAIN", l.Go, g))
+	}
+	if err := prerequisites(ctx); err != nil {
+		return "", pre(err)
+	}
+	if err := integrity(dir, m); err != nil {
+		return "", err
+	}
+	order, err := ordered(m)
+	if err != nil {
+		return "", err
+	}
+	files, err := catalog.Render(m.Module, m.App, m.Lockset, order)
+	if err != nil {
+		return "", err
+	}
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		if _, err := fs.Stat(os.DirFS(dir), path); err != nil {
+			return "", fmt.Errorf("manifest file missing: %s: %w", path, err)
+		}
+	}
+	diffs, err := drift(dir, m)
+	if err != nil {
+		return "", err
+	}
+	if _, err = command(ctx, dir, "scripts/vuln.sh"); err != nil {
+		return "", &Error{Code: 3, Err: err}
+	}
+	date, err := time.Parse("2006.01", strings.Join(strings.Split(m.Lockset, ".")[:2], "."))
+	if err != nil {
+		return "", err
+	}
+	summary := fmt.Sprintf("go%s · lockset %s (%d days from release month) · gate integrity verified · no called vulnerabilities", l.Go, m.Lockset, int(time.Since(date).Hours()/24))
+	return strings.Join(append([]string{summary}, diffs...), "\n"), nil
+}
+
+func Check(ctx context.Context, dir string) error {
+	m, err := load(dir)
+	if err != nil {
+		return err
+	}
+	if err := integrity(dir, m); err != nil {
+		return err
+	}
+	return gate(ctx, dir)
+}
+
+func Prefetch(ctx context.Context) (err error) {
+	l, err := catalog.Lock(catalog.Current)
+	if err != nil {
+		return err
+	}
+	for _, m := range slices.Sorted(maps.Keys(l.Modules)) {
+		if _, err := command(ctx, "", "go", "mod", "download", m+"@"+l.Modules[m]); err != nil {
+			return err
+		}
+	}
+	for _, image := range slices.Sorted(maps.Values(l.Images)) {
+		if _, err := command(ctx, "", "docker", "pull", image); err != nil {
+			return err
+		}
+	}
+	dir, err := os.MkdirTemp("", "gobatt-prefetch-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	for _, src := range []string{"core/tools/schema", "batteries/ai/files/tools/reducer"} {
+		for _, p := range []string{"package.json", "pnpm-lock.yaml"} {
+			data, e := catalog.Files.ReadFile(src + "/" + p)
+			if e != nil {
+				return e
+			}
+			if e := write(dir, p, data); e != nil {
+				return e
+			}
+		}
+		if _, err := command(ctx, dir, "pnpm", "fetch", "--frozen-lockfile"); err != nil {
+			return err
+		}
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return err
+	}
+	if _, err := command(ctx, dir, "curl", "--fail", "--silent", "--show-error", "--location", "https://vuln.go.dev/vulndb.zip", "--output", "vulndb.zip"); err != nil {
+		return err
+	}
+	_, err = command(ctx, dir, "python3", "-m", "zipfile", "-e", "vulndb.zip", filepath.Join(cache, "gobatt", "vulndb"))
+	return err
+}
+
+func clean(ctx context.Context, dir string) (string, error) {
+	s, err := command(ctx, dir, "git", "status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return "", pre(err)
+	}
+	if s != "" {
+		return "", pre(errors.New("commit or stash working tree changes first"))
+	}
+	return command(ctx, dir, "git", "rev-parse", "HEAD")
+}

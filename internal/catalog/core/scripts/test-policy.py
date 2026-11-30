@@ -37,7 +37,7 @@ def verify(profile, log):
     for line in Path(profile).read_text().splitlines()[1:]:
         key, statements, count = line.split()
         blocks[key] = (int(statements), int(count) > 0 or blocks.get(key, (0, False))[1])
-    for pkg in ('auth','tenancy','chat','uistream','rag'):
+    for pkg in ('auth','password','oidcauth','tenancy','chat','uistream','rag'):
         if f'{module}/internal/{pkg}' not in packages:
             continue
         prefix = f'{module}/internal/{pkg}/'

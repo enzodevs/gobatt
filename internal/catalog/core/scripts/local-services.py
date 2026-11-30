@@ -44,6 +44,8 @@ def configure(root, env):
             lambda m: str(values[m[0]]),
             (root / ".env.example").read_text(),
         )
+        if "TIKA_PORT=" not in text:
+            text += f"TIKA_PORT={ports['TIKA']}\nTIKA_URL=http://127.0.0.1:{ports['TIKA']}\n"
         with open(root / ".env", "x", opener=lambda p, f: os.open(p, f, 0o600)) as out:
             out.write(f"COMPOSE_PROJECT_NAME={project}\n" + text)
     finally:

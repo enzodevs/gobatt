@@ -58,8 +58,14 @@ func command(ctx context.Context, dir string, name string, args ...string) (stri
 		return false
 	})
 	cmd.Env = append(cmd.Env, "GOWORK=off", "AI_FAKE=1")
+	if os.Getenv("GOBATT_OFFLINE") == "1" {
+		cmd.Env = append(cmd.Env, "GOPROXY=off", "npm_config_offline=true")
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if os.Getenv("GOBATT_OFFLINE") == "1" {
+			out = append(out, []byte("\nRun gobatt prefetch while online to warm the cache.")...)
+		}
 		return "", fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, out)
 	}
 	return strings.TrimSpace(string(out)), nil
@@ -156,16 +162,13 @@ func gitCommit(ctx context.Context, dir, message string) error {
 	return err
 }
 
-func stopServices(parent context.Context, dir string, volumes bool) error {
+func stopServices(parent context.Context, dir string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), time.Minute)
 	defer cancel()
 	if _, err := os.Stat(filepath.Join(dir, ".env")); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	args := []string{"compose", "down"}
-	if volumes {
-		args = append(args, "--volumes")
-	}
+	args := []string{"compose", "down", "--volumes"}
 	_, err := command(ctx, dir, "docker", args...)
 	return err
 }
@@ -199,7 +202,7 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 	published := false
 	defer func() {
 		if !published {
-			err = errors.Join(err, stopServices(ctx, stage, true), os.RemoveAll(stage))
+			err = errors.Join(err, stopServices(ctx, stage), os.RemoveAll(stage))
 		}
 	}()
 	m := Manifest{Module: mod, App: filepath.Base(dest), Version: catalog.Version, Lockset: catalog.Current}
@@ -254,7 +257,7 @@ func New(ctx context.Context, target, mod string, names []string) (head string, 
 	if _, err = command(ctx, stage, "git", "diff", "--exit-code"); err != nil {
 		return "", err
 	}
-	if err := stopServices(ctx, stage, true); err != nil {
+	if err := stopServices(ctx, stage); err != nil {
 		return "", err
 	}
 	if err := gitCommit(ctx, stage, "Scaffold gated Go backend"); err != nil {

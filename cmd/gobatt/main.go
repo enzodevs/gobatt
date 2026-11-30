@@ -29,6 +29,10 @@ func execute(args []string) result {
 	if len(args) == 0 {
 		return result{Code: usage, Summary: "usage: gobatt <command> [--json]"}
 	}
+	switch args[0] {
+	case "add", "remove", "doctor", "check", "prefetch":
+		return operation(args)
+	}
 	if args[0] == "new" {
 		return newProject(args[1:])
 	}

@@ -30,7 +30,7 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 	if err := collect(files, "core", ""); err != nil {
 		return nil, err
 	}
-	sections := map[string]string{"app": strconv.Quote(app), "postgres": lock.Images["postgres"]}
+	sections := map[string]string{"toolkit": Module, "app": strconv.Quote(app), "postgres": lock.Images["postgres"]}
 	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/caarlos0/env/v11 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
 	names := []string{"core"}
 	for _, b := range order {
@@ -119,7 +119,7 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 	return files, nil
 }
 
-var trustedPaths = []string{".golangci.yml", ".guardrails/golangci.yml", ".guardrails/e2e-required.txt", "scripts/check.sh", "scripts/gen.sh", "scripts/generated-drift.sh", "scripts/test-policy.py", "scripts/e2e.sh"}
+var trustedPaths = []string{".golangci.yml", ".guardrails/golangci.yml", ".guardrails/e2e-required.txt", "scripts/check.sh", "scripts/gen.sh", "scripts/generated-drift.sh", "scripts/test-policy.py", "scripts/e2e.sh", "scripts/local-services.py", "scripts/vuln.sh"}
 
 func collect(dest map[string][]byte, root, prefix string) error {
 	if _, err := fs.Stat(Files, root); err != nil {

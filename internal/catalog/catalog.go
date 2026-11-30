@@ -2,7 +2,6 @@
 package catalog
 
 import (
-	"embed"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -17,9 +16,6 @@ const (
 	Current = "2026.11.1"
 )
 
-//go:embed all:batteries locksets all:core
-var Files embed.FS
-
 type Battery struct {
 	Name      string   `json:"name"`
 	Version   string   `json:"version"`
@@ -28,6 +24,8 @@ type Battery struct {
 	Summary   string   `json:"summary"`
 	License   string   `json:"license"`
 	Requires  []string `json:"requires"`
+	Modules   []string `json:"modules,omitempty"`
+	Interacts []string `json:"interacts,omitempty"`
 	Conflicts []string `json:"conflicts,omitempty"`
 }
 type Lockset struct {
