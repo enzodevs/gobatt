@@ -250,7 +250,7 @@ func TestRenameConflictRestoresBothSnapshotPaths(t *testing.T) {
 	if Code(err) != 4 {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".gobatt/base/old.asset")); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, ".gobatt", "base", "old.asset")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("obsolete base still exposed: %v", err)
 	}
 	if _, err := Upgrade(t.Context(), dir, "--abort"); err != nil {
