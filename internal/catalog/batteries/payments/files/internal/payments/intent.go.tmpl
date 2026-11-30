@@ -1,0 +1,86 @@
+package payments
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/stripe/stripe-go/v87"
+)
+
+type intentClient interface {
+	Create(context.Context, *stripe.PaymentIntentCreateParams) (*stripe.PaymentIntent, error)
+}
+type IntentArgs struct {
+	Workspace uuid.UUID `json:"workspace"`
+	Operation uuid.UUID `json:"operation"`
+}
+
+func (IntentArgs) Kind() string { return "stripe_intent_create" }
+
+var currencyCode = regexp.MustCompile(`^[a-z]{3}$`)
+
+// QueueIntent persists immutable request parameters and enqueues the first delivery
+// in the caller's transaction. The caller supplies its authorized workspace and
+// stable logical operation ID on every submission.
+func (s *Service) QueueIntent(ctx context.Context, tx pgx.Tx, args IntentArgs, amount int64, currency string) error {
+	if s.intents == nil || args.Workspace == uuid.Nil || args.Operation == uuid.Nil || amount <= 0 || !currencyCode.MatchString(currency) {
+		return errors.New("invalid or disabled payment intent")
+	}
+	tag, err := tx.Exec(ctx, "INSERT INTO stripe_intent_operations(workspace_id,operation_id,amount,currency) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING", args.Workspace, args.Operation, amount, currency)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		var matches bool
+		if err := tx.QueryRow(ctx, "SELECT amount=$3 AND currency=$4 FROM stripe_intent_operations WHERE workspace_id=$1 AND operation_id=$2", args.Workspace, args.Operation, amount, currency).Scan(&matches); err != nil {
+			return err
+		}
+		if !matches {
+			return errors.New("payment operation parameters changed")
+		}
+		return nil
+	}
+	_, err = s.jobs.Client.InsertTx(ctx, tx, args, nil)
+	return err
+}
+
+type IntentWorker struct {
+	river.WorkerDefaults[IntentArgs]
+	service *Service
+}
+
+func (w *IntentWorker) Work(parent context.Context, job *river.Job[IntentArgs]) error {
+	s := w.service
+	if s.intents == nil {
+		return errors.New("payment client unavailable")
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	var amount int64
+	var key, currency string
+	var started time.Time
+	err := s.pool.QueryRow(ctx, "UPDATE stripe_intent_operations SET first_attempt=coalesce(first_attempt,now()) WHERE workspace_id=$1 AND operation_id=$2 AND intent_id IS NULL RETURNING amount,currency,idempotency_key::text,first_attempt", job.Args.Workspace, job.Args.Operation).Scan(&amount, &currency, &key, &started)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Stripe may prune keys after 24 hours. Reconcile an ambiguous old operation manually.
+	if time.Since(started) >= 23*time.Hour {
+		return river.JobCancel(errors.New("payment operation requires reconciliation"))
+	}
+	params := &stripe.PaymentIntentCreateParams{Amount: &amount, Currency: &currency}
+	params.SetIdempotencyKey(key)
+	intent, err := s.intents.Create(ctx, params)
+	if err != nil || intent == nil || intent.ID == "" {
+		return errors.New("payment provider unavailable")
+	}
+	_, err = s.pool.Exec(ctx, "UPDATE stripe_intent_operations SET intent_id=$3 WHERE workspace_id=$1 AND operation_id=$2", job.Args.Workspace, job.Args.Operation, intent.ID)
+	return err
+}

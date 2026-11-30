@@ -3,7 +3,7 @@
 Extend EventWorker.Work in internal/payments/service.go. Load the stored event
 by workspace and event ID, lock the row, and return if processed_at is set.
 Apply the business operation and mark the event processed in one transaction.
-Use the local event ID as the idempotency key for any follow-on job.
+For an outbound payment intent, configure STRIPE_API_KEY and call QueueIntent in the same transaction with a stable workspace-scoped operation ID, amount in minor units and lowercase currency. The worker reuses the persisted Stripe key and parameters after timeout. Reconcile an ambiguous operation older than 23 hours before creating another intent.
 
 Test duplicate delivery and a worker retry with TestSignedInbox. For a new
 provider event type, use a signed fixture and verify its workspace mapping.

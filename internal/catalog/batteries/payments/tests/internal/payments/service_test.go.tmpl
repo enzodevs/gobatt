@@ -2,10 +2,14 @@ package payments
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
 	"example.com/stack/internal/testdb"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/stripe/stripe-go/v87"
@@ -15,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 )
 
 var database *pgxpool.Pool
@@ -58,6 +63,10 @@ func TestSignedInbox(t *testing.T) {
 			t.Fatalf("response: %d %s", rec.Code, rec.Body.String())
 		}
 	}
+	future := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: key, Timestamp: time.Now().Add(webhook.DefaultTolerance + time.Minute)})
+	h.Set("Stripe-Signature", future.Header)
+	send(body, 400)
+	h.Set("Stripe-Signature", sig.Header)
 	send(append(bytes.Clone(body), ' '), 400)
 	send(body, 204)
 	send(body, 204)
@@ -74,5 +83,64 @@ func TestSignedInbox(t *testing.T) {
 	var processed bool
 	if err := database.QueryRow(ctx, "SELECT processed_at IS NOT NULL FROM stripe_events WHERE event_id='evt_test'").Scan(&processed); err != nil || !processed {
 		t.Fatal(processed, err)
+	}
+}
+
+type intentStub struct{ keys []string }
+
+func (m *intentStub) Create(ctx context.Context, p *stripe.PaymentIntentCreateParams) (*stripe.PaymentIntent, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) > 15*time.Second || *p.Amount != 100 || *p.Currency != "usd" || *p.IdempotencyKey == "" {
+		return nil, errors.New("invalid request")
+	}
+	m.keys = append(m.keys, *p.IdempotencyKey)
+	if len(m.keys) == 1 {
+		return nil, context.DeadlineExceeded
+	}
+	return &stripe.PaymentIntent{ID: "pi_test"}, nil
+}
+
+func TestRetryOperation(t *testing.T) {
+	ctx := t.Context()
+	workspace, err := sqlc.New(database).CreateWorkspace(ctx, "intents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobsService, err := jobs.New(database, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STRIPE_API_KEY", "sk_test_fixture")
+	s, err := New(database, jobsService)
+	if err != nil || s.intents == nil {
+		t.Fatal("client not configured", err)
+	}
+	args := IntentArgs{Workspace: workspace.ID, Operation: uuid.New()}
+	queue := func(amount int64) error {
+		return pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error { return s.QueueIntent(ctx, tx, args, amount, "usd") })
+	}
+	for range 2 {
+		if err := queue(100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if queue(101) == nil {
+		t.Fatal("changed parameters accepted")
+	}
+	stub := new(intentStub)
+	s.intents = stub
+	w := IntentWorker{service: s}
+	job := &river.Job[IntentArgs]{Args: args}
+	if w.Work(ctx, job) == nil {
+		t.Fatal("lost timeout")
+	}
+	for range 2 {
+		if err := w.Work(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var key, id string
+	if err := database.QueryRow(ctx, "SELECT idempotency_key::text,intent_id FROM stripe_intent_operations WHERE workspace_id=$1 AND operation_id=$2", args.Workspace, args.Operation).Scan(&key, &id); err != nil || len(stub.keys) != 2 || stub.keys[0] != key || stub.keys[1] != key || id != "pi_test" {
+		t.Fatal("operation not stable", err)
 	}
 }

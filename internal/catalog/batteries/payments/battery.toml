@@ -10,6 +10,6 @@ interacts = ["jobs"]
 modules = ["github.com/stripe/stripe-go/v87"]
 extensions = []
 compose = ""
-env = ["STRIPE_WEBHOOK_SECRET", "STRIPE_WORKSPACE_ID"]
+env = ["STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_WORKSPACE_ID"]
 managed_blocks = ["agents", "env", "required"]
 e2e = ["TestSignedInbox"]
