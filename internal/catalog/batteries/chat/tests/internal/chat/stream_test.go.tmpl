@@ -178,9 +178,11 @@ func TestFakeStream(t *testing.T) {
 	}
 }
 
-func checkReducer(ctx context.Context, t *testing.T, wire string, last sqlc.Message) {
+func checkReducer(ctx context.Context, t *testing.T, wire string, last sqlc.Message, expectedError ...string) {
 	t.Helper()
-	input, e := json.Marshal(map[string]any{"wire": wire, "stored": map[string]any{"id": last.ID, "role": last.Role, "parts": json.RawMessage(last.Parts)}})
+	payload:=map[string]any{"wire":wire,"stored":map[string]any{"id":last.ID,"role":last.Role,"parts":json.RawMessage(last.Parts)}}
+ if len(expectedError)==1{payload["expectedError"]=expectedError[0]}
+ input,e:=json.Marshal(payload)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -189,4 +191,14 @@ func checkReducer(ctx context.Context, t *testing.T, wire string, last sqlc.Mess
 	if out, e := cmd.CombinedOutput(); e != nil {
 		t.Fatalf("pinned reducer: %v\n%s", e, out)
 	}
+}
+
+func TestHistoryLoadFailureGolden(t *testing.T) {
+	ctx,s,p,_:=fixture(t)
+	s.Models=ai.NewModels(ctx,ai.Config{Fake:true,Models:[]string{"fake"}})
+	s.Titles=func(context.Context,uuid.UUID)([]string,error){return nil,fmt.Errorf("titles unavailable")}
+	wire:=submit(ctx,t,s,p,"broken-history","fake").Body.String()
+	rows,e:=s.Tenants.Q.History(ctx,sqlc.HistoryParams{WorkspaceID:p.Workspace,ConversationID:p.Conversation})
+	if e!=nil || len(rows)!=2{t.Fatal(rows,e)}
+	checkReducer(ctx,t,wire,rows[1],"Could not complete the turn")
 }

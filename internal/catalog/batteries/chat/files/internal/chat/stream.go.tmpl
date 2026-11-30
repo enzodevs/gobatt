@@ -146,10 +146,10 @@ func (t *turn) append(ctx context.Context, q *sqlc.Queries, id uuid.UUID, role s
 }
 
 func (t *turn) run(ctx context.Context) error {
-	if err := t.load(ctx, t.input.Text); err != nil {
+	if err := t.stream.Start(ui.Start{MessageID: t.assistant.String()}); err != nil {
 		return err
 	}
-	if err := t.stream.Start(ui.Start{MessageID: t.assistant.String()}); err != nil {
+	if err := t.load(ctx, t.input.Text); err != nil {
 		return err
 	}
 	scope := t.s.Scope

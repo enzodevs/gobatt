@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { readUIMessageStream } from "ai";
 
-const { wire, stored } = JSON.parse(readFileSync(0, "utf8"));
+const { wire, stored, expectedError } = JSON.parse(readFileSync(0, "utf8"));
 const frames = wire
   .trimEnd()
   .split("\n\n")
@@ -19,9 +19,12 @@ const stream = new ReadableStream({
   },
 });
 let final;
+const errors = [];
 for await (const message of readUIMessageStream({
   stream,
-  terminateOnError: true,
+  terminateOnError: expectedError === undefined,
+  onError(error) { errors.push(error.message); },
 }))
   final = message;
+assert.deepEqual(errors, expectedError ? [expectedError] : []);
 assert.deepEqual(JSON.parse(JSON.stringify(final)), stored);
