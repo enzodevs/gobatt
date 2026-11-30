@@ -164,3 +164,18 @@ func TestAgentContextBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviousBatteryRelease(t *testing.T) {
+	const previous = "2026.11.3"
+	prior, err := Render("example.test/app", "app", previous, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := Render("example.test/app", "app", Current, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(prior["scripts/local-services.py"], current["scripts/local-services.py"]) {
+		t.Fatal("previous release lost its original gate")
+	}
+}

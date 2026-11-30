@@ -11,3 +11,5 @@ The pinned SCS constructor starts a memory cleanup worker before allowing store 
 ## Pre-release schema baseline
 
 The pre-release cleanup supersedes the migration and legacy-data policy above. Append-only migration history starts at the first published v0.1.0 tag. The current catalog and the synthetic upgrade fixture start with one migration per schema-owning component. The fixture differs by its lockset pins and password-policy overlay. A developer with an earlier disposable database can recreate it. A developer keeping data needs an application-specific conversion before running the squashed baseline against it.
+
+Lockset 2026.11.4 archives 2026.11.3 from commit e5e162e. Its synthetic fixture renders the revised squashed migrations directly. Existing installations that keep their database need a schema conversion and a persistent ACCOUNT_EMAIL_KEY before enabling the revised password worker. Fresh local projects generate the key in their private .env.
