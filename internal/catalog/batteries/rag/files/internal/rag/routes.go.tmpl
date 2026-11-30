@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"example.com/stack/internal/db/sqlc"
+"example.com/stack/internal/ai"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -35,6 +36,14 @@ type (
 const route = "/api/workspaces/{workspace}/documents"
 
 func (s *Service) Register(api huma.API) {
+	huma.Get(api,route+"/search",func(ctx context.Context,in *struct{
+        Path
+        Query string `query:"q" required:"true" minLength:"1" maxLength:"2048"`
+    })(*struct{Body []ai.Source},error){
+        w,_,err:=s.Tenants.Resolve(ctx,in.Workspace);if err!=nil{return nil,err}
+        hits,err:=s.Search(ctx,w.ID,in.Query);if err!=nil{return nil,huma.Error500InternalServerError("document search unavailable")}
+        return &struct{Body []ai.Source}{hits},nil
+    })
 	huma.Get(api, route, func(ctx context.Context, in *Path) (*struct{ Body []Doc }, error) {
 		w, _, err := s.Tenants.Resolve(ctx, in.Workspace)
 		if err != nil {

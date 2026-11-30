@@ -81,6 +81,8 @@ func TestUploadOutbox(t *testing.T) {
 	call("POST", base, 400)
 	call("POST", base+"?title=one", 202)
 	call("GET", base, 200)
+    call("GET",base+"/search?q=example",200)
+    call("GET","/api/workspaces/"+uuid.NewString()+"/documents/search?q=example",404)
 	ds, err := q.ListDocuments(ctx, w.ID)
 	if err != nil || len(ds) != 1 {
 		t.Fatal(ds, err)

@@ -16,12 +16,7 @@ Open these files together before editing:
 
 Start with this minimal change or adapt the existing example in place:
 
-```go
-// At boot: supply the real retrieval service, not a model-selected tenant.
-chatService.Scope = ai.Scope{Search: docs.Search}
-// In turn.run, after tenant resolution/admission:
-ctx = ai.Scoped(ctx, t.input.Workspace, t.s.Scope)
-```
+Use docs.Search(ctx, workspaceID, query) from an authorized handler or job. The renderer connects Search and Titles after constructing both batteries when chat is installed. RAG alone exposes the same ingestion and retrieval services.
 
 Treat each citation as a slice of the normalized extraction revision. Validate UTF-8, block boundaries and overlap when extending the splitter.
 

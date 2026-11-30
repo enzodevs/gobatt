@@ -24,17 +24,19 @@ bookmarks := DefineScoped(g,"findBookmarks","Find bookmarks in this workspace",
     })
 ```
 
-In `cmd/server/batteries_gen.go`, supply your workspace-filtered database lookup at boot:
+Bind the authenticated workspace when calling the tool, including from a job.
 
 ```go
-chatService.Scope = ai.Scope{Search:docs.Search, Bookmarks:bookmarkService.Search}
+scope := ai.Scope{Bookmarks: bookmarkService.Search}
+ctx = ai.Scoped(ctx, workspaceID, scope)
+result, err := models.RunTool(ctx, "findBookmarks", BookmarkQuery{Query: term})
 ```
 
-`turn.run` binds all callbacks once with `ai.Scoped(ctx,t.input.Workspace,t.s.Scope)`. No chat dispatcher or browser renderer edit is needed to return ordinary structured data. A missing scope is an error, not an invitation to search all tenants.
+When chat is installed, set chatService.Scope.Bookmarks at boot. The turn engine binds the authorized workspace on each call.
 
 ## Prove isolation
 
-Follow `TestWorkspaceToolScope` in `internal/ai/models_test.go`: two workspaces, the same search term, different private results. Run the registered tool with each bound context and inspect its returned JSON. Re-run it with no scope and require an error. In the feature's database test, seed the actual tables and verify both sides of the SQL filter. Extend `TestFakeStream` to compare emitted and persisted tool output through the lock-matched reducer.
+Follow `TestWorkspaceToolScope` in `internal/ai/models_test.go`: two workspaces, the same search term, different private results. Run the registered tool with each bound context and inspect its returned JSON. Re-run it with no scope and require an error. In the feature's database test, seed the actual tables and verify both sides of the SQL filter. When chat is installed, extend `TestFakeStream` to compare emitted and persisted tool output through the lock-matched reducer.
 
 ```sh
 scripts/gen.sh

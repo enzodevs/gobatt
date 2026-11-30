@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -56,6 +57,32 @@ func TestModelAccessWithoutChat(t *testing.T) {
 			if _, ok := files[path]; ok != (name == "chat") {
 				t.Fatalf("%s owns %s: %t", name, path, ok)
 			}
+		}
+	}
+}
+
+func TestOptionalDocumentSearch(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, names := range [][]string{{"rag"}, {"rag", "chat"}, {"chat", "rag"}} {
+		order, err := Resolve(entries, names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := Render("example.test/search", "search", Current, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(files["cmd/server/batteries_gen.go"])
+		hook := strings.Index(src, "chatService.Scope.Search = docs.Search")
+		if len(names) == 1 {
+			if hook >= 0 || files["internal/chat/service.go"] != nil {
+				t.Fatal("standalone RAG included chat")
+			}
+		} else if hook < strings.Index(src, "docs,err:=rag.New") || hook < strings.Index(src, "chatService:=chat.Service") {
+			t.Fatal("hook precedes a constructor")
 		}
 	}
 }
