@@ -135,7 +135,8 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker := password.EmailWorker{Pool: pool, Mail: m, Origin: "http://localhost", Key: bytes.Repeat([]byte{3}, 32)}
-	job := &river.Job[password.EmailArgs]{JobRow: &rivertype.JobRow{ID: 1}, Args: password.EmailArgs{User: acct.ID, Purpose: "reset"}}
+	worker.Render=func(purpose string)(string,string){return "Portal "+purpose,"Use this private link:"}
+ job := &river.Job[password.EmailArgs]{JobRow: &rivertype.JobRow{ID: 1}, Args: password.EmailArgs{User: acct.ID, Purpose: "reset"}}
 	count := func(want int) {
 		var got int
 		if e := pool.QueryRow(t.Context(), "SELECT count(*) FROM email_tokens WHERE user_id=$1 AND purpose='reset'", acct.ID).Scan(&got); e != nil || got != want {
@@ -166,7 +167,7 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry, err := os.ReadFile(filepath.Join(mailDir, mailFiles[1].Name()))
-	if err != nil || !bytes.Equal(first, retry) {
+	if err != nil || !strings.Contains(string(first),"Subject: Portal reset\n\nUse this private link:\n\nhttp://localhost/account/reset#") || !bytes.Equal(first, retry) {
 		t.Fatal("retry changed delivered link", err)
 	}
 	for _, purpose := range []string{"verify", "reset"} {

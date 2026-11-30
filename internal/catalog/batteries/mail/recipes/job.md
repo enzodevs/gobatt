@@ -1,5 +1,5 @@
-# Queue a transactional email
+# Send plain-text mail
 
-Model a River job containing an opaque resource ID. In the worker, load the current recipient and verify that the event still applies. Use internal/platform/mail.Mailer.Send. Insert the job in the same transaction as the business event.
+Install `mail` for direct SMTP delivery or a private development mailbox. Call `Mailer.Send(ctx, recipient, subject, body)`. For a transactional outbox, install `jobs` and insert the job in the transaction that records the business event.
 
-Exercise delivery into a private temporary mailbox. Check the body and recipient there and verify that neither appears in structured logs. Run `gobatt check`.
+Password authentication installs both batteries. Brand account mail in `configure` in `cmd/server/app.go` by assigning `options.AccountEmail = func(purpose string) (string,string) { return "Member portal: "+purpose, "Use the private link below." }`. The worker appends the canonical fragment-token link. Test the delivered subject, body and retry link in a private mailbox.

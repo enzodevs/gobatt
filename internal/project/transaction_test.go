@@ -209,7 +209,7 @@ func TestDoctorRejectsInvalidInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ installed, removed []string }{
-		{[]string{"mail", "mail"}, nil}, {[]string{"mail"}, nil}, {[]string{"jobs", "mail"}, []string{"mail"}}, {[]string{"jobs", "mail"}, []string{"ai", "ai"}},
+		{[]string{"mail", "mail"}, nil}, {[]string{"auth-password", "mail"}, nil}, {[]string{"jobs", "mail"}, []string{"mail"}}, {[]string{"jobs", "mail"}, []string{"ai", "ai"}},
 	} {
 		m.Installed, m.Removed = tc.installed, tc.removed
 		if err := saveManifest(dir, m); err != nil {

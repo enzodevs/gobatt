@@ -28,7 +28,10 @@ type EmailArgs struct {
 
 func (EmailArgs) Kind() string { return "account_email" }
 
+// EmailRenderer supplies the subject and optional plain-text introduction.
+type EmailRenderer func(purpose string)(subject,intro string)
 type EmailWorker struct {
+ Render EmailRenderer
 	river.WorkerDefaults[EmailArgs]
 	Pool   *pgxpool.Pool
 	Mail   *mail.Mailer
@@ -84,7 +87,13 @@ ON CONFLICT(user_id,purpose) DO UPDATE SET job_id=excluded.job_id WHERE account_
 	if email == "" {
 		return nil
 	}
-	return w.Mail.Send(ctx, email, job.Args.Purpose+" your account", w.Origin+"/account/"+job.Args.Purpose+"#"+token)
+	subject,body:=job.Args.Purpose+" your account",w.Origin+"/account/"+job.Args.Purpose+"#"+token
+ if w.Render!=nil{
+     var intro string
+     subject,intro=w.Render(job.Args.Purpose)
+     if intro!=""{body=intro+"\n\n"+body}
+ }
+ return w.Mail.Send(ctx,email,subject,body)
 }
 
 type (

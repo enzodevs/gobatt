@@ -83,3 +83,14 @@ func TestRecipeInventory(t *testing.T) {
 		t.Fatalf("%d code, %d recipe-only, %d hold", code, recipes, hold)
 	}
 }
+
+func TestStandaloneMail(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := Resolve(entries, []string{"mail"})
+	if err != nil || len(order) != 1 {
+		t.Fatalf("mail closure: %v %v", order, err)
+	}
+}
