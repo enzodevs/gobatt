@@ -3,9 +3,11 @@ package project
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/gobatt/gobatt/internal/catalog"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/zip"
 )
@@ -62,5 +64,40 @@ func TestOfflineNamesMissingTransitiveModule(t *testing.T) {
 	summary, _, _ := strings.Cut(err.Error(), "\n")
 	if !strings.Contains(summary, "fixture.test/transitive@v1.0.0") || !strings.Contains(summary, "gobatt prefetch") {
 		t.Fatalf("transitive gap: %v", err)
+	}
+}
+
+func TestPrefetchCoversEverySelection(t *testing.T) {
+	entries, err := catalog.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := selections(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, order := range all {
+		names := make([]string, 0, len(order))
+		for _, b := range order {
+			names = append(names, b.Name)
+		}
+		slices.Sort(names)
+		key := strings.Join(names, ",")
+		if seen[key] {
+			t.Fatalf("duplicate selection %s", key)
+		}
+		seen[key] = true
+		for _, b := range order {
+			for _, dep := range b.Requires {
+				if !slices.Contains(names, dep) {
+					t.Fatalf("selection %s misses %s required by %s", key, dep, b.Name)
+				}
+			}
+		}
+	}
+	// The default `new --with chat,rag` selection, which the union graph alone did not warm.
+	if !seen["ai,auth-password,blobs,chat,jobs,mail,rag"] {
+		t.Fatalf("default chat,rag selection missing from %d selections", len(all))
 	}
 }

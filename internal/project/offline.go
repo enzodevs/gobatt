@@ -48,6 +48,83 @@ func offlineReady(ctx context.Context, id string, order []catalog.Battery) error
 	return nil
 }
 
+// selections returns every distinct installable code-battery selection, dependencies first.
+// Minimal version selection can pick older indirect modules for a subset than for the whole
+// catalog, so offline readiness has to be warmed per selection rather than once for the union.
+func selections(entries []catalog.Battery) ([][]catalog.Battery, error) {
+	var code []string
+	for _, b := range entries {
+		if b.Kind == "code" {
+			code = append(code, b.Name)
+		}
+	}
+	if len(code) > 16 {
+		return nil, fmt.Errorf("too many code batteries to enumerate: %d", len(code))
+	}
+	seen := map[string]bool{}
+	var result [][]catalog.Battery
+	for mask := range 1 << len(code) {
+		var names []string
+		for i, name := range code {
+			if mask&(1<<i) != 0 {
+				names = append(names, name)
+			}
+		}
+		order, err := catalog.Resolve(entries, names)
+		if err != nil {
+			continue // conflicting selections cannot be installed
+		}
+		key := make([]string, 0, len(order))
+		for _, b := range order {
+			key = append(key, b.Name)
+		}
+		slices.Sort(key)
+		if k := strings.Join(key, ","); !seen[k] {
+			seen[k] = true
+			result = append(result, order)
+		}
+	}
+	return result, nil
+}
+
+// prefetchSelections downloads the module graph of every installable selection.
+func prefetchSelections(ctx context.Context, id string) error {
+	entries, err := catalog.List()
+	if err != nil {
+		return err
+	}
+	all, err := selections(entries)
+	if err != nil {
+		return err
+	}
+	for _, order := range all {
+		files, err := catalog.Render("example.test/prefetch", "prefetch", id, order)
+		if err != nil {
+			return err
+		}
+		if err := downloadGraph(ctx, files["go.mod"], files["go.sum"]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func downloadGraph(ctx context.Context, goMod, goSum []byte) (err error) {
+	dir, err := os.MkdirTemp("", "gobatt-prefetch-graph-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	if err := write(dir, "go.mod", goMod); err != nil {
+		return err
+	}
+	if err := write(dir, "go.sum", goSum); err != nil {
+		return err
+	}
+	_, err = command(ctx, dir, "go", "mod", "download", "all")
+	return err
+}
+
 func cachedModules(ctx context.Context, goMod, goSum []byte) (err error) {
 	dir, err := os.MkdirTemp("", "gobatt-offline-graph-")
 	if err != nil {
