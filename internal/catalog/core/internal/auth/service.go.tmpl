@@ -21,19 +21,21 @@ import (
 type ProvisionFunc func(context.Context, pgx.Tx, uuid.UUID) error
 
 func PersonalWorkspace(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
-    q := sqlc.New(tx)
-    workspace, err := q.CreateWorkspace(ctx, "Personal")
-    if err != nil {return err}
-    return q.AddMember(ctx,sqlc.AddMemberParams{WorkspaceID:workspace.ID,UserID:user})
+	q := sqlc.New(tx)
+	workspace, err := q.CreateWorkspace(ctx, "Personal")
+	if err != nil {
+		return err
+	}
+	return q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: workspace.ID, UserID: user})
 }
 
 type Service struct {
-    Provision ProvisionFunc
-	Pool     *pgxpool.Pool
-	Sessions *scs.SessionManager
-	Q        *sqlc.Queries
-	stop     func()
-	done     chan struct{}
+	Provision ProvisionFunc
+	Pool      *pgxpool.Pool
+	Sessions  *scs.SessionManager
+	Q         *sqlc.Queries
+	stop      func()
+	done      chan struct{}
 }
 
 // New constructs a service owned by the caller, who must call Close.
@@ -43,10 +45,10 @@ func New(p *pgxpool.Pool, secure bool) *Service {
 
 // NewWithContext binds the expiry worker to the server lifecycle.
 func NewWithContext(parent context.Context, p *pgxpool.Pool, secure bool) *Service {
-	return NewConfigured(parent,p,secure,"session",24*time.Hour)
+	return NewConfigured(parent, p, secure, "session", 24*time.Hour)
 }
-func NewConfigured(parent context.Context,p *pgxpool.Pool,secure bool,name string,lifetime time.Duration)*Service{
- store := pgxstore.NewWithCleanupInterval(p, 0)
+func NewConfigured(parent context.Context, p *pgxpool.Pool, secure bool, name string, lifetime time.Duration) *Service {
+	store := pgxstore.NewWithCleanupInterval(p, 0)
 	// The server owns one manager. Construct it directly to avoid scs.New's
 	// default memory store and its independent cleanup goroutine.
 	s := &scs.SessionManager{
@@ -58,7 +60,7 @@ func NewConfigured(parent context.Context,p *pgxpool.Pool,secure bool,name strin
 		},
 	}
 	ctx, cancel := context.WithCancel(parent)
-	service := &Service{Provision:PersonalWorkspace,Pool: p, Sessions: s, Q: sqlc.New(p), done: make(chan struct{}), stop: sync.OnceFunc(func() { cancel(); store.StopCleanup() })}
+	service := &Service{Provision: PersonalWorkspace, Pool: p, Sessions: s, Q: sqlc.New(p), done: make(chan struct{}), stop: sync.OnceFunc(func() { cancel(); store.StopCleanup() })}
 	go service.cleanup(ctx)
 	return service
 }

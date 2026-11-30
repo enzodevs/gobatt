@@ -271,6 +271,7 @@ func withServices(ctx context.Context, dir string, run func() error) (err error)
 func New(ctx context.Context, target, mod string, names []string) (head string, err error) {
 	return NewWithWidth(ctx, target, mod, names, catalog.DefaultVectorWidth)
 }
+
 func NewWithWidth(ctx context.Context, target, mod string, names []string, width int) (head string, err error) {
 	if width < 1 || width > 4000 {
 		return "", pre(errors.New("embedding dimensions must be between 1 and 4000"))

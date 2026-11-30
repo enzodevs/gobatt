@@ -1,12 +1,12 @@
 package oidcauth_test
 
 import (
+	"context"
 	"crypto/rand"
-"context"
-"github.com/jackc/pgx/v5"
-"github.com/google/uuid"
 	"crypto/rsa"
 	"encoding/json"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,12 +24,13 @@ type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func TestGoogleBinding(t *testing.T) {
-	for _,provider:=range []struct{issuer,slug string}{{"https://accounts.google.com","google"},{"https://login.example.test/realm","company"}} {
- t.Run(provider.slug,func(t *testing.T){checkProvider(t,provider.issuer,provider.slug)})
- }
+	for _, provider := range []struct{ issuer, slug string }{{"https://accounts.google.com", "google"}, {"https://login.example.test/realm", "company"}} {
+		t.Run(provider.slug, func(t *testing.T) { checkProvider(t, provider.issuer, provider.slug) })
+	}
 }
 func checkProvider(t *testing.T, issuer, slug string) {
- key, err := rsa.GenerateKey(rand.Reader, 2048)
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +40,11 @@ func checkProvider(t *testing.T, issuer, slug string) {
 	}
 	var base, token string
 	mux := http.NewServeMux()
-	issuerURL,err:=url.Parse(issuer);if err!=nil{t.Fatal(err)}
- mux.HandleFunc("GET "+issuerURL.Path+"/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+	issuerURL, err := url.Parse(issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux.HandleFunc("GET "+issuerURL.Path+"/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		if e := json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token", "jwks_uri": base + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}}); e != nil {
 			t.Error(e)
 		}
@@ -71,15 +75,19 @@ func checkProvider(t *testing.T, issuer, slug string) {
 	})}
 	s := auth.New(pool, false)
 	defer s.Close()
-    provisions := 0
-    s.Provision = func(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
-        provisions++
-        return auth.PersonalWorkspace(ctx,tx,user)
-    }
-    defer func(){if provisions!=1 {t.Errorf("provision calls = %d",provisions)}}()
+	provisions := 0
+	s.Provision = func(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+		provisions++
+		return auth.PersonalWorkspace(ctx, tx, user)
+	}
+	defer func() {
+		if provisions != 1 {
+			t.Errorf("provision calls = %d", provisions)
+		}
+	}()
 	routes := http.NewServeMux()
 	ctx := oidc.ClientContext(t.Context(), client)
-	if err := (&oidcauth.Service{Service: s}).RegisterProvider(ctx, routes, oidcauth.Config{Issuer:issuer,Slug:slug,ClientID: "test", ClientSecret: "unused", PublicURL: "http://localhost"}); err != nil {
+	if err := (&oidcauth.Service{Service: s}).RegisterProvider(ctx, routes, oidcauth.Config{Issuer: issuer, Slug: slug, ClientID: "test", ClientSecret: "unused", PublicURL: "http://localhost"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"state", "nonce", "email", "success", "success"} {
@@ -119,7 +127,7 @@ func checkProvider(t *testing.T, issuer, slug string) {
 		if mode == "state" {
 			state = "wrong"
 		}
-		token, e = jwt.Signed(sign).Claims(map[string]any{"iss": issuer, "aud": "test", "sub": "user-subject", "exp": time.Now().Add(time.Minute).Unix(), "nonce": nonce, "email": slug+"@example.test", "email_verified": mode != "email"}).Serialize()
+		token, e = jwt.Signed(sign).Claims(map[string]any{"iss": issuer, "aud": "test", "sub": "user-subject", "exp": time.Now().Add(time.Minute).Unix(), "nonce": nonce, "email": slug + "@example.test", "email_verified": mode != "email"}).Serialize()
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -135,7 +143,7 @@ func checkProvider(t *testing.T, issuer, slug string) {
 			if replay.Code != http.StatusUnauthorized {
 				t.Fatal("callback replay accepted")
 			}
-			token, e = jwt.Signed(sign).Claims(map[string]any{"iss": issuer, "aud": "test", "sub": "user-subject", "exp": time.Now().Add(time.Minute).Unix(), "nonce": secondFlow.Get("nonce"), "email": slug+"@example.test", "email_verified": true}).Serialize()
+			token, e = jwt.Signed(sign).Claims(map[string]any{"iss": issuer, "aud": "test", "sub": "user-subject", "exp": time.Now().Add(time.Minute).Unix(), "nonce": secondFlow.Get("nonce"), "email": slug + "@example.test", "email_verified": true}).Serialize()
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -152,8 +160,11 @@ func checkProvider(t *testing.T, issuer, slug string) {
 }
 
 func TestProviderConfig(t *testing.T) {
- for _,pair:=range [][2]string{{"http://id.example","login-id"},{"https://user@id.example","id"},{"https://id.example?a=b","id"},{"https://id.example","../id"},{"https://id.example","me"}} {
- t.Setenv("OIDC_ISSUER",pair[0]);t.Setenv("OIDC_SLUG",pair[1])
- if _,err:=oidcauth.Load();err==nil{t.Fatalf("accepted %v",pair)}
- }
+	for _, pair := range [][2]string{{"http://id.example", "login-id"}, {"https://user@id.example", "id"}, {"https://id.example?a=b", "id"}, {"https://id.example", "../id"}, {"https://id.example", "me"}} {
+		t.Setenv("OIDC_ISSUER", pair[0])
+		t.Setenv("OIDC_SLUG", pair[1])
+		if _, err := oidcauth.Load(); err == nil {
+			t.Fatalf("accepted %v", pair)
+		}
+	}
 }

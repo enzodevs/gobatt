@@ -1,12 +1,14 @@
 package tenancy
 
 import (
+	"context"
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/testdb"
 	"fmt"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"net/http"
 	"net/http/httptest"
@@ -48,7 +50,14 @@ func TestWorkspaceIsolation(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
-	(Service{Auth: a, Q: a.Q}).Register(api)
+	tenants := Service{Auth: a, Q: a.Q}
+	tenants.Register(api)
+	for _, scope := range []Scope{{Service: tenants}, FixedWorkspace(tenants, w.ID)} {
+		huma.Get(scope.Routes(api), scope.Path("/library"), func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+			_, _, err := scope.Resolve(ctx, uuid.Nil)
+			return &struct{}{}, err
+		})
+	}
 	a.Register(api)
 	request := func(path string, code int) {
 		t.Helper()
@@ -58,10 +67,15 @@ func TestWorkspaceIsolation(t *testing.T) {
 			t.Fatalf("%s: %d", path, rec.Code)
 		}
 	}
+	request("/api/library", 401)
 	request("/api/workspaces", 401)
 	if err = a.Establish(ctx, u.ID, 0); err != nil {
 		t.Fatal(err)
 	}
+	request("/api/library", 204)
+	request("/api/workspaces/"+w.ID.String()+"/library", 204)
+	request("/api/workspaces/"+other.ID.String()+"/library", 404)
+	request("/api/workspaces/bad/library", 422)
 	request("/api/workspaces", 200)
 	request("/api/workspaces/"+w.ID.String(), 200)
 	request("/api/workspaces/"+other.ID.String(), 404)

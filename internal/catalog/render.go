@@ -47,7 +47,7 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 		return nil, err
 	}
 	sections := map[string]string{
-		"dimensions": strconv.Itoa(width), "modelneeded": "true", "toolkit": Module, "version": lock.Toolkit, "lockset": lock.ID, "toolchain": lock.Go,
+		"dimensions": strconv.Itoa(width), "toolkit": Module, "version": lock.Toolkit, "lockset": lock.ID, "toolchain": lock.Go,
 		"lint": lock.Modules["github.com/golangci/golangci-lint/v2"], "sqlc": lock.Modules["github.com/sqlc-dev/sqlc"], "vuln": lock.Modules["golang.org/x/vuln"], "nilaway": lock.Modules["go.uber.org/nilaway"],
 		"tika": lock.Images["tika"], "proxy": lock.Images["tika-ingress"], "app": strconv.Quote(app), "postgres": lock.Images["postgres"],
 	}
@@ -111,8 +111,11 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 			sections["postgres"] = lock.Images["pgvector"]
 		}
 	}
-	if slices.Contains(names, "rag") && !slices.Contains(names, "chat") {
-		sections["modelneeded"] = "options.Embedder == nil"
+	if slices.Contains(names, "ai") {
+		sections["modelneeded"] = "needModels := true"
+		if slices.Contains(names, "rag") && !slices.Contains(names, "chat") {
+			sections["modelneeded"] = "needModels := options.Embedder == nil"
+		}
 	}
 	// Optional integrations run after both constructors, in either selection order.
 	if slices.Contains(names, "rag") && slices.Contains(names, "chat") {

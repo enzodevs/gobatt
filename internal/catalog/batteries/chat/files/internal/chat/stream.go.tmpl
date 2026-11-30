@@ -68,8 +68,8 @@ func (s *Service) Stream(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	in.Workspace=workspace.ID
- if _, err := s.Q.GetConversation(ctx, sqlc.GetConversationParams{WorkspaceID: in.Workspace, ID: in.ID}); err != nil {
+	in.Workspace = workspace.ID
+	if _, err := s.Q.GetConversation(ctx, sqlc.GetConversationParams{WorkspaceID: in.Workspace, ID: in.ID}); err != nil {
 		http.NotFound(w, r)
 		return
 	}

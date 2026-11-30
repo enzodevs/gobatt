@@ -29,9 +29,11 @@ func DeliveryKey() ([]byte, error) {
 
 type Config struct{}
 
-func New(accounts *auth.Service, jobs *river.Client[pgx.Tx]) (*Service,error) {
-    if accounts==nil { return nil,errors.New("password authentication requires accounts") }
-	return &Service{Service: accounts, Jobs: jobs},nil
+func New(accounts *auth.Service, jobs *river.Client[pgx.Tx]) (*Service, error) {
+	if accounts == nil {
+		return nil, errors.New("password authentication requires accounts")
+	}
+	return &Service{Service: accounts, Jobs: jobs}, nil
 }
 
 type (
@@ -75,7 +77,7 @@ func (s *Service) register(ctx context.Context, in *Credentials) (*auth.AccountO
 		if e := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: u.ID, Encoded: encoded}); e != nil {
 			return e
 		}
-		if e := s.Provision(ctx,tx,u.ID); e != nil {
+		if e := s.Provision(ctx, tx, u.ID); e != nil {
 			return e
 		}
 		_, e = s.Jobs.InsertTx(ctx, tx, EmailArgs{User: u.ID, Purpose: "verify"}, nil)

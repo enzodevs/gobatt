@@ -2,12 +2,12 @@ package password_test
 
 import (
 	"bytes"
-"context"
-"errors"
-"github.com/jackc/pgx/v5"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"io"
 	"log/slog"
 	"net/http"
@@ -55,7 +55,9 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := password.New(s, jobs)
- if err!=nil {t.Fatal(err)}
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	s.Register(api)
@@ -95,10 +97,10 @@ func TestAccountLifecycle(t *testing.T) {
 	}
 	credentials := `{"email":"alice@example.test","password":"some-test-password"}`
 	call("/api/auth/resend-verification", "{}", 401)
-	s.Provision = func(context.Context, pgx.Tx, uuid.UUID) error {return errors.New("invitation required")}
-    call("/api/auth/register", credentials, 409)
-    s.Provision = auth.PersonalWorkspace
-    call("/api/auth/register", credentials, 200)
+	s.Provision = func(context.Context, pgx.Tx, uuid.UUID) error { return errors.New("invitation required") }
+	call("/api/auth/register", credentials, 409)
+	s.Provision = auth.PersonalWorkspace
+	call("/api/auth/register", credentials, 200)
 	call("/api/auth/login", credentials, 200)
 	var acct struct {
 		ID uuid.UUID `json:"id"`
@@ -135,8 +137,8 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker := password.EmailWorker{Pool: pool, Mail: m, Origin: "http://localhost", Key: bytes.Repeat([]byte{3}, 32)}
-	worker.Render=func(purpose string)(string,string){return "Portal "+purpose,"Use this private link:"}
- job := &river.Job[password.EmailArgs]{JobRow: &rivertype.JobRow{ID: 1}, Args: password.EmailArgs{User: acct.ID, Purpose: "reset"}}
+	worker.Render = func(purpose string) (string, string) { return "Portal " + purpose, "Use this private link:" }
+	job := &river.Job[password.EmailArgs]{JobRow: &rivertype.JobRow{ID: 1}, Args: password.EmailArgs{User: acct.ID, Purpose: "reset"}}
 	count := func(want int) {
 		var got int
 		if e := pool.QueryRow(t.Context(), "SELECT count(*) FROM email_tokens WHERE user_id=$1 AND purpose='reset'", acct.ID).Scan(&got); e != nil || got != want {
@@ -167,7 +169,7 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry, err := os.ReadFile(filepath.Join(mailDir, mailFiles[1].Name()))
-	if err != nil || !strings.Contains(string(first),"Subject: Portal reset\n\nUse this private link:\n\nhttp://localhost/account/reset#") || !bytes.Equal(first, retry) {
+	if err != nil || !strings.Contains(string(first), "Subject: Portal reset\n\nUse this private link:\n\nhttp://localhost/account/reset#") || !bytes.Equal(first, retry) {
 		t.Fatal("retry changed delivered link", err)
 	}
 	for _, purpose := range []string{"verify", "reset"} {

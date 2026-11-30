@@ -3,22 +3,22 @@ package config
 import (
 	"errors"
 	"net"
-"net/http"
-"strings"
-"time"
+	"net/http"
 	"net/url"
+	"strings"
+	"time"
 
 	"github.com/caarlos0/env/v11"
 )
 
 type Config struct {
-	Profile     string `env:"APP_PROFILE" envDefault:"production"`
-	DatabaseURL string `env:"DATABASE_URL,required,notEmpty"`
-	Addr        string `env:"HTTP_ADDR" envDefault:"127.0.0.1:8080"`
-	PublicURL   string `env:"PUBLIC_URL" envDefault:"http://127.0.0.1:8080"`
-	SessionCookieName string `env:"SESSION_COOKIE_NAME" envDefault:"session"`
- SessionLifetime time.Duration `env:"SESSION_LIFETIME" envDefault:"24h"`
- Secure      bool   `env:"COOKIE_SECURE" envDefault:"true"`
+	Profile           string        `env:"APP_PROFILE" envDefault:"production"`
+	DatabaseURL       string        `env:"DATABASE_URL,required,notEmpty"`
+	Addr              string        `env:"HTTP_ADDR" envDefault:"127.0.0.1:8080"`
+	PublicURL         string        `env:"PUBLIC_URL" envDefault:"http://127.0.0.1:8080"`
+	SessionCookieName string        `env:"SESSION_COOKIE_NAME" envDefault:"session"`
+	SessionLifetime   time.Duration `env:"SESSION_LIFETIME" envDefault:"24h"`
+	Secure            bool          `env:"COOKIE_SECURE" envDefault:"true"`
 }
 
 func Load() (Config, error) {
@@ -26,9 +26,11 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, errors.New("missing or invalid environment configuration")
 	}
-	cookie:=http.Cookie{Name:c.SessionCookieName,Path:"/",Secure:c.Secure}
- if err:=cookie.Valid();err!=nil || c.SessionLifetime<=0 || (!c.Secure && (strings.HasPrefix(cookie.Name,"__Host-")||strings.HasPrefix(cookie.Name,"__Secure-"))){return Config{},errors.New("invalid session cookie name or lifetime")}
- u, err := url.Parse(c.PublicURL)
+	cookie := http.Cookie{Name: c.SessionCookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}
+	if err := cookie.Valid(); err != nil || c.SessionLifetime <= 0 || (!c.Secure && (strings.HasPrefix(cookie.Name, "__Host-") || strings.HasPrefix(cookie.Name, "__Secure-"))) {
+		return Config{}, errors.New("invalid session cookie name or lifetime")
+	}
+	u, err := url.Parse(c.PublicURL)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
 		return Config{}, errors.New("invalid PUBLIC_URL")
 	}

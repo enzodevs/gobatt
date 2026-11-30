@@ -37,8 +37,8 @@ type (
 	}
 	Scope struct {
 		workspace     uuid.UUID
-		Retrieved bool
- Policy ToolPolicy
+		Retrieved     bool
+		Policy        ToolPolicy
 		DisableSearch bool
 		RequireSearch bool
 		PlainAnswer   bool
@@ -60,20 +60,23 @@ func ForStep(ctx context.Context, history []*sdk.Message) context.Context {
 	s.RequireSearch = s.RequireSearch && !s.DisableSearch && !s.PlainAnswer && !s.Retrieved && len(history) > 0 && history[len(history)-1].Role == sdk.RoleUser
 	return context.WithValue(ctx, scopeKey{}, s)
 }
+
 type ToolPolicy struct {
- Allow func(Scope,string) bool
- Ground func([]*sdk.Message)([]*sdk.Message,error)
+	Allow  func(Scope, string) bool
+	Ground func([]*sdk.Message) ([]*sdk.Message, error)
 }
 
-func DefaultChatPolicy() ToolPolicy { return ToolPolicy{Allow:chatAllows,Ground:groundedHistory} }
+func DefaultChatPolicy() ToolPolicy { return ToolPolicy{Allow: chatAllows, Ground: groundedHistory} }
 
 func StepAllows(ctx context.Context, name string) bool {
 	s, _ := ctx.Value(scopeKey{}).(Scope)
-	if s.PlainAnswer {return false}
- return s.Policy.Allow==nil || s.Policy.Allow(s,name)
+	if s.PlainAnswer {
+		return false
+	}
+	return s.Policy.Allow == nil || s.Policy.Allow(s, name)
 }
-func chatAllows(s Scope,name string) bool {
- switch {
+func chatAllows(s Scope, name string) bool {
+	switch {
 	case s.Retrieved:
 		return IsDisplay(name)
 	case s.RequireSearch:
@@ -95,9 +98,11 @@ func DefineScoped[I, O any](g *genkit.Genkit, name, description string, run func
 }
 func (m *Models) Approval(name string) (Action, bool) { a, ok := m.actions[name]; return a, ok }
 func New(ctx context.Context) (*Models, error) {
-    config, err := Load()
-    if err != nil { return nil, err }
-    return NewModels(ctx,config), nil
+	config, err := Load()
+	if err != nil {
+		return nil, err
+	}
+	return NewModels(ctx, config), nil
 }
 
 func (m *Models) DefaultModel() string { return m.config.Model }
@@ -115,12 +120,12 @@ func NewModels(ctx context.Context, c Config) *Models {
 	if c.Fake {
 		genkit.DefineModelAction(g, "local/fake", &sdk.ModelOptions{Supports: &sdk.ModelSupports{Multiturn: true, Tools: true}}, fake)
 	}
-	return &Models{G:g,config:c,actions:map[string]Action{}}
+	return &Models{G: g, config: c, actions: map[string]Action{}}
 }
 
 func InstallChatTools(m *Models) {
- g:=m.G
- echo := genkit.DefineTool(g, "echo", "Echo a short text", func(_ *sdk.ToolContext, in ToolInput) (string, error) { return in.Text, nil })
+	g := m.G
+	echo := genkit.DefineTool(g, "echo", "Echo a short text", func(_ *sdk.ToolContext, in ToolInput) (string, error) { return in.Text, nil })
 	type searchInput struct {
 		Query string `json:"query" jsonschema:"description=Search terms for the workspace documents"`
 	}
@@ -136,15 +141,15 @@ func InstallChatTools(m *Models) {
 	clock := genkit.DefineTool(g, "current_time", "Return the current UTC time", func(_ *sdk.ToolContext, _ struct{}) (string, error) {
 		return time.Now().UTC().Format(time.RFC3339), nil
 	})
-	refs := append([]sdk.ToolRef{echo, search, clock}, displayTools(g)...) //nolint:contextcheck // Registration binds callbacks that receive the authenticated turn context at execution.
+	refs := append([]sdk.ToolRef{echo, search, clock}, displayTools(g)...)
 
-	m.Tools=append(m.Tools,refs...)
+	m.Tools = append(m.Tools, refs...)
 }
 
 // RegisterAction binds an approval-only tool during startup.
 func (m *Models) RegisterAction(a Action) {
- m.actions[a.Name] = a
- m.Tools = append(m.Tools,a.define(m.G))
+	m.actions[a.Name] = a
+	m.Tools = append(m.Tools, a.define(m.G))
 }
 
 func (m *Models) RunTool(ctx context.Context, name string, input any) (any, error) {
@@ -174,17 +179,23 @@ func (m *Models) RunTool(ctx context.Context, name string, input any) (any, erro
 	}
 	return out, nil
 }
-func (m *Models) stepTools(ctx context.Context) []sdk.ToolRef {return slices.DeleteFunc(slices.Clone(m.Tools), func(ref sdk.ToolRef) bool { return !StepAllows(ctx, ref.Name()) })}
+func (m *Models) stepTools(ctx context.Context) []sdk.ToolRef {
+	return slices.DeleteFunc(slices.Clone(m.Tools), func(ref sdk.ToolRef) bool { return !StepAllows(ctx, ref.Name()) })
+}
 func (m *Models) Allowed(name string) bool { return slices.Contains(m.config.Models, name) }
 
 // GenerateText submits a tool-free prompt, optionally streaming it to the caller.
-func (m *Models) GenerateText(ctx context.Context, name, prompt string, cb sdk.ModelStreamCallback) (string,error) {
-    if strings.TrimSpace(prompt)=="" {return "",errors.New("empty prompt")}
-    scope,_:=ctx.Value(scopeKey{}).(Scope)
-    scope.PlainAnswer=true
-    resp,err:=m.Generate(context.WithValue(ctx,scopeKey{},scope),name,[]*sdk.Message{sdk.NewUserTextMessage(prompt)},cb)
-    if err!=nil{return "",err}
-    return resp.Text(),nil
+func (m *Models) GenerateText(ctx context.Context, name, prompt string, cb sdk.ModelStreamCallback) (string, error) {
+	if strings.TrimSpace(prompt) == "" {
+		return "", errors.New("empty prompt")
+	}
+	scope, _ := ctx.Value(scopeKey{}).(Scope)
+	scope.PlainAnswer = true
+	resp, err := m.Generate(context.WithValue(ctx, scopeKey{}, scope), name, []*sdk.Message{sdk.NewUserTextMessage(prompt)}, cb)
+	if err != nil {
+		return "", err
+	}
+	return resp.Text(), nil
 }
 
 func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Message, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
@@ -201,7 +212,7 @@ func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Messa
 	// After retrieval keep the same grounded question for every remaining
 	// provider call, including the prose following a display.
 	retrieved := retrievalIndex(history)
-	if retrieved >= 0 && !m.config.Fake && scope.Policy.Ground!=nil {
+	if retrieved >= 0 && !m.config.Fake && scope.Policy.Ground != nil {
 		grounded, err := scope.Policy.Ground(history[:retrieved+1])
 		if err != nil {
 			return nil, err
@@ -248,7 +259,7 @@ func (m *Models) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		}
 		return out, nil
 	}
-	resp, err := genkit.Embed(ctx, m.G, sdk.WithEmbedderName(m.config.EmbeddingModel), sdk.WithTextDocs(texts...),sdk.WithConfig(&genai.EmbedContentConfig{OutputDimensionality:genai.Ptr[int32](Dimensions)}))
+	resp, err := genkit.Embed(ctx, m.G, sdk.WithEmbedderName(m.config.EmbeddingModel), sdk.WithTextDocs(texts...), sdk.WithConfig(&genai.EmbedContentConfig{OutputDimensionality: genai.Ptr[int32](Dimensions)}))
 	if err != nil {
 		return nil, fmt.Errorf("embed: %w", err)
 	}
@@ -264,4 +275,3 @@ func (m *Models) Embed(ctx context.Context, texts []string) ([][]float32, error)
 	}
 	return out, nil
 }
-

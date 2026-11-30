@@ -2,7 +2,7 @@ package webhooks
 
 import (
 	"bytes"
-"context"
+	"context"
 	"errors"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
@@ -54,16 +54,20 @@ func TestSignedDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.options.Destination=func(_ context.Context,workspace uuid.UUID,id string)(Destination,error){
- if workspace!=w.ID || id!="billing"{return Destination{},errors.New("unauthorized destination")}
- return Destination{URL:s.cfg.DeliveryURL,Secret:key},nil
- }
- s.client.Transport = dest.Client().Transport
- var id uuid.UUID
+	s.options.Destination = func(_ context.Context, workspace uuid.UUID, id string) (Destination, error) {
+		if workspace != w.ID || id != "billing" {
+			return Destination{}, errors.New("unauthorized destination")
+		}
+		return Destination{URL: s.cfg.DeliveryURL, Secret: key}, nil
+	}
+	s.client.Transport = dest.Client().Transport
+	var id uuid.UUID
 	if err := pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error {
 		var e error
-		if _,e:=s.QueueTo(ctx,tx,uuid.New(),"billing",[]byte("private"));e==nil{return errors.New("foreign workspace queued delivery")}
- id,e=s.QueueTo(ctx,tx,w.ID,"billing", []byte(`{"event":"ok"}`))
+		if _, e := s.QueueTo(ctx, tx, uuid.New(), "billing", []byte("private")); e == nil {
+			return errors.New("foreign workspace queued delivery")
+		}
+		id, e = s.QueueTo(ctx, tx, w.ID, "billing", []byte(`{"event":"ok"}`))
 		return e
 	}); err != nil {
 		t.Fatal(err)

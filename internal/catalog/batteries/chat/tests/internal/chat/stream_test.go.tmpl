@@ -65,7 +65,7 @@ func TestFakeStream(t *testing.T) {
 	}
 	models := chatModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})
 	models.RegisterAction(confirmation())
-	svc := Service{Pool: database, Access: tenancy.Scope{Service:tenancy.Service{Auth:a,Q:q}}, Q:q, Scope:ai.Scope{Policy:ai.DefaultChatPolicy()}, Default: "allowed", Models: models}
+	svc := Service{Pool: database, Access: tenancy.Scope{Service: tenancy.Service{Auth: a, Q: q}}, Q: q, Scope: ai.Scope{Policy: ai.DefaultChatPolicy()}, Default: "allowed", Models: models}
 	call := func(text string) string {
 		t.Helper()
 		body := fmt.Sprintf(`{"id":%q,"workspace":%q,"requestId":%q,"text":%q}`, c.ID, w.ID, text, text)

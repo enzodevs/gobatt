@@ -22,10 +22,14 @@ cd "$scratch/app"
 path=internal/password/password.go
 git clone -q --local . "$scratch/conflict"
 echo '// Application-owned password policy documentation.' >>"$path"
+printf '\n// Local product registration.\n' >>cmd/server/app.go
+hook=$(git hash-object cmd/server/app.go)
 git add . && git -c user.name=acceptance -c user.email=test@localhost commit -qm 'Document password policy locally'
 "$scratch/gobatt" upgrade --check | rg -F "$path"
 "$scratch/gobatt" upgrade
 rg -F 'Application-owned' "$path"
+test "$(git hash-object cmd/server/app.go)" = "$hook"
+test ! -e .gobatt/base/cmd/server/app.go
 test -z "$(git status --porcelain)"
 cd "$scratch/conflict"
 python3 - "$path" <<'PY'

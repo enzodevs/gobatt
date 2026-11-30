@@ -1,16 +1,16 @@
 package ai
 
 import (
- "context"
- "encoding/json"
- "errors"
- "fmt"
- "slices"
- "strings"
- "time"
- "unicode"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
 
- sdk "github.com/firebase/genkit/go/ai"
+	sdk "github.com/firebase/genkit/go/ai"
 )
 
 func fake(ctx context.Context, r *sdk.ModelRequest, _ *struct{}, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
@@ -19,13 +19,15 @@ func fake(ctx context.Context, r *sdk.ModelRequest, _ *struct{}, cb sdk.ModelStr
 	}
 	last := r.Messages[len(r.Messages)-1]
 	if len(r.Tools) == 0 && last.Role == sdk.RoleUser {
-        answer := last.Text()
-        if cb != nil {
-            if err := cb(ctx,&sdk.ModelResponseChunk{Content:[]*sdk.Part{sdk.NewTextPart(answer)}}); err != nil {return nil,err}
-        }
-        return &sdk.ModelResponse{Message:sdk.NewModelTextMessage(answer),FinishReason:sdk.FinishReasonStop},nil
-    }
-    if response := fakeDisplay(r); response != nil {
+		answer := last.Text()
+		if cb != nil {
+			if err := cb(ctx, &sdk.ModelResponseChunk{Content: []*sdk.Part{sdk.NewTextPart(answer)}}); err != nil {
+				return nil, err
+			}
+		}
+		return &sdk.ModelResponse{Message: sdk.NewModelTextMessage(answer), FinishReason: sdk.FinishReasonStop}, nil
+	}
+	if response := fakeDisplay(r); response != nil {
 		return response, nil
 	}
 	if last.Role == sdk.RoleUser {
@@ -36,8 +38,10 @@ func fake(ctx context.Context, r *sdk.ModelRequest, _ *struct{}, cb sdk.ModelStr
 		case len(r.Tools) == 1 && r.Tools[0].Name == "search_documents":
 			tool = "search_documents"
 		case strings.HasPrefix(txt, "tool:"):
-            requested, input, _ := strings.Cut(strings.TrimPrefix(txt,"tool:"), " ")
-            if slices.ContainsFunc(r.Tools,func(d *sdk.ToolDefinition) bool{return d.Name==requested}) { tool,txt=requested,input }
+			requested, input, _ := strings.Cut(strings.TrimPrefix(txt, "tool:"), " ")
+			if slices.ContainsFunc(r.Tools, func(d *sdk.ToolDefinition) bool { return d.Name == requested }) {
+				tool, txt = requested, input
+			}
 		case strings.Contains(strings.ToLower(txt), "current time"):
 			tool = "current_time"
 		case fakeLibraryMatch(txt, scope.ReadyTitles) && slices.ContainsFunc(r.Tools, func(d *sdk.ToolDefinition) bool { return d.Name == "search_documents" }):
@@ -104,4 +108,3 @@ func fakeLibraryMatch(text string, titles []string) bool {
 	}
 	return false
 }
-

@@ -2,7 +2,7 @@ package rag
 
 import (
 	"bytes"
-"context"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -51,15 +51,15 @@ func TestUploadOutbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := Service{Pool: database, Access: tenancy.Scope{Service:tenancy.Service{Auth:a,Q:q}}, Q:q, Bucket: b, Jobs: j, Models: ai.NewModels(ctx, ai.Config{Fake: true}), Tika: "http://127.0.0.1:1"}
+	s := Service{Pool: database, Access: tenancy.Scope{Service: tenancy.Service{Auth: a, Q: q}}, Q: q, Bucket: b, Jobs: j, Models: ai.NewModels(ctx, ai.Config{Fake: true}), Tika: "http://127.0.0.1:1"}
 	mux := http.NewServeMux()
-	api:=humago.New(mux,huma.DefaultConfig("docs","1"))
- s.Register(api)
+	api := humago.New(mux, huma.DefaultConfig("docs", "1"))
+	s.Register(api)
 	mux.HandleFunc("POST "+route, s.Upload)
- fixed := s
- fixed.Access = tenancy.FixedWorkspace(s.Access.Service,w.ID)
- fixed.Register(api)
- mux.HandleFunc("POST /api/documents", fixed.Upload)
+	fixed := s
+	fixed.Access = tenancy.FixedWorkspace(s.Access.Service, w.ID)
+	fixed.Register(api)
+	mux.HandleFunc("POST /api/documents", fixed.Upload)
 	srv := httptest.NewServer(a.Sessions.LoadAndSave(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := a.Establish(r.Context(), u.ID, u.CredentialEpoch); err != nil {
 			http.Error(w, "test login failed", http.StatusInternalServerError)
@@ -89,7 +89,7 @@ func TestUploadOutbox(t *testing.T) {
 	}
 	call("POST", base, 400)
 	call("POST", "/api/documents?title=one", 202)
- call("GET","/api/documents",200)
+	call("GET", "/api/documents", 200)
 	call("GET", base, 200)
 	call("GET", base+"/search?q=example", 200)
 	call("GET", "/api/workspaces/"+uuid.NewString()+"/documents/search?q=example", 404)
@@ -170,12 +170,28 @@ func TestUploadOutbox(t *testing.T) {
 }
 
 type emptyEmbedder struct{}
-func (emptyEmbedder) EmbeddingModel() string{return "private/local"}
-func (emptyEmbedder) Embed(context.Context,[]string)([][]float32,error){return nil,nil}
-func TestExternalEmbedder(t *testing.T){
- bucket,err:=blob.Open(t.Context(),"file://"+t.TempDir());if err!=nil{t.Fatal(err)}
- t.Cleanup(func(){if err:=bucket.Close();err!=nil{t.Error(err)}})
- j,err:=river.NewClient(riverpgxv5.New(database),&river.Config{});if err!=nil{t.Fatal(err)}
- s,err:=New(database,tenancy.Scope{},emptyEmbedder{},bucket,j);if err!=nil{t.Fatal(err)}
- if _,err=s.Search(t.Context(),uuid.New(),"query");err==nil{t.Fatal("accepted empty provider response")}
+
+func (emptyEmbedder) EmbeddingModel() string                               { return "private/local" }
+func (emptyEmbedder) Embed(context.Context, []string) ([][]float32, error) { return nil, nil }
+func TestExternalEmbedder(t *testing.T) {
+	bucket, err := blob.Open(t.Context(), "file://"+t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := bucket.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	j, err := river.NewClient(riverpgxv5.New(database), &river.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(database, tenancy.Scope{}, emptyEmbedder{}, bucket, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Search(t.Context(), uuid.New(), "query"); err == nil {
+		t.Fatal("accepted empty provider response")
+	}
 }

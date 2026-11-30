@@ -149,6 +149,9 @@
     [
       "jobs",
       "webhooks"
+    ],
+    [
+      "mail"
     ]
   ],
   "coreGateSHA256": {
@@ -157,7 +160,7 @@
     ".guardrails/e2e-required.txt": "d5d7381f79dc7505b80d9c8a608bbb1963f457b769e425abef189bccf838599e",
     "scripts/check.sh": "842ff1b2741cc0574c6c0ca11869830a4507adc598db0f41e6577214b8d025fa",
     "scripts/gate-check.sh": "d4632a63fef4479ffc5e20e47d506a27dc87a2c7ed77bd89c4757645e7e582d3",
-    "scripts/gate-env.py": "f25680fb482bcb8f70e32f811969613ab3d7f01518f9bfe25e8e5c8f0f12ddc3",
+    "scripts/gate-env.py": "4c1be9a723939c076c1b8ad4c55e10d7adb2fe11e39be7b4e7e41a2d7719eafa",
     "scripts/gate-report.py": "349f2655a3480dcd5b1ef2e8db3f10c37e48cb7ee8bdf610953682b0747790f8",
     "scripts/gen.sh": "7397e65aed5f00108704bf60fbd7eeba8eb5c8c2f6fda9b3083809320b49b31b",
     "scripts/generated-drift.sh": "e03c4ae22de04ca10b408fce40afb179b2c17f64817b0e306ffcd97eda8fd479",

@@ -1,9 +1,9 @@
 package main
 
 import (
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/tenancy"
 	"log/slog"
-"example.com/stack/internal/auth"
-"example.com/stack/internal/tenancy"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,9 +32,11 @@ func TestUnknownCommand(t *testing.T) {
 }
 
 func TestOptionalWorkspaceRoutes(t *testing.T) {
- for _,hide:=range []bool{false,true}{
- api:=register(http.NewServeMux())
- registerCore(api, &auth.Service{}, tenancy.Service{}, appOptions{HideWorkspaceRoutes:hide})
- if (api.OpenAPI().Paths["/api/workspaces"]==nil)!=hide {t.Fatal("workspace contract disagrees with configuration")}
- }
+	for _, hide := range []bool{false, true} {
+		api := register(http.NewServeMux())
+		registerCore(api, &auth.Service{}, tenancy.Service{}, appOptions{HideWorkspaceRoutes: hide})
+		if (api.OpenAPI().Paths["/api/workspaces"] == nil) != hide {
+			t.Fatal("workspace contract disagrees with configuration")
+		}
+	}
 }

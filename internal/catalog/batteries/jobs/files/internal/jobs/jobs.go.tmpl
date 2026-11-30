@@ -8,31 +8,33 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"log/slog"
-	
 )
 
 type Config struct {
-	Concurrency int `env:"JOB_CONCURRENCY" envDefault:"4"`
- Enabled bool `env:"WORKER_IN_SERVER" envDefault:"true"`
+	Concurrency int  `env:"JOB_CONCURRENCY" envDefault:"4"`
+	Enabled     bool `env:"WORKER_IN_SERVER" envDefault:"true"`
 }
 type Service struct {
-	Client  *river.Client[pgx.Tx]
-	workers *river.Workers
- registered bool
-	Enabled bool
+	Client     *river.Client[pgx.Tx]
+	workers    *river.Workers
+	registered bool
+	Enabled    bool
 }
-func Load()(Config,error){
- cfg,err:=env.ParseAs[Config]()
- if err!=nil || cfg.Concurrency<1 || cfg.Concurrency>river.QueueNumWorkersMax{return Config{},errors.New("invalid worker settings")}
- return cfg,nil
+
+func Load() (Config, error) {
+	cfg, err := env.ParseAs[Config]()
+	if err != nil || cfg.Concurrency < 1 || cfg.Concurrency > river.QueueNumWorkersMax {
+		return Config{}, errors.New("invalid worker settings")
+	}
+	return cfg, nil
 }
 
 // AddWorker registers an installed or product worker before River starts.
-func AddWorker[T river.JobArgs](service *Service, worker river.Worker[T]){
- river.AddWorker(service.workers,worker)
- service.registered=true
+func AddWorker[T river.JobArgs](service *Service, worker river.Worker[T]) {
+	river.AddWorker(service.workers, worker)
+	service.registered = true
 }
-func (s *Service) HasWorkers()bool{return s.registered}
+func (s *Service) HasWorkers() bool { return s.registered }
 func New(pool *pgxpool.Pool, log *slog.Logger) (*Service, error) {
 	cfg, err := Load()
 	if err != nil {

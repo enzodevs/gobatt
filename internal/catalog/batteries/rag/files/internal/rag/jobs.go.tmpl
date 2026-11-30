@@ -19,34 +19,48 @@ import (
 	"gocloud.dev/blob"
 )
 
-func New(pool *pgxpool.Pool, access tenancy.Scope, models Embedder, bucket *blob.Bucket, jobs *river.Client[pgx.Tx]) (*Service,error) {
-    config,err:=Load()
-    if err!=nil {return nil,err}
-    if pool==nil || models==nil || bucket==nil || jobs==nil {return nil,errors.New("missing RAG service dependency")}
-    return &Service{Pool:pool,Access:access,Q:sqlc.New(pool),Models:models,Bucket:bucket,Jobs:jobs,Tika:config.TikaURL},nil
+func New(pool *pgxpool.Pool, access tenancy.Scope, models Embedder, bucket *blob.Bucket, jobs *river.Client[pgx.Tx]) (*Service, error) {
+	config, err := Load()
+	if err != nil {
+		return nil, err
+	}
+	if pool == nil || models == nil || bucket == nil || jobs == nil {
+		return nil, errors.New("missing RAG service dependency")
+	}
+	return &Service{Pool: pool, Access: access, Q: sqlc.New(pool), Models: models, Bucket: bucket, Jobs: jobs, Tika: config.TikaURL}, nil
 }
 
-type Embedder interface{
- EmbeddingModel() string
- Embed(context.Context,[]string)([][]float32,error)
+type Embedder interface {
+	EmbeddingModel() string
+	Embed(context.Context, []string) ([][]float32, error)
 }
 
 // Check the provider contract before indexing or issuing a database query.
-func (s *Service) embed(ctx context.Context,texts []string)([][]float32,error){
- vectors,err:=s.Models.Embed(ctx,texts);if err!=nil{return nil,err}
- if len(vectors)!=len(texts){return nil,errors.New("embedding count mismatch")}
- for _,v:=range vectors {if len(v)!=ai.Dimensions{return nil,errors.New("embedding dimension mismatch")}}
- return vectors,nil
+func (s *Service) embed(ctx context.Context, texts []string) ([][]float32, error) {
+	vectors, err := s.Models.Embed(ctx, texts)
+	if err != nil {
+		return nil, err
+	}
+	if len(vectors) != len(texts) {
+		return nil, errors.New("embedding count mismatch")
+	}
+	for _, v := range vectors {
+		if len(v) != ai.Dimensions {
+			return nil, errors.New("embedding dimension mismatch")
+		}
+	}
+	return vectors, nil
 }
+
 type (
- Service struct {
-		Pool    *pgxpool.Pool
-		Q *sqlc.Queries
- Access tenancy.Scope
-		Bucket  *blob.Bucket
+	Service struct {
+		Pool   *pgxpool.Pool
+		Q      *sqlc.Queries
+		Access tenancy.Scope
+		Bucket *blob.Bucket
 		Models Embedder
-		Tika string
-		Jobs *river.Client[pgx.Tx]
+		Tika   string
+		Jobs   *river.Client[pgx.Tx]
 	}
 	Args struct {
 		Workspace uuid.UUID `json:"workspace"`
@@ -66,7 +80,10 @@ func (w *Worker) Work(parent context.Context, job *river.Job[Args]) error {
 	s, a := w.Service, job.Args
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-	claim,err:=ids.New();if err!=nil{return err}
+	claim, err := ids.New()
+	if err != nil {
+		return err
+	}
 	var key string
 	err = s.Pool.QueryRow(ctx, "UPDATE documents SET claim=$4,lease_until=now()+interval '150 seconds' WHERE workspace_id=$1 AND id=$2 AND revision=$3 AND status<>'ready' AND (claim IS NULL OR lease_until<=now()) RETURNING blob_key", a.Workspace, a.Document, a.Revision, claim).Scan(&key)
 	if errors.Is(err, pgx.ErrNoRows) {

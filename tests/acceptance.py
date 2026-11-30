@@ -431,7 +431,11 @@ def suite(scratch):
         (data, (binary, core, scratch)),
         (probes, (binary, all_app, batteries)),
     ]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+    # Shared Docker hosts may have fewer free subnets than the CI runner.
+    workers = int(os.environ.get("GOBATT_ACCEPTANCE_WORKERS", "3"))
+    if not 1 <= workers <= 3:
+        raise ValueError("GOBATT_ACCEPTANCE_WORKERS must be 1, 2 or 3")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(fn, *args) for fn, args in tasks]
         for f in concurrent.futures.as_completed(futures):
             try:

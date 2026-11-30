@@ -32,8 +32,10 @@ func TestGetConversationIsolation(t *testing.T) {
 		return wr.Body.String()
 	}
 	thread := "/conversations/" + p.Conversation.String()
-	call("GET",foreign.Workspace,thread,"",404)
-	if !strings.Contains(call("GET",p.Workspace,thread,"",200),p.Conversation.String()) {t.Fatal("conversation not returned")}
+	call("GET", foreign.Workspace, thread, "", 404)
+	if !strings.Contains(call("GET", p.Workspace, thread, "", 200), p.Conversation.String()) {
+		t.Fatal("conversation not returned")
+	}
 
 }
 

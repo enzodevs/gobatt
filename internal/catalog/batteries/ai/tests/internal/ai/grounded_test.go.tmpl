@@ -19,7 +19,7 @@ func TestGroundedSynthesisAndClock(t *testing.T) {
 		t.Fatal("incomplete transcript accepted")
 	}
 	m := NewModels(t.Context(), Config{Fake: true})
- InstallChatTools(m)
+	InstallChatTools(m)
 	stamp, e := m.RunTool(t.Context(), "current_time", map[string]any{})
 	if e != nil {
 		t.Fatal(e)

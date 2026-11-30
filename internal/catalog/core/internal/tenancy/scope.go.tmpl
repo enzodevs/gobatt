@@ -1,52 +1,68 @@
 package tenancy
 
 import (
- "context"
- "example.com/stack/internal/db/sqlc"
- "github.com/danielgtaylor/huma/v2"
- "github.com/google/uuid"
+	"context"
+
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
 )
 
 // Scope selects a workspace for the authenticated user. Membership is always checked.
 type Scope struct {
- Service Service
- Select func(context.Context, sqlc.User, uuid.UUID)(uuid.UUID,error)
- Implicit bool
+	Service  Service
+	Select   func(context.Context, sqlc.User, uuid.UUID) (uuid.UUID, error)
+	Implicit bool
 }
 type workspaceParam struct{}
 
 func FixedWorkspace(service Service, id uuid.UUID) Scope {
- return Scope{Service:service, Implicit:true, Select:func(context.Context,sqlc.User,uuid.UUID)(uuid.UUID,error){return id,nil}}
+	return Scope{Service: service, Implicit: true, Select: func(context.Context, sqlc.User, uuid.UUID) (uuid.UUID, error) { return id, nil }}
 }
 
-func (s Scope) Resolve(ctx context.Context, requested uuid.UUID)(sqlc.Workspace,sqlc.User,error){
- user,err:=s.Service.Auth.User(ctx)
- if err!=nil {return sqlc.Workspace{},sqlc.User{},err}
- if requested==uuid.Nil {requested,_=ctx.Value(workspaceParam{}).(uuid.UUID)}
- if s.Select!=nil {
-    requested,err=s.Select(ctx,user,requested)
-    if err!=nil{return sqlc.Workspace{},sqlc.User{},err}
- }
- return s.Service.member(ctx,requested,user)
+func (s Scope) Resolve(ctx context.Context, requested uuid.UUID) (sqlc.Workspace, sqlc.User, error) {
+	user, err := s.Service.Auth.User(ctx)
+	if err != nil {
+		return sqlc.Workspace{}, sqlc.User{}, err
+	}
+	if pathID, ok := ctx.Value(workspaceParam{}).(uuid.UUID); ok {
+		if pathID == uuid.Nil {
+			return sqlc.Workspace{}, sqlc.User{}, huma.Error422UnprocessableEntity("invalid workspace")
+		}
+		requested = pathID
+	}
+	if s.Select != nil {
+		requested, err = s.Select(ctx, user, requested)
+		if err != nil {
+			return sqlc.Workspace{}, sqlc.User{}, err
+		}
+	}
+	return s.Service.member(ctx, requested, user)
 }
 
-func (s Scope) Path(resource string)string{
- if s.Implicit{return "/api"+resource}
- return "/api/workspaces/{workspace}"+resource
+func (s Scope) Path(resource string) string {
+	if s.Implicit {
+		return "/api" + resource
+	}
+	return "/api/workspaces/{workspace}" + resource
 }
 
 func (s Scope) Routes(api huma.API) huma.API {
- if s.Implicit{return api}
- group:=huma.NewGroup(api)
- group.UseModifier(func(op *huma.Operation,next func(*huma.Operation)){
-    copyOp:=*op
-    copyOp.Parameters=append([]*huma.Param{{Name:"workspace",In:"path",Required:true,Schema:&huma.Schema{Type:"string",Format:"uuid"}}},op.Parameters...)
-    next(&copyOp)
- })
- group.UseMiddleware(func(ctx huma.Context,next func(huma.Context)){
-    id,err:=uuid.Parse(ctx.Param("workspace"))
-    if err!=nil { _ = huma.WriteErr(api,ctx,422,"invalid workspace");return }
-    next(huma.WithValue(ctx,workspaceParam{},id))
- })
- return group
+	if s.Implicit {
+		return api
+	}
+	group := huma.NewGroup(api)
+	group.UseModifier(func(op *huma.Operation, next func(*huma.Operation)) {
+		copyOp := *op
+		copyOp.Parameters = append([]*huma.Param{{Name: "workspace", In: "path", Required: true, Schema: &huma.Schema{Type: "string", Format: "uuid"}}}, op.Parameters...)
+		next(&copyOp)
+	})
+	group.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
+		id, err := uuid.Parse(ctx.Param("workspace"))
+		if err != nil {
+			id = uuid.Nil
+		}
+		next(huma.WithValue(ctx, workspaceParam{}, id))
+	})
+	return group
 }

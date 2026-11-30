@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"example.com/stack/internal/auth"
+	"example.com/stack/internal/config"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/platform/db"
 	"io"
@@ -19,7 +20,11 @@ func checkStream(t *testing.T, client *http.Client, origin string) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	a := auth.New(pool, false)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := auth.NewConfigured(t.Context(), pool, cfg.Secure, cfg.SessionCookieName, cfg.SessionLifetime)
 	defer a.Close()
 	ctx, err := a.Sessions.Load(t.Context(), "")
 	if err != nil {

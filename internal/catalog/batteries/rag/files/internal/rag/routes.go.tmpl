@@ -36,9 +36,9 @@ type (
 const route = "/api/workspaces/{workspace}/documents"
 
 func (s *Service) Register(api huma.API) {
-	route:=s.Access.Path("/documents")
- api=s.Access.Routes(api)
- huma.Get(api, route+"/search", func(ctx context.Context, in *struct {
+	route := s.Access.Path("/documents")
+	api = s.Access.Routes(api)
+	huma.Get(api, route+"/search", func(ctx context.Context, in *struct {
 		Path
 		Query string `query:"q" required:"true" minLength:"1" maxLength:"2048"`
 	}) (*struct{ Body []ai.Source }, error) {
@@ -98,18 +98,22 @@ func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	workspace,_,err:=s.Access.Resolve(ctx,wid)
- if err!=nil {
+	workspace, _, err := s.Access.Resolve(ctx, wid)
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	wid=workspace.ID
- title := strings.TrimSpace(r.URL.Query().Get("title"))
+	wid = workspace.ID
+	title := strings.TrimSpace(r.URL.Query().Get("title"))
 	if title == "" || len(title) > 256 {
 		http.Error(w, "invalid title", http.StatusBadRequest)
 		return
 	}
-	id,err:=ids.New();if err!=nil{http.Error(w,"document unavailable",http.StatusInternalServerError);return}
+	id, err := ids.New()
+	if err != nil {
+		http.Error(w, "document unavailable", http.StatusInternalServerError)
+		return
+	}
 	key := wid.String() + "/" + uuid.NewString()
 	if e := http.NewResponseController(w).SetReadDeadline(time.Now().Add(45 * time.Second)); e != nil {
 		http.Error(w, "upload deadline unavailable", http.StatusServiceUnavailable)

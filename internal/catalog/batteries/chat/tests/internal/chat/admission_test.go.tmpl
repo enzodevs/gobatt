@@ -62,7 +62,7 @@ func fixture(t *testing.T) (context.Context, *Service, ConversationPath, uuid.UU
 	if err := a.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
 		t.Fatal(err)
 	}
-	return ctx, &Service{Pool: database, Access: tenancy.Scope{Service:tenancy.Service{Auth:a,Q:q}}, Q:q, Scope:ai.Scope{Policy:ai.DefaultChatPolicy()}, Default: "fake"}, ConversationPath{Workspace: w.ID, Conversation: c.ID}, u.ID
+	return ctx, &Service{Pool: database, Access: tenancy.Scope{Service: tenancy.Service{Auth: a, Q: q}}, Q: q, Scope: ai.Scope{Policy: ai.DefaultChatPolicy()}, Default: "fake"}, ConversationPath{Workspace: w.ID, Conversation: c.ID}, u.ID
 }
 
 func submit(ctx context.Context, t *testing.T, s *Service, p ConversationPath, id, model string) *httptest.ResponseRecorder {
@@ -307,21 +307,34 @@ func TestPlainStepRejectsReturnedTools(t *testing.T) {
 }
 
 func TestFixedWorkspaceRoutes(t *testing.T) {
- ctx,s,path,user := fixture(t)
- s.Access = tenancy.FixedWorkspace(s.Access.Service,path.Workspace)
- mux:=http.NewServeMux()
- api:=humago.New(mux,huma.DefaultConfig("portal","1"))
- s.Register(api)
- op:=api.OpenAPI().Paths["/api/conversations"].Get
- for _,param:=range op.Parameters { if param.Name=="workspace"{t.Fatal("unexpected workspace parameter")} }
- get:=func(want int){t.Helper();w:=httptest.NewRecorder();mux.ServeHTTP(w,httptest.NewRequestWithContext(ctx,http.MethodGet,"/api/conversations/"+path.Conversation.String(),nil));if w.Code!=want{t.Fatalf("got %d: %s",w.Code,w.Body.String())}}
- get(200)
- if _,err:=database.Exec(ctx,"DELETE FROM memberships WHERE user_id=$1 AND workspace_id=$2",user,path.Workspace);err!=nil{t.Fatal(err)}
- get(404)
+	ctx, s, path, user := fixture(t)
+	s.Access = tenancy.FixedWorkspace(s.Access.Service, path.Workspace)
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("portal", "1"))
+	s.Register(api)
+	op := api.OpenAPI().Paths["/api/conversations"].Get
+	for _, param := range op.Parameters {
+		if param.Name == "workspace" {
+			t.Fatal("unexpected workspace parameter")
+		}
+	}
+	get := func(want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/conversations/"+path.Conversation.String(), nil))
+		if w.Code != want {
+			t.Fatalf("got %d: %s", w.Code, w.Body.String())
+		}
+	}
+	get(200)
+	if _, err := database.Exec(ctx, "DELETE FROM memberships WHERE user_id=$1 AND workspace_id=$2", user, path.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	get(404)
 }
 
-func chatModels(ctx context.Context,c ai.Config)*ai.Models{
- m:=ai.NewModels(ctx,c)
- ai.InstallChatTools(m)
- return m
+func chatModels(ctx context.Context, c ai.Config) *ai.Models {
+	m := ai.NewModels(ctx, c)
+	ai.InstallChatTools(m) //nolint:contextcheck // Tool registration installs callbacks that receive the authenticated context when executed.
+	return m
 }
