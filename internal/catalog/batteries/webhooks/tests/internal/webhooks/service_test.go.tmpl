@@ -1,0 +1,89 @@
+package webhooks
+
+import (
+	"bytes"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/jobs"
+	"example.com/stack/internal/testdb"
+	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	standard "github.com/standard-webhooks/standard-webhooks/libraries/go"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+)
+
+var database *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { database = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+func TestSignedInbox(t *testing.T) {
+	ctx := t.Context()
+	w, err := sqlc.New(database).CreateWorkspace(ctx, "inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "whsec_dGVzdC1zaWduaW5nLXNlY3JldA=="
+	t.Setenv("WEBHOOK_SECRET", key)
+	t.Setenv("WEBHOOK_WORKSPACE_ID", w.ID.String())
+	j, err := jobs.New(database, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(database, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"type":"invoice.created","data":{}}`)
+	h := http.Header{}
+	v, err := standard.NewWebhook(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Now()
+	signature, err := v.Sign("evt_test", ts, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Set(standard.HeaderWebhookID, "evt_test")
+	h.Set(standard.HeaderWebhookTimestamp, strconv.FormatInt(ts.Unix(), 10))
+	h.Set(standard.HeaderWebhookSignature, signature)
+	send := func(data []byte, want int) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", bytes.NewReader(data))
+		req.Header = h.Clone()
+		rec := httptest.NewRecorder()
+		s.Receive(rec, req)
+		if rec.Code != want {
+			t.Fatalf("response: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	send(append(bytes.Clone(body), ' '), 400)
+	send(body, 204)
+	send(body, 204)
+	var inbox, queued int
+	if err := database.QueryRow(ctx, "SELECT (SELECT count(*) FROM webhook_events),(SELECT count(*) FROM river_job WHERE kind='webhook_events_process')").Scan(&inbox, &queued); err != nil || inbox != 1 || queued != 1 {
+		t.Fatalf("deduplication: %d %d %v", inbox, queued, err)
+	}
+	worker := EventWorker{pool: database}
+	for range 2 {
+		if err := worker.Work(ctx, &river.Job[EventArgs]{Args: EventArgs{w.ID, "evt_test"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var processed bool
+	if err := database.QueryRow(ctx, "SELECT processed_at IS NOT NULL FROM webhook_events WHERE event_id='evt_test'").Scan(&processed); err != nil || !processed {
+		t.Fatal(processed, err)
+	}
+}

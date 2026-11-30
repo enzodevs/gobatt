@@ -1,0 +1,1 @@
+paymentsService,err:=payments.New(pool,jobService);if err!=nil{return err};mux.HandleFunc("POST /api/payments/stripe",paymentsService.Receive)

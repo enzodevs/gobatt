@@ -1,0 +1,6 @@
+{
+  "path": "internal/webhooks/service.go",
+  "old": "w.WriteHeader(http.StatusNoContent)",
+  "new": "w.WriteHeader(http.StatusAccepted)",
+  "test": "TestSignedInbox"
+}

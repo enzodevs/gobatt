@@ -5,6 +5,9 @@ import("context";"fmt";"log/slog";"net/http";"time"
 "github.com/danielgtaylor/huma/v2";"github.com/jackc/pgx/v5/pgxpool"
 @@imports@@
 )
+func rawContracts(api huma.API){
+@@rawcontracts@@
+}
 func contracts(api huma.API){@@contracts@@}
 func serveBatteries(ctx context.Context,log *slog.Logger,mux *http.ServeMux,api huma.API,pool *pgxpool.Pool,accounts *auth.Service,tenants tenancy.Service,cfg config.Config)(err error){
 @@construct@@

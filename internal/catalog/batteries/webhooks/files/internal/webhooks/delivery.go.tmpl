@@ -1,0 +1,98 @@
+package webhooks
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	standard "github.com/standard-webhooks/standard-webhooks/libraries/go"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+type DeliveryArgs struct {
+	ID uuid.UUID `json:"id"`
+}
+
+func (DeliveryArgs) Kind() string { return "webhook_delivery" }
+
+type DeliveryWorker struct {
+	river.WorkerDefaults[DeliveryArgs]
+	Service *Service
+}
+
+func (s *Service) configureDelivery() error {
+	if s.cfg.DeliveryURL == "" && s.cfg.DeliverySecret == "" {
+		return nil
+	}
+	u, err := url.Parse(s.cfg.DeliveryURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return errors.New("webhook delivery requires an operator-configured HTTPS destination")
+	}
+	signer, err := standard.NewWebhook(s.cfg.DeliverySecret)
+	if err != nil {
+		return errors.New("invalid delivery signing secret")
+	}
+	s.outbound = signer
+	s.client = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return nil
+}
+
+// QueueDelivery records the message and the River job in the caller's transaction.
+// Callers must resolve the authorized workspace before supplying its ID.
+func (s *Service) QueueDelivery(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, body []byte) (uuid.UUID, error) {
+	if s.outbound == nil || workspace == uuid.Nil || len(body) == 0 || len(body) > 1<<20 {
+		return uuid.Nil, errors.New("invalid or disabled delivery")
+	}
+	var id uuid.UUID
+	if err := tx.QueryRow(ctx, "INSERT INTO webhook_deliveries(workspace_id,payload) VALUES($1,$2) RETURNING id", workspace, body).Scan(&id); err != nil {
+		return uuid.Nil, err
+	}
+	_, err := s.jobs.Client.InsertTx(ctx, tx, DeliveryArgs{id}, nil)
+	return id, err
+}
+func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryArgs]) error {
+	s := w.Service
+	if s.outbound == nil || s.client == nil {
+		return errors.New("delivery disabled")
+	}
+	id := job.Args.ID
+	var body []byte
+	err := s.pool.QueryRow(ctx, "UPDATE webhook_deliveries SET attempts=attempts+1 WHERE id=$1 AND delivered_at IS NULL RETURNING payload", id).Scan(&body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	sig, err := s.outbound.Sign(id.String(), now, body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.DeliveryURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(standard.HeaderWebhookID, id.String())
+	req.Header.Set(standard.HeaderWebhookTimestamp, strconv.FormatInt(now.Unix(), 10))
+	req.Header.Set(standard.HeaderWebhookSignature, sig)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("deliver webhook: %w", err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("destination returned HTTP %d", resp.StatusCode)
+	}
+	_, err = s.pool.Exec(ctx, "UPDATE webhook_deliveries SET delivered_at=now() WHERE id=$1 AND delivered_at IS NULL", id)
+	return err
+}

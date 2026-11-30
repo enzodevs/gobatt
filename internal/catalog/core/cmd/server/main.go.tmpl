@@ -61,6 +61,7 @@ func register(mux *http.ServeMux) huma.API {
 func run(ctx context.Context, log *slog.Logger, args []string) (err error) {
  mux:=http.NewServeMux()
  api:=register(mux)
+ rawContracts(api)
  if len(args)>0 && args[0]=="openapi"{
  (&auth.Service{}).Register(api)
  (tenancy.Service{}).Register(api)
