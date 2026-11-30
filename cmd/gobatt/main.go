@@ -115,7 +115,8 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 				line, _, _ := strings.Cut(r.Summary, "\n")
 				r.Summary = line + " — log: " + log
 			}
-			if !strings.Contains(r.Summary, "`") {
+			r.Summary = strings.Join(strings.Fields(r.Summary), " ")
+			if !strings.Contains(r.Summary, "`gobatt ") {
 				r.Summary = strings.TrimSpace(r.Summary) + " — " + fix
 			}
 		}

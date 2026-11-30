@@ -74,3 +74,13 @@ func TestListBudgetAndShowDetails(t *testing.T) {
 		}
 	}
 }
+
+func TestMultilineBadArgumentHasOneActionableDiagnostic(t *testing.T) {
+	var out, diagnostics bytes.Buffer
+	if code := run(t.Context(), []string{"bad\nname\nwith\na `quote"}, &out, &diagnostics); code != usage {
+		t.Fatal(code)
+	}
+	if strings.Count(diagnostics.String(), "\n") != 1 || !strings.Contains(diagnostics.String(), "`gobatt help`") {
+		t.Fatal(diagnostics.String())
+	}
+}
