@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -103,6 +104,36 @@ func integrity(dir string, m Manifest) error {
 	}
 	if string(recorded) != string(files[".guardrails/SHA256SUMS"]) {
 		return &Error{Code: 3, Err: errors.New("trusted gate checksum inventory changed")}
+	}
+	return schemaOwnership(dir, m, files)
+}
+
+func schemaOwnership(dir string, m Manifest, shipped map[string][]byte) error {
+	retained, err := catalog.RetainedMigrations(m.Lockset, m.Removed)
+	if err != nil {
+		return err
+	}
+	for _, kind := range []string{"migrations", "queries"} {
+		root := "internal/db/" + kind
+		app := root + "/app"
+		err := fs.WalkDir(os.DirFS(dir), root, func(p string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				if p == app {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if _, ok := shipped[p]; ok || slices.Contains(retained, p) || path.Dir(p) == root && entry.Type().IsRegular() {
+				return nil
+			}
+			return &Error{Code: 3, Err: fmt.Errorf("unrecognized file in gobatt-owned schema: %s; place product SQL in %s/", p, app)}
+		})
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

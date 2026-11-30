@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"path"
 	"slices"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -67,6 +69,27 @@ func releaseFiles(id string) (fs.FS, error) {
 	}
 	return zip.NewReader(bytes.NewReader(data), int64(len(data)))
 }
+
+// RetainedMigrations lists shipped SQL files that remain after battery removal.
+func RetainedMigrations(id string, removed []string) ([]string, error) {
+	source, err := releaseFiles(id)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := fs.Glob(source, "batteries/*/migrations/*.sql")
+	if err != nil {
+		return nil, err
+	}
+	var retained []string
+	for _, p := range paths {
+		owner, _, _ := strings.Cut(strings.TrimPrefix(p, "batteries/"), "/")
+		if slices.Contains(removed, owner) {
+			retained = append(retained, path.Join("internal/db/migrations", owner, path.Base(p)))
+		}
+	}
+	return retained, nil
+}
+
 func List() ([]Battery, error) { return ListFor(Current) }
 func ListFor(id string) ([]Battery, error) {
 	files, err := releaseFiles(id)
