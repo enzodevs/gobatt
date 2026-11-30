@@ -12,6 +12,7 @@ import (
 
 func TestWorkspaceToolScope(t *testing.T) {
 	m := NewModels(t.Context(), Config{Fake: true})
+ InstallChatTools(m)
 	a, b := uuid.New(), uuid.New()
 	rows := map[uuid.UUID]string{a: "first private row", b: "second private row"}
 	scope := Scope{Search: func(_ context.Context, w uuid.UUID, query string) ([]Source, error) {
@@ -73,4 +74,18 @@ func TestEmbeddingModelConfig(t *testing.T) {
 	if _, err := Load(); err == nil {
 		t.Fatal("invalid embedding model accepted")
 	}
+}
+
+func TestProductToolPolicy(t *testing.T) {
+ m:=NewModels(t.Context(),Config{Fake:true,Models:[]string{"fake"}})
+ if len(m.Tools)!=0 {t.Fatal("standalone AI registered chat tools")}
+ InstallChatTools(m)
+ policy:=DefaultChatPolicy()
+ policy.Allow=func(s Scope,name string)bool{return s.Retrieved && name=="echo"}
+ ctx:=Scoped(t.Context(),uuid.New(),Scope{Policy:policy})
+ history:=[]*sdk.Message{sdk.NewUserTextMessage("lookup"),sdk.NewMessage(sdk.RoleTool,nil,sdk.NewToolResponsePart(&sdk.ToolResponse{Name:"search_documents",Output:[]Source{}}))}
+ step:=ForStep(ctx,history)
+ if refs:=m.stepTools(step);len(refs)!=1||refs[0].Name()!="echo"{t.Fatalf("advertised %v",refs)}
+ if _,err:=m.RunTool(step,"echo",ToolInput{"balance"});err!=nil{t.Fatal(err)}
+ if _,err:=m.RunTool(step,"current_time",struct{}{});err==nil{t.Fatal("executed excluded tool")}
 }

@@ -62,7 +62,7 @@ func fixture(t *testing.T) (context.Context, *Service, ConversationPath, uuid.UU
 	if err := a.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
 		t.Fatal(err)
 	}
-	return ctx, &Service{Pool: database, Access: tenancy.Scope{Service:tenancy.Service{Auth:a,Q:q}}, Q:q, Default: "fake"}, ConversationPath{Workspace: w.ID, Conversation: c.ID}, u.ID
+	return ctx, &Service{Pool: database, Access: tenancy.Scope{Service:tenancy.Service{Auth:a,Q:q}}, Q:q, Scope:ai.Scope{Policy:ai.DefaultChatPolicy()}, Default: "fake"}, ConversationPath{Workspace: w.ID, Conversation: c.ID}, u.ID
 }
 
 func submit(ctx context.Context, t *testing.T, s *Service, p ConversationPath, id, model string) *httptest.ResponseRecorder {
@@ -318,4 +318,10 @@ func TestFixedWorkspaceRoutes(t *testing.T) {
  get(200)
  if _,err:=database.Exec(ctx,"DELETE FROM memberships WHERE user_id=$1 AND workspace_id=$2",user,path.Workspace);err!=nil{t.Fatal(err)}
  get(404)
+}
+
+func chatModels(ctx context.Context,c ai.Config)*ai.Models{
+ m:=ai.NewModels(ctx,c)
+ ai.InstallChatTools(m)
+ return m
 }

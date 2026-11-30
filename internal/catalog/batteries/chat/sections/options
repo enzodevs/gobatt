@@ -1,0 +1,2 @@
+ChatTools func(*ai.Models)
+ChatPolicy ai.ToolPolicy

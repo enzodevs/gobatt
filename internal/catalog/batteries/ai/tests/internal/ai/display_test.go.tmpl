@@ -9,6 +9,7 @@ import (
 
 func TestDisplayToolsValidate(t *testing.T) {
 	m := NewModels(t.Context(), Config{Fake: true})
+ InstallChatTools(m)
 
 	chartOK := chart{"Count", "bar", []string{"April"}, []series{{"Count", []float64{4}}}}
 	tableOK := table{"Quarter", []string{"Month"}, [][]string{{"April"}}}

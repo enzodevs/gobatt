@@ -63,9 +63,9 @@ func TestFakeStream(t *testing.T) {
 	if err := a.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
 		t.Fatal(err)
 	}
-	models := ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})
+	models := chatModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})
 	models.RegisterAction(confirmation())
-	svc := Service{Pool: database, Access: tenancy.Scope{Service:tenancy.Service{Auth:a,Q:q}}, Q:q, Default: "allowed", Models: models}
+	svc := Service{Pool: database, Access: tenancy.Scope{Service:tenancy.Service{Auth:a,Q:q}}, Q:q, Scope:ai.Scope{Policy:ai.DefaultChatPolicy()}, Default: "allowed", Models: models}
 	call := func(text string) string {
 		t.Helper()
 		body := fmt.Sprintf(`{"id":%q,"workspace":%q,"requestId":%q,"text":%q}`, c.ID, w.ID, text, text)
@@ -214,7 +214,7 @@ func checkGoldenParts(t *testing.T, name string, parts []byte, ids ...string) {
 }
 func TestHistoryLoadFailureGolden(t *testing.T) {
 	ctx, s, p, _ := fixture(t)
-	s.Models = ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
+	s.Models = chatModels(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
 	s.Titles = func(context.Context, uuid.UUID) ([]string, error) { return nil, fmt.Errorf("titles unavailable") }
 	wire := submit(ctx, t, s, p, "broken-history", "fake").Body.String()
 	rows, e := s.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})

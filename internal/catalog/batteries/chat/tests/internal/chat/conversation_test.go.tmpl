@@ -39,7 +39,7 @@ func TestGetConversationIsolation(t *testing.T) {
 
 func TestMessageReplacement(t *testing.T) {
 	ctx, s, p, _ := fixture(t)
-	s.Models = ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
+	s.Models = chatModels(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
 	run := func(text string, replace uuid.UUID, regen bool, want int) {
 		t.Helper()
 		body := fmt.Sprintf(`{"text":%q,"workspace":%q,"id":%q,"replace":%q,"regenerate":%t,"model":"fake","requestId":%q}`, text, p.Workspace, p.Conversation, replace, regen, uuid.NewString())

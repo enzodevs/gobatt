@@ -38,7 +38,8 @@ type (
 	}
 	Scope struct {
 		workspace     uuid.UUID
-		retrieved     bool
+		Retrieved bool
+ Policy ToolPolicy
 		DisableSearch bool
 		RequireSearch bool
 		PlainAnswer   bool
@@ -56,16 +57,25 @@ func Scoped(ctx context.Context, w uuid.UUID, s Scope) context.Context {
 // ForStep freezes the tool policy against the history sent to the provider.
 func ForStep(ctx context.Context, history []*sdk.Message) context.Context {
 	s, _ := ctx.Value(scopeKey{}).(Scope)
-	s.retrieved = retrievalIndex(history) >= 0
-	s.RequireSearch = s.RequireSearch && !s.DisableSearch && !s.PlainAnswer && !s.retrieved && len(history) > 0 && history[len(history)-1].Role == sdk.RoleUser
+	s.Retrieved = retrievalIndex(history) >= 0
+	s.RequireSearch = s.RequireSearch && !s.DisableSearch && !s.PlainAnswer && !s.Retrieved && len(history) > 0 && history[len(history)-1].Role == sdk.RoleUser
 	return context.WithValue(ctx, scopeKey{}, s)
 }
+type ToolPolicy struct {
+ Allow func(Scope,string) bool
+ Ground func([]*sdk.Message)([]*sdk.Message,error)
+}
+
+func DefaultChatPolicy() ToolPolicy { return ToolPolicy{Allow:chatAllows,Ground:groundedHistory} }
+
 func StepAllows(ctx context.Context, name string) bool {
 	s, _ := ctx.Value(scopeKey{}).(Scope)
-	switch {
-	case s.PlainAnswer:
-		return false
-	case s.retrieved:
+	if s.PlainAnswer {return false}
+ return s.Policy.Allow==nil || s.Policy.Allow(s,name)
+}
+func chatAllows(s Scope,name string) bool {
+ switch {
+	case s.Retrieved:
 		return IsDisplay(name)
 	case s.RequireSearch:
 		return name == "search_documents"
@@ -106,7 +116,12 @@ func NewModels(ctx context.Context, c Config) *Models {
 	if c.Fake {
 		genkit.DefineModelAction(g, "local/fake", &sdk.ModelOptions{Supports: &sdk.ModelSupports{Multiturn: true, Tools: true}}, fake)
 	}
-	echo := genkit.DefineTool(g, "echo", "Echo a short text", func(_ *sdk.ToolContext, in ToolInput) (string, error) { return in.Text, nil })
+	return &Models{G:g,config:c,actions:map[string]Action{}}
+}
+
+func InstallChatTools(m *Models) {
+ g:=m.G
+ echo := genkit.DefineTool(g, "echo", "Echo a short text", func(_ *sdk.ToolContext, in ToolInput) (string, error) { return in.Text, nil })
 	type searchInput struct {
 		Query string `json:"query" jsonschema:"description=Search terms for the workspace documents"`
 	}
@@ -119,13 +134,12 @@ func NewModels(ctx context.Context, c Config) *Models {
 		}
 		return s.Search(ctx, w, in.Query)
 	})
-	actions := map[string]Action{}
 	clock := genkit.DefineTool(g, "current_time", "Return the current UTC time", func(_ *sdk.ToolContext, _ struct{}) (string, error) {
 		return time.Now().UTC().Format(time.RFC3339), nil
 	})
 	refs := append([]sdk.ToolRef{echo, search, clock}, displayTools(g)...) //nolint:contextcheck // Registration binds callbacks that receive the authenticated turn context at execution.
 
-	return &Models{g, c, refs, actions}
+	m.Tools=append(m.Tools,refs...)
 }
 
 // RegisterAction binds an approval-only tool during startup.
@@ -253,6 +267,7 @@ func (m *Models) RunTool(ctx context.Context, name string, input any) (any, erro
 	}
 	return out, nil
 }
+func (m *Models) stepTools(ctx context.Context) []sdk.ToolRef {return slices.DeleteFunc(slices.Clone(m.Tools), func(ref sdk.ToolRef) bool { return !StepAllows(ctx, ref.Name()) })}
 func (m *Models) Allowed(name string) bool { return slices.Contains(m.config.Models, name) }
 
 // GenerateText submits a tool-free prompt, optionally streaming it to the caller.
@@ -270,7 +285,7 @@ func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Messa
 		return nil, errors.New("model is not allowed")
 	}
 	ctx = ForStep(ctx, history)
-	refs := slices.DeleteFunc(slices.Clone(m.Tools), func(ref sdk.ToolRef) bool { return !StepAllows(ctx, ref.Name()) })
+	refs := m.stepTools(ctx)
 	scope, _ := ctx.Value(scopeKey{}).(Scope)
 	if len(history) == 0 {
 		return nil, errors.New("empty model history")
@@ -279,8 +294,8 @@ func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Messa
 	// After retrieval keep the same grounded question for every remaining
 	// provider call, including the prose following a display.
 	retrieved := retrievalIndex(history)
-	if retrieved >= 0 && !m.config.Fake {
-		grounded, err := groundedHistory(history[:retrieved+1])
+	if retrieved >= 0 && !m.config.Fake && scope.Policy.Ground!=nil {
+		grounded, err := scope.Policy.Ground(history[:retrieved+1])
 		if err != nil {
 			return nil, err
 		}
