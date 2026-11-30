@@ -252,7 +252,7 @@ func exposeConflicts(ctx context.Context, dir, stage string, conflicts []string)
 	if _, err := command(ctx, stage, "git", "add", "-A"); err != nil {
 		return err
 	}
-	paths, err := command(ctx, stage, "git", "diff", "--cached", "--name-only", "-z", "HEAD")
+	paths, err := command(ctx, stage, "git", "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD")
 	if err != nil {
 		return err
 	}

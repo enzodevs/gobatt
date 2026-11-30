@@ -211,3 +211,53 @@ func TestBinaryAndDeletedConflictsResume(t *testing.T) {
 		})
 	}
 }
+
+func TestRenameConflictRestoresBothSnapshotPaths(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/rename", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, ".gobatt/base/old.asset", []byte("base")); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, "old.asset", []byte("owner")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := command(t.Context(), dir, "git", "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitCommit(t.Context(), dir, "Owner edit"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := clean(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = prepareChange(t.Context(), dir, head, func(stage, _ string) error {
+		next, e := snapshot(stage)
+		if e != nil {
+			return e
+		}
+		next["new.asset"] = next["old.asset"]
+		delete(next, "old.asset")
+		conflicts, e := reconcile(t.Context(), stage, next)
+		if e != nil {
+			return e
+		}
+		return exposeConflicts(t.Context(), dir, stage, conflicts)
+	})
+	if Code(err) != 4 {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".gobatt/base/old.asset")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("obsolete base still exposed: %v", err)
+	}
+	if _, err := Upgrade(t.Context(), dir, "--abort"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := clean(t.Context(), dir)
+	if err != nil || after != head {
+		t.Fatal(after, err)
+	}
+}
