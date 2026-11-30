@@ -19,7 +19,7 @@ import (
 
 type (
 	Path struct {
-		Workspace uuid.UUID `path:"workspace"`
+		Workspace uuid.UUID `json:"-"`
 	}
 	Doc struct {
 		ID       uuid.UUID `json:"id"`
@@ -36,11 +36,13 @@ type (
 const route = "/api/workspaces/{workspace}/documents"
 
 func (s *Service) Register(api huma.API) {
-	huma.Get(api, route+"/search", func(ctx context.Context, in *struct {
+	route:=s.Access.Path("/documents")
+ api=s.Access.Routes(api)
+ huma.Get(api, route+"/search", func(ctx context.Context, in *struct {
 		Path
 		Query string `query:"q" required:"true" minLength:"1" maxLength:"2048"`
 	}) (*struct{ Body []ai.Source }, error) {
-		w, _, err := s.Tenants.Resolve(ctx, in.Workspace)
+		w, _, err := s.Access.Resolve(ctx, in.Workspace)
 		if err != nil {
 			return nil, err
 		}
@@ -54,11 +56,11 @@ func (s *Service) Register(api huma.API) {
 		return &struct{ Body []ai.Source }{hits}, nil
 	})
 	huma.Get(api, route, func(ctx context.Context, in *Path) (*struct{ Body []Doc }, error) {
-		w, _, err := s.Tenants.Resolve(ctx, in.Workspace)
+		w, _, err := s.Access.Resolve(ctx, in.Workspace)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := s.Tenants.Q.ListDocuments(ctx, w.ID)
+		rows, err := s.Q.ListDocuments(ctx, w.ID)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("documents unavailable")
 		}
@@ -74,7 +76,7 @@ func (s *Service) Register(api huma.API) {
 		Revision int32     `path:"revision"`
 	},
 	) (*struct{}, error) {
-		w, _, err := s.Tenants.Resolve(ctx, in.Workspace)
+		w, _, err := s.Access.Resolve(ctx, in.Workspace)
 		if err != nil {
 			return nil, err
 		}
@@ -92,15 +94,17 @@ func (s *Service) Register(api huma.API) {
 func (s *Service) Upload(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	wid, err := uuid.Parse(r.PathValue("workspace"))
-	if err != nil {
+	if err != nil && !s.Access.Implicit {
 		http.NotFound(w, r)
 		return
 	}
-	if _, _, err := s.Tenants.Resolve(ctx, wid); err != nil {
+	workspace,_,err:=s.Access.Resolve(ctx,wid)
+ if err!=nil {
 		http.NotFound(w, r)
 		return
 	}
-	title := strings.TrimSpace(r.URL.Query().Get("title"))
+	wid=workspace.ID
+ title := strings.TrimSpace(r.URL.Query().Get("title"))
 	if title == "" || len(title) > 256 {
 		http.Error(w, "invalid title", http.StatusBadRequest)
 		return

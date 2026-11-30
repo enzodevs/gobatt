@@ -30,7 +30,8 @@ type (
 	Service struct {
 		Titles         func(context.Context, uuid.UUID) ([]string, error)
 		Pool           *pgxpool.Pool
-		Tenants        tenancy.Service
+		Q *sqlc.Queries
+ Access tenancy.Scope
 		Models         Model
 		Default        string
 		SystemPrompt   string
@@ -38,10 +39,10 @@ type (
 		Scope          ai.Scope
 	}
 	WorkspacePath struct {
-		Workspace uuid.UUID `path:"workspace"`
+		Workspace uuid.UUID `json:"-"`
 	}
 	ConversationPath struct {
-		Workspace    uuid.UUID `path:"workspace"`
+		Workspace    uuid.UUID `json:"-"`
 		Conversation uuid.UUID `path:"conversation"`
 	}
 	Conversation struct {
@@ -71,24 +72,25 @@ type (
 )
 
 func (s *Service) Register(api huma.API) {
-	const path = "/api/workspaces/{workspace}/conversations"
+	path := s.Access.Path("/conversations")
+ api = s.Access.Routes(api)
 	huma.Post(api, path, func(ctx context.Context, in *Create) (*struct{ Body Conversation }, error) {
-		w, _, err := s.Tenants.Resolve(ctx, in.Workspace)
+		w, _, err := s.Access.Resolve(ctx, in.Workspace)
 		if err != nil {
 			return nil, err
 		}
-		c, err := s.Tenants.Q.CreateConversation(ctx, sqlc.CreateConversationParams{WorkspaceID: w.ID, Title: in.Body.Title})
+		c, err := s.Q.CreateConversation(ctx, sqlc.CreateConversationParams{WorkspaceID: w.ID, Title: in.Body.Title})
 		if err != nil {
 			return nil, huma.Error500InternalServerError("could not create conversation")
 		}
 		return &struct{ Body Conversation }{Conversation{c.ID, c.Title, c.UpdatedAt.Time}}, nil
 	})
 	huma.Get(api, path, func(ctx context.Context, in *WorkspacePath) (*struct{ Body []Conversation }, error) {
-		w, _, err := s.Tenants.Resolve(ctx, in.Workspace)
+		w, _, err := s.Access.Resolve(ctx, in.Workspace)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := s.Tenants.Q.ListConversations(ctx, w.ID)
+		rows, err := s.Q.ListConversations(ctx, w.ID)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("conversation listing failed")
 		}
@@ -99,8 +101,8 @@ func (s *Service) Register(api huma.API) {
 		return &struct{ Body []Conversation }{out}, nil
 	})
 	huma.Get(api, path+"/{conversation}", func(ctx context.Context, in *ConversationPath) (*struct{ Body Conversation }, error) {
-        if _, _, err := s.Tenants.Resolve(ctx,in.Workspace); err != nil {return nil, err}
-        row, err := s.Tenants.Q.GetConversation(ctx,sqlc.GetConversationParams{WorkspaceID:in.Workspace,ID:in.Conversation})
+        w,_,err:=s.Access.Resolve(ctx,in.Workspace); if err!=nil {return nil, err}
+        row, err := s.Q.GetConversation(ctx,sqlc.GetConversationParams{WorkspaceID:w.ID,ID:in.Conversation})
         if errors.Is(err,pgx.ErrNoRows){ return nil,huma.Error404NotFound("conversation not found")}
         if err != nil { return nil,huma.Error500InternalServerError("conversation unavailable")}
         return &struct{Body Conversation}{Conversation{row.ID,row.Title,row.UpdatedAt.Time}},nil
@@ -110,14 +112,14 @@ func (s *Service) Register(api huma.API) {
 		Offset int32 `query:"offset" minimum:"0"`
 	},
 	) (*struct{ Body []Message }, error) {
-		if _, _, err := s.Tenants.Resolve(ctx, in.Workspace); err != nil {
+		w,_,err:=s.Access.Resolve(ctx,in.Workspace); if err!=nil {
 			return nil, err
 		}
-		q := s.Tenants.Q
-		if _, err := q.GetConversation(ctx, sqlc.GetConversationParams{WorkspaceID: in.Workspace, ID: in.Conversation}); err != nil {
+		q := s.Q
+		if _, err := q.GetConversation(ctx, sqlc.GetConversationParams{WorkspaceID: w.ID, ID: in.Conversation}); err != nil {
 			return nil, huma.Error404NotFound("conversation not found")
 		}
-		rows, err := q.DisplayPage(ctx, sqlc.DisplayPageParams{WorkspaceID: in.Workspace, ConversationID: in.Conversation, PageOffset: in.Offset})
+		rows, err := q.DisplayPage(ctx, sqlc.DisplayPageParams{WorkspaceID: w.ID, ConversationID: in.Conversation, PageOffset: in.Offset})
 		if err != nil {
 			return nil, huma.Error500InternalServerError("history unavailable")
 		}
@@ -154,11 +156,12 @@ func definitiveActionError(err error) bool {
 }
 
 func (s *Service) decide(ctx context.Context, in *Decision) (*decisionOutput, error) {
-	w, u, err := s.Tenants.Resolve(ctx, in.Workspace)
+	w, u, err := s.Access.Resolve(ctx, in.Workspace)
 	if err != nil {
 		return nil, err
 	}
-	out := new(decisionOutput)
+	in.Workspace=w.ID
+ out := new(decisionOutput)
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		// Match workspace-first locking in role-sensitive executors and membership writers.

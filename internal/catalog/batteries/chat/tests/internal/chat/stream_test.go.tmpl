@@ -65,7 +65,7 @@ func TestFakeStream(t *testing.T) {
 	}
 	models := ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})
 	models.RegisterAction(confirmation())
-	svc := Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Default: "allowed", Models: models}
+	svc := Service{Pool: database, Access: tenancy.Scope{Service:tenancy.Service{Auth:a,Q:q}}, Q:q, Default: "allowed", Models: models}
 	call := func(text string) string {
 		t.Helper()
 		body := fmt.Sprintf(`{"id":%q,"workspace":%q,"requestId":%q,"text":%q}`, c.ID, w.ID, text, text)
@@ -217,7 +217,7 @@ func TestHistoryLoadFailureGolden(t *testing.T) {
 	s.Models = ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
 	s.Titles = func(context.Context, uuid.UUID) ([]string, error) { return nil, fmt.Errorf("titles unavailable") }
 	wire := submit(ctx, t, s, p, "broken-history", "fake").Body.String()
-	rows, e := s.Tenants.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
+	rows, e := s.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
 	if e != nil || len(rows) != 2 {
 		t.Fatal(rows, e)
 	}

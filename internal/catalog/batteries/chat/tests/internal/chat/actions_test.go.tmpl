@@ -104,7 +104,7 @@ func TestStoredAction(t *testing.T) {
 	for _, frame := range frames {
 		wire += "data: " + string(frame) + "\n\n"
 	}
-	rows, e := s.Tenants.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
+	rows, e := s.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
 	if e != nil || len(rows) != 2 {
 		t.Fatal(rows, e)
 	}

@@ -69,10 +69,10 @@ func run(ctx context.Context, log *slog.Logger, args []string) (err error) {
  api:=register(mux)
  options := appOptions{}
  configure(&options)
- rawContracts(api)
+ rawContracts(api,options)
  if len(args)>0 && args[0]=="openapi"{
  registerCore(api,&auth.Service{},tenancy.Service{},options)
- contracts(api)
+ contracts(api,options)
  return json.NewEncoder(os.Stdout).Encode(api.OpenAPI())
  }
  if len(args)>0 && args[0]!="serve"{return errors.New("unknown command")}

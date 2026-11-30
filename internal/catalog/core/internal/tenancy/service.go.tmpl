@@ -21,7 +21,11 @@ func (s Service) Resolve(ctx context.Context, id uuid.UUID) (workspace sqlc.Work
 	if err != nil {
 		return workspace, user, err
 	}
-	w, e := s.Q.ResolveWorkspace(ctx, sqlc.ResolveWorkspaceParams{WorkspaceID: id, UserID: u.ID})
+	return s.member(ctx,id,u)
+}
+
+func (s Service) member(ctx context.Context,id uuid.UUID,u sqlc.User)(workspace sqlc.Workspace,user sqlc.User,err error){
+ w, e := s.Q.ResolveWorkspace(ctx, sqlc.ResolveWorkspaceParams{WorkspaceID: id, UserID: u.ID})
 	if errors.Is(e, pgx.ErrNoRows) {
 		return workspace, user, huma.Error404NotFound("workspace not found")
 	}

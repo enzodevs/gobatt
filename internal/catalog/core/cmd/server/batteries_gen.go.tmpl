@@ -6,6 +6,7 @@ import("context";"fmt";"log/slog";"net/http";"time"
 @@imports@@
 )
 type appOptions struct {
+WorkspaceScope func(tenancy.Service) tenancy.Scope
 HideWorkspaceRoutes bool
 Provision auth.ProvisionFunc
 @@options@@
@@ -13,10 +14,11 @@ Provision auth.ProvisionFunc
 type registries struct {
 @@registries@@
 }
-func rawContracts(api huma.API){
+func (o appOptions) access(t tenancy.Service) tenancy.Scope {if o.WorkspaceScope!=nil{return o.WorkspaceScope(t)};return tenancy.Scope{Service:t}}
+func rawContracts(api huma.API, options appOptions){
 @@rawcontracts@@
 }
-func contracts(api huma.API){@@contracts@@}
+func contracts(api huma.API, options appOptions){@@contracts@@}
 func serveBatteries(ctx context.Context,log *slog.Logger,mux *http.ServeMux,api huma.API,pool *pgxpool.Pool,accounts *auth.Service,tenants tenancy.Service,cfg config.Config,options appOptions)(err error){
 @@construct@@
 if err := registerApp(registries{@@registryvalues@@}); err != nil { return err }

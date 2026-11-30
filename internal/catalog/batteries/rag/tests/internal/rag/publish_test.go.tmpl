@@ -12,7 +12,7 @@ import (
 
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/platform/blob"
-	"example.com/stack/internal/tenancy"
+	
 	"github.com/google/uuid"
 	"github.com/pgvector/pgvector-go"
 	"github.com/riverqueue/river"
@@ -68,7 +68,7 @@ func TestDeleteWhileEmbedding(t *testing.T) {
 	if tika == "" {
 		tika = "http://127.0.0.1:9998"
 	}
-	worker := Worker{Service: &Service{Pool: database, Bucket: b, Models: m, Tika: tika, Tenants: tenancy.Service{Q: q}}}
+	worker := Worker{Service: &Service{Pool: database, Bucket: b, Models: m, Tika: tika, Q:q}}
 	job := &river.Job[Args]{Args: Args{w.ID, d.ID, 1}}
 	done := make(chan error, 1)
 	go func() { done <- worker.Work(ctx, job) }()

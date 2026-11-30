@@ -50,7 +50,7 @@ func TestMessageReplacement(t *testing.T) {
 		}
 	}
 	history := func() []sqlc.Message {
-		rows, e := s.Tenants.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
+		rows, e := s.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -62,7 +62,7 @@ func fixture(t *testing.T) (context.Context, *Service, ConversationPath, uuid.UU
 	if err := a.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
 		t.Fatal(err)
 	}
-	return ctx, &Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Default: "fake"}, ConversationPath{Workspace: w.ID, Conversation: c.ID}, u.ID
+	return ctx, &Service{Pool: database, Access: tenancy.Scope{Service:tenancy.Service{Auth:a,Q:q}}, Q:q, Default: "fake"}, ConversationPath{Workspace: w.ID, Conversation: c.ID}, u.ID
 }
 
 func submit(ctx context.Context, t *testing.T, s *Service, p ConversationPath, id, model string) *httptest.ResponseRecorder {
@@ -167,18 +167,18 @@ func TestDecisionAtPublication(t *testing.T) {
 	s.Models = scripted{func(context.Context, []*sdk.Message, sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
 		return toolResponse("confirm_operation"), nil
 	}}
-	other, e := s.Tenants.Q.CreateUser(ctx, "foreign-approver@example.test")
+	other, e := s.Q.CreateUser(ctx, "foreign-approver@example.test")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e := s.Tenants.Q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: path.Workspace, UserID: other.ID}); e != nil {
+	if e := s.Q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: path.Workspace, UserID: other.ID}); e != nil {
 		t.Fatal(e)
 	}
-	foreign, e := s.Tenants.Auth.Sessions.Load(t.Context(), "")
+	foreign, e := s.Access.Service.Auth.Sessions.Load(t.Context(), "")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if err := s.Tenants.Auth.Establish(foreign, other.ID, other.CredentialEpoch); err != nil {
+	if err := s.Access.Service.Auth.Establish(foreign, other.ID, other.CredentialEpoch); err != nil {
 		t.Fatal(err)
 	}
 	called := false
@@ -304,4 +304,18 @@ func TestPlainStepRejectsReturnedTools(t *testing.T) {
 			t.Fatal(wire)
 		}
 	}
+}
+
+func TestFixedWorkspaceRoutes(t *testing.T) {
+ ctx,s,path,user := fixture(t)
+ s.Access = tenancy.FixedWorkspace(s.Access.Service,path.Workspace)
+ mux:=http.NewServeMux()
+ api:=humago.New(mux,huma.DefaultConfig("portal","1"))
+ s.Register(api)
+ op:=api.OpenAPI().Paths["/api/conversations"].Get
+ for _,param:=range op.Parameters { if param.Name=="workspace"{t.Fatal("unexpected workspace parameter")} }
+ get:=func(want int){t.Helper();w:=httptest.NewRecorder();mux.ServeHTTP(w,httptest.NewRequestWithContext(ctx,http.MethodGet,"/api/conversations/"+path.Conversation.String(),nil));if w.Code!=want{t.Fatalf("got %d: %s",w.Code,w.Body.String())}}
+ get(200)
+ if _,err:=database.Exec(ctx,"DELETE FROM memberships WHERE user_id=$1 AND workspace_id=$2",user,path.Workspace);err!=nil{t.Fatal(err)}
+ get(404)
 }

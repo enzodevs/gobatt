@@ -63,12 +63,13 @@ func (s *Service) Stream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "model unavailable", http.StatusBadRequest)
 		return
 	}
-	_, user, err := s.Tenants.Resolve(ctx, in.Workspace)
+	workspace, user, err := s.Access.Resolve(ctx, in.Workspace)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	if _, err := s.Tenants.Q.GetConversation(ctx, sqlc.GetConversationParams{WorkspaceID: in.Workspace, ID: in.ID}); err != nil {
+	in.Workspace=workspace.ID
+ if _, err := s.Q.GetConversation(ctx, sqlc.GetConversationParams{WorkspaceID: in.Workspace, ID: in.ID}); err != nil {
 		http.NotFound(w, r)
 		return
 	}

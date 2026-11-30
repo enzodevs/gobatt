@@ -40,7 +40,7 @@ func TestDisplayHistory(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			s.Stream(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/chat", bytes.NewReader(body)))
-			rows, err := s.Tenants.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
+			rows, err := s.Q.History(ctx, sqlc.HistoryParams{WorkspaceID: p.Workspace, ConversationID: p.Conversation})
 			if err != nil || len(rows) != 2 {
 				t.Fatal("missing assistant", err, w.Body.String())
 			}

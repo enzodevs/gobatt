@@ -1,1 +1,2 @@
 "example.com/stack/internal/chat"
+"example.com/stack/internal/db/sqlc"

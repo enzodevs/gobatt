@@ -48,3 +48,5 @@ scripts/e2e.sh
 Do not hold a row lock while embedding. A retrying revision is not failed. Never compensate an ambiguous upload commit by deleting its key: the durable cleanup reservation reconciles it.
 
 AI_EMBEDDING_MODEL selects the 3072-dimensional embedder. After changing it, mark affected revisions pending and enqueue their document_ingest jobs in one transaction. Workers replace chunks and record the new model on publication. Search refuses incompatible ready revisions.
+
+For a shared library, set `options.WorkspaceScope = func(t tenancy.Service) tenancy.Scope { return tenancy.FixedWorkspace(t, id) }` in `cmd/server/app.go`. Supply the trusted workspace ID and provision memberships. Chat and documents then omit the workspace path segment. A custom `Scope.Select` receives the authenticated user before the membership check.

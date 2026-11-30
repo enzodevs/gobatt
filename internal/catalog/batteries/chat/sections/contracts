@@ -1,1 +1,1 @@
-(&chat.Service{}).Register(api)
+(&chat.Service{Access:options.access(tenancy.Service{})}).Register(api)
