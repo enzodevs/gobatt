@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+ "github.com/riverqueue/river/rivertype"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 )
 
@@ -114,19 +115,24 @@ func TestAccountLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := password.EmailWorker{Pool: pool, Mail: m, Origin: "http://localhost"}
-	job := &river.Job[password.EmailArgs]{Args: password.EmailArgs{User: acct.ID, Purpose: "reset"}}
+	worker := password.EmailWorker{Pool: pool, Mail: m, Origin: "http://localhost",Key:bytes.Repeat([]byte{3},32)}
+	job := &river.Job[password.EmailArgs]{JobRow:&rivertype.JobRow{ID:1}, Args: password.EmailArgs{User: acct.ID, Purpose: "reset"}}
 	count := func(want int) {
 		var got int
 		if e := pool.QueryRow(t.Context(), "SELECT count(*) FROM email_tokens WHERE user_id=$1 AND purpose='reset'", acct.ID).Scan(&got); e != nil || got != want {
 			t.Fatalf("grant count %d expected %d: %v", got, want, e)
 		}
 	}
+	var original []byte
 	for range 2 {
 		if e := worker.Work(t.Context(), job); e != nil {
 			t.Fatal(e)
 		}
 		count(1)
+		var digest []byte
+		if err := pool.QueryRow(t.Context(),"SELECT digest FROM email_tokens WHERE user_id=$1 AND purpose='reset'",acct.ID).Scan(&digest); err != nil { t.Fatal(err) }
+		if original != nil && !bytes.Equal(original,digest) { t.Fatal("retry invalidated the first delivered link") }
+		original=digest
 	}
 	for _, purpose := range []string{"verify", "reset"} {
 		for _, valid := range []bool{false, true} {

@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import subprocess
 
@@ -47,7 +48,7 @@ def configure(root, env):
         if "TIKA_PORT=" not in text:
             text += f"TIKA_PORT={ports['TIKA']}\nTIKA_URL=http://127.0.0.1:{ports['TIKA']}\n"
         with open(root / ".env", "x", opener=lambda p, f: os.open(p, f, 0o600)) as out:
-            out.write(f"COMPOSE_PROJECT_NAME={project}\n" + text)
+            out.write(f"COMPOSE_PROJECT_NAME={project}\n" + text + f"ACCOUNT_EMAIL_KEY={secrets.token_hex(32)}\n")
     finally:
         for sock in sockets:
             sock.close()

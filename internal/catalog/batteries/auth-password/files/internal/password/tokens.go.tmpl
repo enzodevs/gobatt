@@ -2,7 +2,9 @@ package password
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/hmac"
+ "encoding/hex"
+
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -31,10 +33,14 @@ type EmailWorker struct {
 	Pool   *pgxpool.Pool
 	Mail   *mail.Mailer
 	Origin string
+ Key []byte
 }
 
 func (w *EmailWorker) Work(ctx context.Context, job *river.Job[EmailArgs]) error {
-	token := rand.Text()
+	if len(w.Key)!=32 || job.JobRow==nil || job.ID<=0 { return errors.New("invalid email delivery identity or key") }
+	mac:=hmac.New(sha256.New,w.Key)
+	if _,err:=fmt.Fprintf(mac,"%s/%s/%d/%d",job.Args.User,job.Args.Purpose,job.Args.Epoch,job.ID);err!=nil{return err}
+	token:=hex.EncodeToString(mac.Sum(nil))
 	digest := sha256.Sum256([]byte(token))
 	var email string
 	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
@@ -46,6 +52,16 @@ func (w *EmailWorker) Work(ctx context.Context, job *river.Job[EmailArgs]) error
 		if u.CredentialEpoch != job.Args.Epoch || (job.Args.Purpose == "verify" && u.VerifiedAt.Valid) {
 			return nil
 		}
+		var issued bool
+		e=tx.QueryRow(ctx,`INSERT INTO account_email_deliveries(user_id,purpose,job_id) VALUES($1,$2,$3)
+ON CONFLICT(user_id,purpose) DO UPDATE SET job_id=excluded.job_id WHERE account_email_deliveries.job_id < excluded.job_id RETURNING true`,u.ID,job.Args.Purpose,job.ID).Scan(&issued)
+		if errors.Is(e,pgx.ErrNoRows) {
+			var valid bool
+			if e:=tx.QueryRow(ctx,"SELECT EXISTS(SELECT FROM email_tokens WHERE digest=$1 AND expires_at>now())",digest[:]).Scan(&valid); e!=nil{return e}
+			if valid {email=u.Email}
+			return nil
+		}
+		if e!=nil{return e}
 		email = u.Email
 		if e := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: u.ID, Purpose: job.Args.Purpose}); e != nil {
 			return e
