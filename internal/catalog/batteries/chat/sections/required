@@ -1,3 +1,4 @@
+internal/chat TestHistoryLoadFailureGolden
 internal/chat TestStoredAction
 internal/chat TestFakeStream
 internal/chat TestTurnAdmissionAndUsage

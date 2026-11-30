@@ -19,10 +19,14 @@ import (
 )
 
 func confirmation() ai.Action {
-    return ai.NewAction("confirm_operation","Confirm a test operation",func(in ai.ToolInput) error{
-        if in.Text=="" {return errors.New("empty operation")}
-        return nil
-    },func(_ context.Context,_ pgx.Tx,_ ai.DecisionScope,in ai.ToolInput)(any,error){return in.Text,nil})
+	return ai.NewAction("confirm_operation", "Confirm a test operation", func(in ai.ToolInput) error {
+		if in.Text == "" {
+			return errors.New("empty operation")
+		}
+		return nil
+	}, func(_ context.Context, _ pgx.Tx, _ ai.DecisionScope, in ai.ToolInput) (any, error) {
+		return in.Text, nil
+	})
 }
 
 type actionModel struct {
@@ -105,6 +109,7 @@ func TestStoredAction(t *testing.T) {
 		t.Fatal(rows, e)
 	}
 	checkReducer(ctx, t, wire+"data: [DONE]\n\n", rows[1])
+	checkGoldenParts(t, "approved-tool-error", rows[1].Parts, "$call", d.Body.Call, "$approval", d.Approval.String())
 	if _, e := s.decide(ctx, &d); e == nil {
 		t.Fatal("terminal proposal executed twice")
 	}

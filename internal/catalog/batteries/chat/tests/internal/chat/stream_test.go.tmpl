@@ -195,6 +195,23 @@ func checkReducer(ctx context.Context, t *testing.T, wire string, last sqlc.Mess
 	}
 }
 
+func checkGoldenParts(t *testing.T, name string, parts []byte, ids ...string) {
+	t.Helper()
+	golden, err := os.ReadFile("testdata/" + name + ".parts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected, actual []map[string]any
+	if err := json.Unmarshal([]byte(strings.NewReplacer(ids...).Replace(string(golden))), &expected); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(parts, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(expected, actual); diff != "" {
+		t.Fatal(diff)
+	}
+}
 func TestHistoryLoadFailureGolden(t *testing.T) {
 	ctx, s, p, _ := fixture(t)
 	s.Models = ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"fake"}})
@@ -205,4 +222,5 @@ func TestHistoryLoadFailureGolden(t *testing.T) {
 		t.Fatal(rows, e)
 	}
 	checkReducer(ctx, t, wire, rows[1], "Could not complete the turn")
+	checkGoldenParts(t, "history-load-error", rows[1].Parts)
 }
