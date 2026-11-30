@@ -294,6 +294,46 @@ def validator_code(rich, scratch):
     print("validator diff accepts product Go and rejects an edited jobs file", flush=True)
 
 
+def validator_evidence(core, scratch):
+    # Exercise the real diff and Git trailer parser. Stop at the subsequent Go tests.
+    app = clone(core, scratch / "validator-evidence")
+    baseline = status(app)[0]
+    (app / ".env").touch()
+    shim = scratch / "evidence-bin"
+    shim.mkdir()
+    for name, script in {"gobatt": "echo 'untested drift: example.test/phone'",
+                         "go": "exit 42"}.items():
+        (shim / name).write_text("#!/bin/sh\n" + script + "\n")
+        (shim / name).chmod(0o700)
+    env = {"PATH": str(shim) + os.pathsep + os.environ["PATH"]}
+    args = [ROOT / "tests/validator.sh", app, baseline]
+    hook = app / "cmd/server/app.go"
+
+    def decision(message):
+        with hook.open("a") as file:
+            file.write("\n// DefineScoped product tool\n")
+        commit(app, message)
+
+    evidence = ["Dependency-Role: phone parsing", "Dependency-License: MIT",
+                "Dependency-Maintenance: monthly metadata releases",
+                "Dependency-Alternative: static regexp lacks country metadata",
+                "Dependency-Risks: metadata can lag national plans"]
+
+    def rejected():
+        assert "Dependency-Risks:" in run(args, app, want=1, env=env)
+
+    decision("Consider license, maintenance, alternatives and risks")
+    rejected()
+    decision("Choose phone library\n\n" + "\n".join(evidence[:-1]))
+    decision("Record metadata lag\n\n" + evidence[-1])
+    rejected()
+    decision("Empty value\n\n" + "\n".join([*evidence[:-1], "Dependency-Risks:"]))
+    rejected()
+    decision("Choose maintained numbering metadata\n\n" + "\n".join(evidence))
+    run(args, app, want=42, env=env)
+    print("validator requires five nonempty curation trailers in one commit", flush=True)
+
+
 def restore(binary, core, scratch):
     app = clone(core, scratch / "rollback")
     before = status(app)
@@ -630,6 +670,7 @@ def suite(scratch):
     dotenv_gate(core)
     validator_schema(core, scratch)
     validator_code(rich, scratch)
+    validator_evidence(core, scratch)
     migration_collision(core, scratch)
     doctor(binary, core, scratch)
     tasks = [(lifecycle, (binary, core, b)) for b in batteries] + [

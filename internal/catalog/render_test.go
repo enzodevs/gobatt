@@ -170,6 +170,11 @@ func TestAgentContextBudget(t *testing.T) {
 			}
 		}
 	}
+	for _, key := range []string{"Role", "License", "Maintenance", "Alternative", "Risks"} {
+		if !strings.Contains(skill, "\nDependency-"+key+": ") {
+			t.Errorf("missing off-catalog trailer template for %s", key)
+		}
+	}
 	tokens := func(s string) int { return (13*len(strings.Fields(s)) + 9) / 10 }
 	if n := tokens(context); n > 1200 {
 		t.Errorf("default context: %d tokens", n)

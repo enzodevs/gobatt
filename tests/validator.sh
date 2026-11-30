@@ -25,8 +25,22 @@ done < <(git diff --no-renames --name-only -z "$baseline" HEAD -- '*.go')
 gobatt check
 gobatt doctor | rg 'untested drift:'
 git diff -U0 "$baseline" HEAD -- '*.go' | rg '^\+.*DefineScoped'
-history=$(git log --format=%B "$baseline"..HEAD)
-for term in licen altern maint risk; do rg -iq "$term" <<<"$history"; done
+has_dependency_evidence() {
+  local trailers field
+  while IFS= read -r -d '' trailers; do
+    for field in Role License Maintenance Alternative Risks; do
+      if ! rg -q "^Dependency-$field:[[:blank:]]*[^[:space:]]" <<<"$trailers"; then
+        continue 2
+      fi
+    done
+    return 0
+  done < <(git log --format='%(trailers:only,unfold)%x00' "$baseline"..HEAD)
+  return 1
+}
+if ! has_dependency_evidence; then
+  echo 'Record Dependency-Role:, Dependency-License:, Dependency-Maintenance:, Dependency-Alternative: and Dependency-Risks: with evidence in one commit trailer block.' >&2
+  exit 1
+fi
 set -a
 # shellcheck source=/dev/null
 source .env.example
