@@ -120,3 +120,93 @@ func exerciseUpgrade(t *testing.T, interrupt bool) {
 		}
 	}
 }
+
+func TestBinaryAndDeletedConflictsResume(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		local, choice *string
+	}{
+		{"binary keep", new("mine\x00asset"), new("mine\x00asset")},
+		{"binary delete", new("mine\x00asset"), nil},
+		{"deleted restore", nil, new("incoming")},
+		{"deleted keep", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubCommands(t)
+			dir := filepath.Join(t.TempDir(), "app")
+			if _, err := New(t.Context(), dir, "example.test/conflicts", nil); err != nil {
+				t.Fatal(err)
+			}
+			const path = "owner.asset"
+			if err := write(dir, ".gobatt/base/"+path, []byte("old")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.local != nil {
+				if err := write(dir, path, []byte(*tc.local)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := command(t.Context(), dir, "git", "add", "."); err != nil {
+				t.Fatal(err)
+			}
+			if err := gitCommit(t.Context(), dir, "Owner version"); err != nil {
+				t.Fatal(err)
+			}
+			head, err := clean(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, abort := range []bool{true, false} {
+				_, err := prepareChange(t.Context(), dir, head, func(stage, _ string) error {
+					base, err := snapshot(stage)
+					if err != nil {
+						return err
+					}
+					base[path] = []byte("incoming")
+					conflicts, err := reconcile(t.Context(), stage, base)
+					if err != nil {
+						return err
+					}
+					if len(conflicts) != 1 {
+						t.Fatalf("expected conflict, got %v", conflicts)
+					}
+					return exposeConflicts(t.Context(), dir, stage, conflicts)
+				})
+				if Code(err) != 4 {
+					t.Fatalf("expected exit 4: %v", err)
+				}
+				if abort {
+					if _, err := Upgrade(t.Context(), dir, "--abort"); err != nil {
+						t.Fatal(err)
+					}
+					after, err := clean(t.Context(), dir)
+					if err != nil || after != head {
+						t.Fatal(after, err)
+					}
+					continue
+				}
+				if tc.choice != nil {
+					if err := write(dir, path, []byte(*tc.choice)); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := removeFile(dir, path); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Upgrade(t.Context(), dir, "--continue"); err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(filepath.Join(dir, path))
+				if tc.choice == nil {
+					if !errors.Is(err, fs.ErrNotExist) {
+						t.Fatal(string(got), err)
+					}
+				} else if err != nil || string(got) != *tc.choice {
+					t.Fatal(string(got), err)
+				}
+				if _, err := clean(t.Context(), dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}

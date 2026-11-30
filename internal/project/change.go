@@ -144,6 +144,9 @@ func merge(ctx context.Context, p string, base, local, next []byte) (merged []by
 	if bytes.Equal(next, base) {
 		return local, false, nil
 	}
+	if bytes.IndexByte(base, 0) >= 0 || bytes.IndexByte(local, 0) >= 0 || bytes.IndexByte(next, 0) >= 0 {
+		return local, true, nil
+	}
 	if merged, ok := mergeBlocks(base, local, next); ok {
 		return merged, false, nil
 	}
@@ -208,9 +211,9 @@ func reconcile(ctx context.Context, dir string, next map[string][]byte) ([]strin
 			return nil, pre(fmt.Errorf("existing file would be overwritten: %s", p))
 		}
 		if owned && err != nil && !bytes.Equal(prior, incoming) {
-			return nil, pre(fmt.Errorf("locally deleted file changed upstream: %s", p))
+			conflicts = append(conflicts, p)
 		}
-		if p == "go.mod" {
+		if p == "go.mod" && err == nil {
 			if err := addPins(dir, incoming); err != nil {
 				return nil, err
 			}

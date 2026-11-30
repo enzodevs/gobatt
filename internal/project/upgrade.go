@@ -307,6 +307,8 @@ func restorePending(ctx context.Context, dir, revision string, paths []string) e
 	for _, p := range paths {
 		if available[p] {
 			args = append(args, p)
+		} else if err := removeFile(dir, p); err != nil {
+			return err
 		}
 	}
 	if len(args) == 5 {
@@ -332,6 +334,41 @@ func publishPending(ctx context.Context, dir string, state upgradeState) (string
 		return "", err
 	}
 	return "Upgraded to " + catalog.Current, clearPending(ctx, dir, state)
+}
+
+// Use a private index to capture resolved paths, including a file the owner
+// restored after deleting it locally. Leave unrelated staged changes alone.
+func resolutionPatch(ctx context.Context, dir, temp, output string, state upgradeState) error {
+	env := "GIT_INDEX_FILE=" + filepath.Join(temp, "resolution.index")
+	if _, err := command(ctx, dir, "env", env, "git", "read-tree", state.Head); err != nil {
+		return err
+	}
+	tracked, err := command(ctx, dir, "env", env, "git", "ls-files", "-z")
+	if err != nil {
+		return err
+	}
+	present := map[string]bool{}
+	for path := range strings.SplitSeq(tracked, "\x00") {
+		present[path] = true
+	}
+	args := []string{env, "git", "add", "-A", "-f", "--"}
+	for _, p := range state.Paths {
+		if !present[p] {
+			if _, err := fs.Stat(os.DirFS(dir), p); errors.Is(err, fs.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return err
+			}
+		}
+		args = append(args, p)
+	}
+	if len(args) > 6 {
+		if _, err := command(ctx, dir, "env", args...); err != nil {
+			return err
+		}
+	}
+	_, err = command(ctx, dir, "env", env, "git", "diff", "--cached", "--binary", "--output="+output, state.Head)
+	return err
 }
 
 func resume(ctx context.Context, dir string, abort bool) (summary string, err error) {
@@ -384,9 +421,7 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
 	patch := filepath.Join(temp, "resolved.patch")
-	// Limit the verified change to the interrupted upgrade's paths.
-	args := append([]string{"diff", "--binary", "--output=" + patch, "HEAD", "--"}, state.Paths...)
-	if _, err := command(ctx, dir, "git", args...); err != nil {
+	if err := resolutionPatch(ctx, dir, temp, patch, state); err != nil {
 		return "", err
 	}
 	stage := filepath.Join(temp, "project")
@@ -398,7 +433,7 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 		_, e := command(cleanup, dir, "git", "worktree", "remove", "--force", stage)
 		err = errors.Join(err, e)
 	}()
-	if _, err := command(ctx, stage, "git", "apply", "--index", patch); err != nil {
+	if _, err := command(ctx, stage, "git", "apply", "--allow-empty", "--index", patch); err != nil {
 		return "", err
 	}
 	if err := finishUpgrade(ctx, stage); err != nil {
@@ -409,8 +444,7 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 		return "", err
 	}
 	verify := filepath.Join(temp, "verify.patch")
-	args[2] = "--output=" + verify
-	if _, err := command(ctx, dir, "git", args...); err != nil {
+	if err := resolutionPatch(ctx, dir, temp, verify, state); err != nil {
 		return "", err
 	}
 	before, err := fs.ReadFile(os.DirFS(temp), "resolved.patch")
