@@ -131,9 +131,29 @@ def lifecycle(binary, core, battery):
             assert "required by" in run([binary, "remove", "mail"], app, want=2)
         run([binary, "remove", battery], app)
         status(app)
-        assert battery in (app / "gobatt.toml").read_text()
+        manifest = tomllib.loads((app / "gobatt.toml").read_text())
+        assert battery in covered, f"{battery} was never installed"
+        assert battery not in (manifest.get("installed") or []), f"{battery} still installed"
+        assert battery in manifest.get("removed", []), f"{battery} missing from removed"
+        owner = ROOT / "internal/catalog/batteries" / battery / "files"
+        packages = {p.parent.relative_to(owner) for p in owner.glob("internal/**/*.go.tmpl")}
+        assert packages, f"{battery} has no owned package to verify"
+        for package in packages:
+            assert not (app / package).exists(), f"{battery} retained {package}"
         print(f"add/remove {battery}: passed", flush=True)
         return [covered, selection(app)]
+
+
+def noop_removal(installed_app, scratch):
+    noop = scratch / "noop-gobatt"
+    noop.write_text("#!/bin/sh\nexit 0\n")
+    noop.chmod(0o700)
+    try:
+        lifecycle(noop, installed_app, "jobs")
+    except AssertionError as error:
+        assert "jobs" in str(error), error
+    else:
+        raise AssertionError("lifecycle counted a no-op jobs removal")
 
 
 def probes(binary, all_app, batteries):
@@ -391,6 +411,7 @@ def suite(scratch):
     entries = json.loads(run([binary, "list", "--json"], scratch))["batteries"]
     batteries = [b["name"] for b in entries if b["kind"] == "code"]
     new(binary, all_app, ["--with", ",".join(batteries)], limited=False)
+    noop_removal(all_app, scratch)
     covered = {selection(app) for app in [core, rich, all_app]}
     dotenv_gate(core)
     migration_collision(core, scratch)
