@@ -1,6 +1,6 @@
 # Search with PostgreSQL full-text indexes
 
-Add a generated tsvector column and a GIN index to the owned table. In a sqlc query, restrict workspace membership and match websearch_to_tsquery using the same dictionary as the column. Rank and page the result with a deterministic tie-breaker.
+In the next `internal/db/migrations/app/` migration, add a generated tsvector column and a GIN index to the product table. In a sqlc query under `internal/db/queries/app/`, restrict workspace membership and match websearch_to_tsquery using the same dictionary as the column. Rank and page the result with a deterministic tie-breaker.
 
 ## Verification
 

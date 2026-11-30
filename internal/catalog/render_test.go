@@ -153,6 +153,13 @@ func TestAgentContextBudget(t *testing.T) {
 	}
 	skill := string(files[".agents/skills/gobatt/SKILL.md"])
 	context := string(files["AGENTS.md"]) + "\n" + skill
+	for _, guidance := range []string{context, string(files[".agents/skills/gobatt/recipes/ai/tool.md"])} {
+		for _, term := range []string{"internal/db/migrations/app/", "internal/db/queries/app/", "1000000"} {
+			if !strings.Contains(guidance, term) {
+				t.Errorf("missing adopter SQL guidance: %s", term)
+			}
+		}
+	}
 	tokens := func(s string) int { return (13*len(strings.Fields(s)) + 9) / 10 }
 	if n := tokens(context); n > 1200 {
 		t.Errorf("default context: %d tokens", n)
