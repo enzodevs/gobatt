@@ -61,7 +61,9 @@ func TestFakeStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Sessions.Put(ctx, "uid", u.ID.String())
-	svc := Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Default: "allowed", Models: ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})}
+models := ai.NewModels(ctx, ai.Config{Fake: true, Models: []string{"allowed"}})
+ for _,action := range Actions(){models.RegisterAction(action)}
+	svc := Service{Pool: database, Tenants: tenancy.Service{Auth: a, Q: q}, Default: "allowed", Models: models}
 	call := func(text string) string {
 		t.Helper()
 		body := fmt.Sprintf(`{"id":%q,"workspace":%q,"requestId":%q,"text":%q}`, c.ID, w.ID, text, text)

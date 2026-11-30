@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+ sdk "github.com/firebase/genkit/go/ai"
 )
 
 func TestWorkspaceToolScope(t *testing.T) {
@@ -47,4 +48,16 @@ func TestFakeEmbeddingAndAllowlist(t *testing.T) {
 	if !m.Allowed("ok") || m.Allowed("other") {
 		t.Fatal("allowlist ignored")
 	}
+}
+
+func TestStandaloneGeneration(t *testing.T) {
+    t.Setenv("AI_FAKE","true")
+    m,err:=New(t.Context())
+    if err!=nil {t.Fatal(err)}
+    var stream string
+    text,err:=m.GenerateText(t.Context(),m.DefaultModel(),"work item",func(_ context.Context,chunk *sdk.ModelResponseChunk)error{stream+=chunk.Text();return nil})
+    if err!=nil || text!="work item" || stream!=text {t.Fatal(text,stream,err)}
+    if _,err=m.GenerateText(t.Context(),"unknown","work item",nil);err==nil{t.Fatal("unlisted model accepted")}
+    if _,err=m.GenerateText(t.Context(),m.DefaultModel(),"",nil);err==nil{t.Fatal("blank prompt accepted")}
+    if _,err=m.Generate(t.Context(),m.DefaultModel(),nil,nil);err==nil{t.Fatal("empty history accepted")}
 }

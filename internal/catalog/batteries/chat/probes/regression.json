@@ -1,0 +1,6 @@
+{
+  "path": "internal/chat/stream.go",
+  "old": "part[\"output\"] = result",
+  "new": "part[\"output\"] = \"corrupt\"",
+  "test": "TestFakeStream"
+}

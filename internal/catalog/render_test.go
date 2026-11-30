@@ -23,7 +23,7 @@ func TestCoreTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range lock.Goldens {
-		data, err := Files.ReadFile("batteries/ai/tests/internal/chat/testdata/" + name)
+		data, err := Files.ReadFile("batteries/chat/tests/internal/chat/testdata/" + name)
 		if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != want {
 			t.Fatalf("golden %s: %v", name, err)
 		}

@@ -1,0 +1,34 @@
+package chat
+
+import (
+ "context"
+ "errors"
+ "fmt"
+
+ "example.com/stack/internal/ai"
+ "example.com/stack/internal/db/sqlc"
+ "github.com/jackc/pgx/v5"
+)
+
+func Actions() []ai.Action {
+	note := ai.NewAction("save_memory", "Save a workspace note after user approval", func(in ai.ToolInput) error {
+		if in.Text == "" || len(in.Text) > 8192 {
+			return errors.New("invalid note")
+		}
+		return nil
+	}, func(ctx context.Context, tx pgx.Tx, s ai.DecisionScope, in ai.ToolInput) (any, error) {
+		// The approval transaction already holds the workspace lock. Bound prompt input at creation, never silently drop approved memories later.
+		var used int64
+		if e := tx.QueryRow(ctx, "SELECT coalesce(sum(octet_length(body)+1),0) FROM notes WHERE workspace_id=$1", s.Workspace).Scan(&used); e != nil {
+			return nil, fmt.Errorf("measure memory budget: %w", e)
+		}
+		if used+int64(len(in.Text))+1 > 24<<10 {
+			return nil, errors.New("workspace memory limit reached")
+		}
+		if e := sqlc.New(tx).SaveNote(ctx, sqlc.SaveNoteParams{ID: s.Approval, WorkspaceID: s.Workspace, Body: in.Text}); e != nil {
+			return nil, fmt.Errorf("save note: %w", e)
+		}
+		return "Note saved", nil
+	})
+	return []ai.Action{note}
+}

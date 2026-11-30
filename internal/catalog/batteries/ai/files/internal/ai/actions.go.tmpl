@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 
-	"example.com/stack/internal/db/sqlc"
 	sdk "github.com/firebase/genkit/go/ai"
 	"github.com/firebase/genkit/go/genkit"
 	"github.com/google/uuid"
@@ -60,25 +59,3 @@ func NewAction[I any](name, description string, validate func(I) error, execute 
 	}}
 }
 
-func Actions() map[string]Action {
-	note := NewAction("save_memory", "Save a workspace note after user approval", func(in ToolInput) error {
-		if in.Text == "" || len(in.Text) > 8192 {
-			return errors.New("invalid note")
-		}
-		return nil
-	}, func(ctx context.Context, tx pgx.Tx, s DecisionScope, in ToolInput) (any, error) {
-		// The approval transaction already holds the workspace lock. Bound prompt input at creation, never silently drop approved memories later.
-		var used int64
-		if e := tx.QueryRow(ctx, "SELECT coalesce(sum(octet_length(body)+1),0) FROM notes WHERE workspace_id=$1", s.Workspace).Scan(&used); e != nil {
-			return nil, fmt.Errorf("measure memory budget: %w", e)
-		}
-		if used+int64(len(in.Text))+1 > 24<<10 {
-			return nil, errors.New("workspace memory limit reached")
-		}
-		if e := sqlc.New(tx).SaveNote(ctx, sqlc.SaveNoteParams{ID: s.Approval, WorkspaceID: s.Workspace, Body: in.Text}); e != nil {
-			return nil, fmt.Errorf("save note: %w", e)
-		}
-		return "Note saved", nil
-	})
-	return map[string]Action{note.Name: note}
-}

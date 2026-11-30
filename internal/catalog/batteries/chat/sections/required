@@ -1,0 +1,9 @@
+internal/chat TestStoredAction
+internal/chat TestFakeStream
+internal/chat TestTurnAdmissionAndUsage
+internal/chat TestDecisionAtPublication
+internal/chat TestBoundedHistoryAndScopedRelations
+internal/chat TestAutoSearchTurn
+internal/chat TestDisplayHistory
+internal/uistream TestSequences
+internal/uistream TestTypedEvents

@@ -94,15 +94,19 @@ func NewModels(ctx context.Context, c Config) *Models {
 		}
 		return s.Search(ctx, w, in.Query)
 	})
-	actions := Actions()
+	actions := map[string]Action{}
 	clock := genkit.DefineTool(g, "current_time", "Return the current UTC time", func(_ *sdk.ToolContext, _ struct{}) (string, error) {
 		return time.Now().UTC().Format(time.RFC3339), nil
 	})
 	refs := append([]sdk.ToolRef{echo, search, clock}, displayTools(g)...) //nolint:contextcheck // Registration binds callbacks that receive the authenticated turn context at execution.
-	for _, a := range actions {
-		refs = append(refs, a.define(g))
-	}
+	
 	return &Models{g, c, refs, actions}
+}
+
+// RegisterAction binds an approval-only tool during startup.
+func (m *Models) RegisterAction(a Action) {
+ m.actions[a.Name] = a
+ m.Tools = append(m.Tools,a.define(m.G))
 }
 
 func fake(ctx context.Context, r *sdk.ModelRequest, _ *struct{}, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
@@ -110,7 +114,14 @@ func fake(ctx context.Context, r *sdk.ModelRequest, _ *struct{}, cb sdk.ModelStr
 		return nil, errors.New("empty prompt")
 	}
 	last := r.Messages[len(r.Messages)-1]
-	if response := fakeDisplay(r); response != nil {
+	if len(r.Tools) == 0 && last.Role == sdk.RoleUser {
+        answer := last.Text()
+        if cb != nil {
+            if err := cb(ctx,&sdk.ModelResponseChunk{Content:[]*sdk.Part{sdk.NewTextPart(answer)}}); err != nil {return nil,err}
+        }
+        return &sdk.ModelResponse{Message:sdk.NewModelTextMessage(answer),FinishReason:sdk.FinishReasonStop},nil
+    }
+    if response := fakeDisplay(r); response != nil {
 		return response, nil
 	}
 	if last.Role == sdk.RoleUser {
@@ -220,13 +231,23 @@ func (m *Models) RunTool(ctx context.Context, name string, input any) (any, erro
 }
 func (m *Models) Allowed(name string) bool { return slices.Contains(m.config.Models, name) }
 
+// GenerateText submits a tool-free prompt, optionally streaming it to the caller.
+func (m *Models) GenerateText(ctx context.Context, name, prompt string, cb sdk.ModelStreamCallback) (string,error) {
+    if strings.TrimSpace(prompt)=="" {return "",errors.New("empty prompt")}
+    scope,_:=ctx.Value(scopeKey{}).(Scope)
+    scope.PlainAnswer=true
+    resp,err:=m.Generate(context.WithValue(ctx,scopeKey{},scope),name,[]*sdk.Message{sdk.NewUserTextMessage(prompt)},cb)
+    if err!=nil{return "",err}
+    return resp.Text(),nil
+}
+
 func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Message, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
 	if !slices.Contains(m.config.Models, name) {
 		return nil, errors.New("model is not allowed")
 	}
 	refs := m.Tools
 	scope, _ := ctx.Value(scopeKey{}).(Scope)
-	last := history[len(history)-1]
+	if len(history) == 0 { return nil, errors.New("empty model history") }; last := history[len(history)-1]
 	force := !scope.DisableSearch && scope.RequireSearch && last.Role == sdk.RoleUser
 	// After retrieval keep the same grounded question for every remaining
 	// provider call, including the prose following a display.
@@ -324,7 +345,7 @@ func groundedHistory(history []*sdk.Message) ([]*sdk.Message, error) {
 		return nil, errors.New("missing retrieval question")
 	}
 	q := history[qIndex]
-	last := history[len(history)-1]
+	if len(history) == 0 { return nil, errors.New("empty model history") }; last := history[len(history)-1]
 	if q.Role != sdk.RoleUser || last.Role != sdk.RoleTool || len(last.Content) != 1 || last.Content[0].ToolResponse == nil || last.Content[0].ToolResponse.Name != "search_documents" {
 		return nil, errors.New("invalid retrieval transcript")
 	}

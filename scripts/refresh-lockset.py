@@ -127,7 +127,7 @@ def refresh():
         postgis=postgis,
     )
     reducer = refresh_node(
-        CAT / "batteries/ai/files/tools/reducer", old, "tools/reducer"
+        CAT / "batteries/chat/files/tools/reducer", old, "tools/reducer"
     )
     refresh_node(CAT / "core/tools/schema", old, "tools/schema")
     candidate["streamReducer"] = "ai@" + reducer["ai"]

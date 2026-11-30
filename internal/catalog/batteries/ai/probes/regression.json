@@ -1,6 +1,6 @@
 {
-  "path": "internal/chat/stream.go",
-  "old": "part[\"output\"] = result",
-  "new": "part[\"output\"] = \"corrupt\"",
-  "test": "TestFakeStream"
+  "path": "internal/ai/models.go",
+  "old": "return slices.Contains(m.config.Models, name)",
+  "new": "return name != \"\"",
+  "test": "TestFakeEmbeddingAndAllowlist"
 }

@@ -184,7 +184,7 @@ def probes(binary, all_app, batteries):
                         want=1,
                     )
                     assert "--- FAIL: " + probe["test"] in out, out
-                    if battery == "ai":
+                    if battery == "chat":
                         assert "corrupt" in out and (
                             "pinned reducer:" in out or "persisted parts differ" in out
                         ), out

@@ -1,0 +1,15 @@
+name = "chat"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "Workspace conversations, durable turns, approvals and AI SDK UI streams"
+license = "MIT-0"
+requires = ["ai"]
+conflicts = []
+interacts = ["rag"]
+modules = []
+extensions = []
+compose = ""
+env = []
+managed_blocks = ["agents", "required"]
+e2e = ["TestFakeStream"]

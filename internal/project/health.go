@@ -248,7 +248,7 @@ func Prefetch(ctx context.Context) (err error) {
 	if _, err := command(ctx, dir, "go", "mod", "download", "all"); err != nil {
 		return err
 	}
-	for _, src := range []string{"core/tools/schema", "batteries/ai/files/tools/reducer"} {
+	for _, src := range []string{"core/tools/schema", "batteries/chat/files/tools/reducer"} {
 		for _, p := range []string{"package.json", "pnpm-lock.yaml"} {
 			data, e := catalog.Files.ReadFile(src + "/" + p)
 			if e != nil {

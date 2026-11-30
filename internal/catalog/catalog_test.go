@@ -23,7 +23,7 @@ func TestRelease(t *testing.T) {
 	for _, b := range order {
 		names = append(names, b.Name)
 	}
-	if !slices.Equal(names, []string{"jobs", "mail", "auth-password", "ai", "blobs", "rag"}) {
+	if !slices.Equal(names, []string{"jobs", "mail", "auth-password", "ai", "chat", "blobs", "rag"}) {
 		t.Fatal(names)
 	}
 	for _, n := range []string{"unknown", "mcp"} {
@@ -79,7 +79,7 @@ func TestRecipeInventory(t *testing.T) {
 			t.Fatal(b.Kind)
 		}
 	}
-	if code != 9 || recipes != 17 || hold != 1 {
+	if code != 10 || recipes != 17 || hold != 1 {
 		t.Fatalf("%d code, %d recipe-only, %d hold", code, recipes, hold)
 	}
 }

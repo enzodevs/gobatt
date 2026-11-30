@@ -25,7 +25,7 @@ type scripted struct {
 	generate func(context.Context, []*sdk.Message, sdk.ModelStreamCallback) (*sdk.ModelResponse, error)
 }
 
-func (scripted) Approval(name string) (ai.Action, bool) { a, ok := ai.Actions()[name]; return a, ok }
+func (scripted) Approval(name string) (ai.Action, bool) { a := Actions()[0]; return a, a.Name == name }
 func (scripted) Allowed(name string) bool               { return name == "fake" }
 func (s scripted) Generate(c context.Context, _ string, h []*sdk.Message, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
 	return s.generate(c, h, cb)
