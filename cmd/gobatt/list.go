@@ -20,6 +20,7 @@ type listing struct {
 }
 type detail struct {
 	catalog.Battery
+	Curation string            `json:"curation"`
 	Versions map[string]string `json:"moduleVersions,omitempty"`
 	Recipes  []string          `json:"recipes"`
 	Files    []string          `json:"files"`
@@ -35,6 +36,11 @@ func show(b catalog.Battery) (result, error) {
 		d.Versions[m] = lock.Modules[m]
 	}
 	root := "batteries/" + b.Name
+	review, err := catalog.Files.ReadFile(root + "/curation.md")
+	if err != nil {
+		return result{}, err
+	}
+	d.Curation = strings.TrimSpace(string(review))
 	err = fs.WalkDir(catalog.Files, root, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -63,6 +69,7 @@ func show(b catalog.Battery) (result, error) {
 	}
 	lines = append(lines, d.Recipes...)
 	lines = append(lines, d.Files...)
+	lines = append(lines, d.Curation)
 	return result{Summary: strings.Join(lines, "\n"), Battery: &d}, nil
 }
 

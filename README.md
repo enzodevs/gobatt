@@ -20,7 +20,8 @@ New projects include password authentication, transactional email and River jobs
 
 | Command | Behavior |
 | --- | --- |
-| `gobatt list [name]` | Show code batteries, recipes, installation state and curation evidence. |
+| `gobatt list` | List battery names, kinds, status and requirements. |
+| `gobatt show <battery>` | Show pinned versions, license, copied files, recipe paths and curation evidence. |
 | `gobatt add payments` | Install the battery and its requirements in a clean project. Both gates run before publication. |
 | `gobatt remove payments` | Remove code and keep migrations and data. Add `--drop-data` to generate a down migration for review. |
 | `gobatt doctor` | Check binary and toolchain compatibility, embedded gate hashes, project files, dependency drift and vulnerabilities. |
@@ -29,7 +30,7 @@ New projects include password authentication, transactional email and River jobs
 | `gobatt upgrade` | Merge changes against pristine snapshots. Resolve conflicts and run `--continue`, or use `--abort`. |
 | `gobatt prefetch` | Warm module, image, Node and vulnerability caches for offline work. |
 
-Use `--json` with any command. Exit codes are 0 for success, 1 for an operational failure, 2 for usage or preconditions, 3 for gate findings and 4 for unresolved upgrade conflicts.
+Use `--json` with any command. Read the result from stdout and phase updates from stderr. A failed gate reports the failing steps and the full log path. Exit codes are 0 for success, 1 for an operational failure, 2 for usage or preconditions, 3 for gate findings and 4 for unresolved upgrade conflicts.
 
 Development requires Go, Git, Docker Compose v5, sqlc, golangci-lint, govulncheck, pnpm, Python 3, jq and ripgrep. The gate builds the pinned NilAway with the project toolchain. Set `GOBATT_OFFLINE=1` after prefetching to use cached dependencies and the local vulnerability database. Use `docker compose down` to stop a development stack.
 
