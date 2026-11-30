@@ -5,9 +5,10 @@ metadata:
   gobatt-version: "@@version@@"
   lockset: "@@lockset@@"
 ---
-A battery ships hard-to-get-right, product-neutral infrastructure. Put application-specific features in recipes.
+Run `gobatt list` to find a capability and its installation status. Use `gobatt show <battery>` for versions, files and recipe paths.
 
-Run `gobatt list` to find a capability. Install a matching code battery with `gobatt add`.
-Read its recipe under .agents/skills/gobatt/recipes. Recipe-only entries supply instructions.
-For off-catalog dependencies record correctness, maintenance, license, adoption, alternatives
-and risks in your commit. Run `gobatt doctor` to review untested drift, then `gobatt check`.
+- For a code battery, run `gobatt add <battery>` if needed. Extend the copied code using its project recipe in `.agents/skills/gobatt/recipes/<battery>/`.
+- For a recipe-only entry, follow the recipe directly.
+- For an off-catalog dependency, propose it in the commit message with evidence on correctness, maintenance, license, adoption, alternatives and risks. Run `gobatt doctor` to inspect untested drift.
+
+Keep batteries product-neutral. Put application-specific features in recipes. Run `gobatt check` before committing.

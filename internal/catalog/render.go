@@ -56,7 +56,7 @@ func Render(module, app, id string, order []Battery) (map[string][]byte, error) 
 	for _, b := range order {
 		root := "batteries/" + b.Name
 		names = append(names, b.Name)
-		fmt.Fprintf(&agents, "# gobatt:begin %s\nRead .agents/skills/gobatt/recipes/%s/ before extending %s.\n# gobatt:end %s\n", b.Name, b.Name, b.Name, b.Name)
+		fmt.Fprintf(&agents, "# gobatt:begin %s\nRecipes: .agents/skills/gobatt/recipes/%s/\n# gobatt:end %s\n", b.Name, b.Name, b.Name)
 		for _, folder := range []string{"files", "tests", "recipes", "migrations"} {
 			prefix := ""
 			switch folder {

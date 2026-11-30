@@ -127,3 +127,40 @@ func TestSyntheticSchemaMatchesRelease(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentContextBudget(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, b := range entries {
+		if b.Kind == "code" {
+			names = append(names, b.Name)
+		}
+	}
+	order, err := Resolve(entries, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Render("example.test/budget", "budget", Current, order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := string(files[".agents/skills/gobatt/SKILL.md"])
+	context := string(files["AGENTS.md"]) + "\n" + skill
+	tokens := func(s string) int { return (13*len(strings.Fields(s)) + 9) / 10 }
+	if n := tokens(context); n > 1200 {
+		t.Errorf("default context: %d tokens", n)
+	}
+	for _, phrase := range []string{"gobatt list", "gobatt add", "recipe-only", "recipes/<battery>", "off-catalog", "commit message", "product-neutral", "gobatt check"} {
+		if !strings.Contains(strings.ToLower(skill), phrase) {
+			t.Fatal("missing guidance:", phrase)
+		}
+	}
+	for p, data := range files {
+		if strings.Contains(p, "/recipes/") && tokens(string(data)) > 700 {
+			t.Fatalf("%s: %d tokens", p, tokens(string(data)))
+		}
+	}
+}
