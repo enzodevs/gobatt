@@ -1,0 +1,145 @@
+package password
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"time"
+
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/mail"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+)
+
+type EmailArgs struct {
+	User    uuid.UUID `json:"user"`
+	Purpose string    `json:"purpose"`
+	Epoch   int64     `json:"epoch"`
+}
+
+func (EmailArgs) Kind() string { return "account_email" }
+
+type EmailWorker struct {
+	river.WorkerDefaults[EmailArgs]
+	Pool   *pgxpool.Pool
+	Mail   *mail.Mailer
+	Origin string
+}
+
+func (w *EmailWorker) Work(ctx context.Context, job *river.Job[EmailArgs]) error {
+	token := rand.Text()
+	digest := sha256.Sum256([]byte(token))
+	var email string
+	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
+		q := sqlc.New(tx)
+		u, e := q.LockUser(ctx, job.Args.User)
+		if e != nil {
+			return e
+		}
+		if u.CredentialEpoch != job.Args.Epoch || (job.Args.Purpose == "verify" && u.VerifiedAt.Valid) {
+			return nil
+		}
+		email = u.Email
+		if e := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: u.ID, Purpose: job.Args.Purpose}); e != nil {
+			return e
+		}
+		return q.IssueToken(ctx, sqlc.IssueTokenParams{Digest: digest[:], UserID: u.ID, Purpose: job.Args.Purpose, ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(20 * time.Minute), Valid: true}})
+	})
+	if err != nil {
+		return fmt.Errorf("issue token: %w", err)
+	}
+	if email == "" {
+		return nil
+	}
+	return w.Mail.Send(ctx, email, job.Args.Purpose+" your account", w.Origin+"/account/"+job.Args.Purpose+"#"+token)
+}
+
+type (
+	ResetRequest struct {
+		Body struct {
+			Email string `json:"email" format:"email"`
+		}
+	}
+	TokenRequest struct {
+		Body struct {
+			Token string `json:"token" maxLength:"128"`
+		}
+	}
+	ResetInput struct {
+		Body struct {
+			Token    string `json:"token" maxLength:"128"`
+			Password string `json:"password" minLength:"12" maxLength:"1024"`
+		}
+	}
+)
+
+func (s *Service) consume(ctx context.Context, token, purpose, password string) error {
+	if purpose == "reset" {
+		release, e := takeHashSlot()
+		if e != nil {
+			return e
+		}
+		defer release()
+	}
+	digest := sha256.Sum256([]byte(token))
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := s.Q.WithTx(tx)
+		if _, e := q.LockGrantOwner(ctx, sqlc.LockGrantOwnerParams{Digest: digest[:], Purpose: purpose}); e != nil {
+			return e
+		}
+		id, e := q.ConsumeToken(ctx, sqlc.ConsumeTokenParams{Digest: digest[:], Purpose: purpose})
+		if e != nil {
+			return e
+		}
+		if purpose == "verify" {
+			return q.VerifyUser(ctx, id)
+		}
+		encoded, e := hash(password, current)
+		if e != nil {
+			return e
+		}
+		if e := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: id, Encoded: encoded}); e != nil {
+			return e
+		}
+		if e := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: id, Purpose: purpose}); e != nil {
+			return e
+		}
+		return q.InvalidateSessions(ctx, id)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return huma.Error400BadRequest("invalid or expired token")
+	}
+	if err != nil {
+		return huma.Error500InternalServerError("could not update account")
+	}
+	return nil
+}
+
+func (s *Service) tokenRoutes(api huma.API) {
+	huma.Post(api, "/api/auth/verify", func(ctx context.Context, in *TokenRequest) (*struct{}, error) {
+		return new(struct{}), s.consume(ctx, in.Body.Token, "verify", "")
+	})
+	huma.Post(api, "/api/auth/reset", func(ctx context.Context, in *ResetInput) (*struct{}, error) {
+		return new(struct{}), s.consume(ctx, in.Body.Token, "reset", in.Body.Password)
+	})
+	huma.Post(api, "/api/auth/request-reset", func(ctx context.Context, in *ResetRequest) (*struct{}, error) {
+		u, err := s.Q.GetLogin(ctx, in.Body.Email)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return new(struct{}), nil
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("request unavailable")
+		}
+		if _, err := s.Jobs.Insert(ctx, EmailArgs{User: u.ID, Purpose: "reset", Epoch: u.CredentialEpoch}, nil); err != nil {
+			return nil, huma.Error500InternalServerError("request unavailable")
+		}
+		return new(struct{}), nil
+	})
+}

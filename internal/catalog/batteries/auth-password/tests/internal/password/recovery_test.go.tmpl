@@ -1,0 +1,56 @@
+package password_test
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/auth"
+"example.com/stack/internal/password"
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+func TestConcurrentRecovery(t *testing.T) {
+	ctx := t.Context()
+	q := sqlc.New(pool)
+	u, e := q.CreateUser(ctx, "competing@example.test")
+	if e != nil {
+		t.Fatal(e)
+	}
+	s := auth.New(pool, false)
+	defer s.Close()
+	mux := http.NewServeMux()
+	password.New(s,nil).Register(humago.New(mux, huma.DefaultConfig("test", "1")))
+	tokens := []string{"grant-one", "grant-two"}
+	for _, token := range tokens {
+		digest := sha256.Sum256([]byte(token))
+		if e := q.IssueToken(ctx, sqlc.IssueTokenParams{Digest: digest[:], UserID: u.ID, Purpose: "reset", ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(time.Minute), Valid: true}}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	results := make(chan int, 2)
+	for _, token := range tokens {
+		go func() {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/auth/reset", strings.NewReader(fmt.Sprintf(`{"token":%q,"password":"reset-password-123"}`, token)))
+			r.Header.Set("Content-Type", "application/json")
+			mux.ServeHTTP(w, r)
+			results <- w.Code
+		}()
+	}
+	a, b := <-results, <-results
+	if min(a, b) != 204 || max(a, b) != 400 {
+		t.Fatalf("competing grants: %d %d", a, b)
+	}
+	row, e := q.GetUser(ctx, u.ID)
+	if e != nil || row.CredentialEpoch != 1 {
+		t.Fatal("expected one epoch advance", e)
+	}
+}

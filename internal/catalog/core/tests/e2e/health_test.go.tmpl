@@ -1,5 +1,8 @@
 package e2e
-import("testing";"context";"os";"os/exec";"net";"net/http";"time";"errors")
+import("testing";"context";"fmt";"example.com/stack/internal/testdb";"github.com/jackc/pgx/v5/pgxpool";"os";"os/exec";"net";"net/http";"time";"errors")
+var databaseURL string
+func TestMain(m *testing.M){code,err:=testdb.Run(func(pool *pgxpool.Pool)int{databaseURL=pool.Config().ConnString();return m.Run()});if err!=nil{fmt.Fprintln(os.Stderr,err);code=1};os.Exit(code)}
+
 func TestHTTP(t *testing.T){
  ctx,cancel:=context.WithCancel(t.Context());defer cancel()
  ln,err:=new(net.ListenConfig).Listen(ctx,"tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
@@ -7,7 +10,7 @@ func TestHTTP(t *testing.T){
  bin:=t.TempDir()+"/server"
  build:=exec.CommandContext(ctx,"go","build","-o",bin,"./cmd/server");build.Dir="../.."
  if out,e:=build.CombinedOutput();e!=nil{t.Fatalf("build: %s %v",out,e)}
- cmd:=exec.CommandContext(ctx,bin);cmd.Env=append(os.Environ(),"HTTP_ADDR="+addr,"AI_FAKE=1");cmd.Stderr=os.Stderr
+ cmd:=exec.CommandContext(ctx,bin);cmd.Env=append(os.Environ(),"DATABASE_URL="+databaseURL,"HTTP_ADDR="+addr,"AI_FAKE=1");cmd.Stderr=os.Stderr
  if e:=cmd.Start();e!=nil{t.Fatal(e)}
  defer func(){cancel();if e:=cmd.Wait();e!=nil{if _,ok:=errors.AsType[*exec.ExitError](e);!ok{t.Error(e)}}}()
  client:=&http.Client{Timeout:time.Second}

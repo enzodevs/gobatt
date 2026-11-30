@@ -1,0 +1,1 @@
+jobService,err:=jobs.New(pool,log);if err!=nil{return err}

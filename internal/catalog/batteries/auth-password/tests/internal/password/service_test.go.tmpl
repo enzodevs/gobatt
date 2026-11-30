@@ -1,0 +1,161 @@
+package password_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	
+	"example.com/stack/internal/platform/mail"
+
+	"example.com/stack/internal/auth"
+"example.com/stack/internal/password"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/tenancy"
+	"example.com/stack/internal/testdb"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+)
+
+var pool *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { pool = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+func TestAccountLifecycle(t *testing.T) {
+	s := auth.New(pool, false)
+	t.Cleanup(s.Close)
+	jobs, err := river.NewClient(riverpgxv5.New(pool), &river.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := password.New(s,jobs)
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("test", "1"))
+	s.Register(api)
+ p.Register(api)
+	q := sqlc.New(pool)
+	(tenancy.Service{Auth: s, Q: q}).Register(api)
+	srv := httptest.NewServer(s.Sessions.LoadAndSave(mux))
+	t.Cleanup(srv.Close)
+	client := srv.Client()
+	client.Jar, err = cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(path, body string, status int) []byte {
+		t.Helper()
+		method := http.MethodPost
+		if body == "" {
+			method = http.MethodGet
+		}
+		req, e := http.NewRequestWithContext(t.Context(), method, srv.URL+path, bytes.NewBufferString(body))
+		if e != nil {
+			t.Fatal(e)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, e := client.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		b, e := io.ReadAll(resp.Body)
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if e != nil || resp.StatusCode != status {
+			t.Fatalf("%s: %d %s (%v)", path, resp.StatusCode, b, e)
+		}
+		return b
+	}
+	credentials := `{"email":"alice@example.test","password":"some-test-password"}`
+	call("/api/auth/register", credentials, 200)
+	call("/api/auth/login", credentials, 200)
+	var acct struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if err := json.Unmarshal(call("/api/auth/me", "", 200), &acct); err != nil {
+		t.Fatal(err)
+	}
+	var spaces []tenancy.Workspace
+	if err := json.Unmarshal(call("/api/workspaces", "", 200), &spaces); err != nil || len(spaces) != 1 {
+		t.Fatalf("workspaces: %v %v", spaces, err)
+	}
+	call("/api/workspaces/"+spaces[0].ID.String(), "", 200)
+	foreign, err := q.CreateWorkspace(t.Context(), "another tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call("/api/workspaces/"+foreign.ID.String(), "", 404)
+	call("/api/auth/request-reset", `{"email":"missing@example.test"}`, 204)
+	call("/api/auth/request-reset", `{"email":"alice@example.test"}`, 204)
+	call("/api/auth/login", `{"email":"alice@example.test","password":"incorrect-password"}`, 401)
+	m, err := mail.New(mail.Config{Profile: "local", MailDir: filepath.Join(t.TempDir(), "mail")}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := password.EmailWorker{Pool: pool, Mail: m, Origin: "http://localhost"}
+	job := &river.Job[password.EmailArgs]{Args: password.EmailArgs{User: acct.ID, Purpose: "reset"}}
+	count := func(want int) {
+		var got int
+		if e := pool.QueryRow(t.Context(), "SELECT count(*) FROM email_tokens WHERE user_id=$1 AND purpose='reset'", acct.ID).Scan(&got); e != nil || got != want {
+			t.Fatalf("grant count %d expected %d: %v", got, want, e)
+		}
+	}
+	for range 2 {
+		if e := worker.Work(t.Context(), job); e != nil {
+			t.Fatal(e)
+		}
+		count(1)
+	}
+	for _, purpose := range []string{"verify", "reset"} {
+		for _, valid := range []bool{false, true} {
+			raw := uuid.NewString()
+			dig := sha256.Sum256([]byte(raw))
+			until := time.Now().Add(-time.Minute)
+			if valid {
+				until = time.Now().Add(time.Minute)
+			}
+			if err := q.IssueToken(t.Context(), sqlc.IssueTokenParams{Digest: dig[:], UserID: acct.ID, Purpose: purpose, ExpiresAt: pgtype.Timestamptz{Time: until, Valid: true}}); err != nil {
+				t.Fatal(err)
+			}
+			body := `{"token":"` + raw + `"}`
+			if purpose == "reset" {
+				body = `{"token":"` + raw + `","password":"new-test-password"}`
+			}
+			path := "/api/auth/" + purpose
+			if valid {
+				call(path, body, 204)
+			}
+			call(path, body, 400)
+		}
+	}
+	if e := worker.Work(t.Context(), job); e != nil {
+		t.Fatal(e)
+	}
+	count(0)
+	call("/api/auth/me", "", 401)
+	call("/api/auth/login", `{"email":"alice@example.test","password":"new-test-password"}`, 200)
+	call("/api/auth/logout", "{}", 204)
+	call("/api/auth/me", "", 401)
+}

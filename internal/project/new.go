@@ -1,0 +1,264 @@
+// Package project implements git-backed installation and project operations.
+package project
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/gobatt/gobatt/internal/catalog"
+	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/mod/module"
+)
+
+type Manifest struct {
+	Module     string   `toml:"module"`
+	App        string   `toml:"app"`
+	Version    string   `toml:"gobatt_version"`
+	Lockset    string   `toml:"lockset"`
+	Installed  []string `toml:"installed"`
+	Removed    []string `toml:"removed,omitempty"`
+	Exceptions []string `toml:"exceptions,omitempty"`
+}
+type Error struct {
+	Code int
+	Err  error
+}
+
+func (e *Error) Error() string { return e.Err.Error() }
+func (e *Error) Unwrap() error { return e.Err }
+func pre(err error) error      { return &Error{Code: 2, Err: err} }
+func Code(err error) int {
+	if err == nil {
+		return 0
+	}
+	if e, ok := errors.AsType[*Error](err); ok {
+		return e.Code
+	}
+	return 1
+}
+
+func command(ctx context.Context, dir string, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // Commands and flag positions are selected by the toolkit.
+	cmd.Dir = dir
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
+		for _, k := range []string{"COMPOSE_PROJECT_NAME=", "POSTGRES_PORT=", "TIKA_PORT=", "GEMINI_API_KEY=", "GEMINI_API_KEY_FILE="} {
+			if strings.HasPrefix(v, k) {
+				return true
+			}
+		}
+		return false
+	})
+	cmd.Env = append(cmd.Env, "GOWORK=off", "AI_FAKE=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func write(dir, name string, data []byte) (err error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	if err := root.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+		return err
+	}
+	mode := fs.FileMode(0o600)
+	if strings.HasPrefix(name, "scripts/") && strings.HasSuffix(name, ".sh") {
+		mode = 0o700
+	}
+	return root.WriteFile(name, data, mode)
+}
+
+func targetReady(target string) error {
+	info, err := os.Lstat(target)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("target must be an empty directory")
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return err
+	}
+	if len(entries) != 0 {
+		return errors.New("target directory is non-empty")
+	}
+	return nil
+}
+
+func prerequisites(ctx context.Context) error {
+	for name := range strings.FieldsSeq("go git sqlc golangci-lint govulncheck docker rg jq python3 pnpm") {
+		if _, err := exec.LookPath(name); err != nil {
+			return fmt.Errorf("install missing prerequisite %s: %w", name, err)
+		}
+	}
+	for _, args := range [][]string{{"docker", "version", "--format", "{{.Server.Version}}"}, {"docker", "compose", "version"}} {
+		if _, err := command(ctx, "", args[0], args[1:]...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func saveManifest(dir string, m Manifest) error {
+	data, err := toml.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return write(dir, "gobatt.toml", data)
+}
+
+func generate(ctx context.Context, dir string) error {
+	for _, args := range [][]string{{"sqlc", "generate"}, {"go", "mod", "tidy"}, {"pnpm", "--dir", "tools/schema", "install", "--frozen-lockfile"}, {"scripts/gen.sh"}, {"golangci-lint", "fmt"}, {"golangci-lint", "fmt"}} {
+		if _, err := command(ctx, dir, args[0], args[1:]...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func gate(ctx context.Context, dir string) error {
+	if _, err := command(ctx, dir, "scripts/check.sh"); err != nil {
+		return &Error{Code: 3, Err: err}
+	}
+	return nil
+}
+
+func gitCommit(ctx context.Context, dir, message string) error {
+	_, err := command(ctx, dir, "git", "-c", "user.name=gobatt", "-c", "user.email=gobatt@localhost", "commit", "-qm", message)
+	return err
+}
+
+func stopServices(parent context.Context, dir string, volumes bool) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), time.Minute)
+	defer cancel()
+	if _, err := os.Stat(filepath.Join(dir, ".env")); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	args := []string{"compose", "down"}
+	if volumes {
+		args = append(args, "--volumes")
+	}
+	_, err := command(ctx, dir, "docker", args...)
+	return err
+}
+
+func New(ctx context.Context, target, mod string, names []string) (head string, err error) {
+	if err := module.CheckPath(mod); err != nil {
+		return "", pre(err)
+	}
+	if err := targetReady(target); err != nil {
+		return "", pre(err)
+	}
+	entries, err := catalog.List()
+	if err != nil {
+		return "", err
+	}
+	order, err := catalog.Resolve(entries, names)
+	if err != nil {
+		return "", pre(err)
+	}
+	if err := prerequisites(ctx); err != nil {
+		return "", pre(err)
+	}
+	dest, err := filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(dest), ".gobatt-new-")
+	if err != nil {
+		return "", err
+	}
+	published := false
+	defer func() {
+		if !published {
+			err = errors.Join(err, stopServices(ctx, stage, true), os.RemoveAll(stage))
+		}
+	}()
+	m := Manifest{Module: mod, App: filepath.Base(dest), Version: catalog.Version, Lockset: catalog.Current}
+	for _, b := range order {
+		m.Installed = append(m.Installed, b.Name)
+	}
+	files, err := catalog.Render(mod, m.App, m.Lockset, order)
+	if err != nil {
+		return "", err
+	}
+	for path, data := range files {
+		if err := write(stage, path, data); err != nil {
+			return "", err
+		}
+	}
+	if err := saveManifest(stage, m); err != nil {
+		return "", err
+	}
+	for _, harness := range []string{".claude", ".pi", ".codex"} {
+		dir := filepath.Join(stage, harness, "skills")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return "", err
+		}
+		if err := os.Symlink("../../.agents/skills/gobatt", filepath.Join(dir, "gobatt")); err != nil {
+			return "", err
+		}
+	}
+	if _, err = command(ctx, stage, "git", "init", "-q"); err != nil {
+		return "", err
+	}
+	if err := generate(ctx, stage); err != nil {
+		return "", err
+	}
+	for name := range files {
+		data, e := fs.ReadFile(os.DirFS(stage), name)
+		if e != nil {
+			return "", e
+		}
+		if e := write(stage, ".gobatt/base/"+name, data); e != nil {
+			return "", e
+		}
+	}
+	if _, err = command(ctx, stage, "python3", "scripts/local-services.py"); err != nil {
+		return "", err
+	}
+	if _, err = command(ctx, stage, "git", "add", "."); err != nil {
+		return "", err
+	}
+	if err := gate(ctx, stage); err != nil {
+		return "", err
+	}
+	if _, err = command(ctx, stage, "git", "diff", "--exit-code"); err != nil {
+		return "", err
+	}
+	if err := stopServices(ctx, stage, true); err != nil {
+		return "", err
+	}
+	if err := gitCommit(ctx, stage, "Scaffold gated Go backend"); err != nil {
+		return "", err
+	}
+	head, err = command(ctx, stage, "git", "rev-parse", "--short", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if err := targetReady(dest); err != nil {
+		return "", pre(err)
+	}
+	if err := syscall.Rename(stage, dest); err != nil {
+		return "", err
+	}
+	published = true
+	return head, nil
+}

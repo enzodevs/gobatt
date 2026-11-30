@@ -1,0 +1,72 @@
+package mail
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	
+	smtp "github.com/wneessen/go-mail"
+)
+
+type Mailer struct {
+	client *smtp.Client
+	from   string
+	logger *slog.Logger
+	dir    string
+}
+
+func New(c Config, l *slog.Logger) (*Mailer, error) {
+	m := &Mailer{from: c.From, logger: l, dir: c.MailDir}
+	if c.SMTPHost == "" {
+		if c.Profile != "local" || c.MailDir == "" {
+			return nil, errors.New("SMTP required outside explicit local mailbox")
+		}
+		if err := os.MkdirAll(c.MailDir, 0o700); err != nil {
+			return nil, fmt.Errorf("local mailbox: %w", err)
+		}
+		st, err := os.Lstat(c.MailDir)
+		if err != nil || !st.IsDir() || st.Mode().Perm()&0o077 != 0 {
+			return nil, errors.New("local mailbox must be a private directory")
+		}
+	}
+	if c.SMTPHost != "" {
+		opts := []smtp.Option{smtp.WithPort(c.SMTPPort), smtp.WithTLSPolicy(smtp.TLSMandatory)}
+		if c.SMTPUser != "" {
+			opts = append(opts, smtp.WithSMTPAuth(smtp.SMTPAuthPlain), smtp.WithUsername(c.SMTPUser), smtp.WithPassword(c.SMTPPassword))
+		}
+		client, err := smtp.NewClient(c.SMTPHost, opts...)
+		if err != nil {
+			return nil, fmt.Errorf("create SMTP client: %w", err)
+		}
+		m.client = client
+	}
+	return m, nil
+}
+
+func (m *Mailer) Send(ctx context.Context, to, subject, body string) error {
+	if m.client == nil {
+		if err := os.WriteFile(filepath.Join(m.dir, rand.Text()+".eml"), []byte("To: "+to+"\nSubject: "+subject+"\n\n"+body), 0o600); err != nil {
+			return fmt.Errorf("local delivery: %w", err)
+		}
+		m.logger.InfoContext(ctx, "delivered to local mailbox")
+		return nil
+	}
+	msg := smtp.NewMsg()
+	if err := msg.From(m.from); err != nil {
+		return fmt.Errorf("sender: %w", err)
+	}
+	if err := msg.To(to); err != nil {
+		return fmt.Errorf("recipient: %w", err)
+	}
+	msg.Subject(subject)
+	msg.SetBodyString(smtp.TypeTextPlain, body)
+	if err := m.client.DialAndSendWithContext(ctx, msg); err != nil {
+		return fmt.Errorf("mail delivery: %w", err)
+	}
+	return nil
+}

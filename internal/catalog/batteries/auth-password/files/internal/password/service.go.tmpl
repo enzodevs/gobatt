@@ -1,0 +1,101 @@
+package password
+import("context";"strings";"example.com/stack/internal/auth";"example.com/stack/internal/db/sqlc";"github.com/danielgtaylor/huma/v2";"github.com/jackc/pgx/v5";"github.com/riverqueue/river")
+type Service struct{*auth.Service;Jobs *river.Client[pgx.Tx]}
+func New(accounts *auth.Service,jobs *river.Client[pgx.Tx])*Service{return &Service{Service:accounts,Jobs:jobs}}
+type (
+	Credentials struct {
+		Body struct {
+			Email    string `json:"email" format:"email" maxLength:"254"`
+			Password string `json:"password" minLength:"12" maxLength:"1024"`
+		}
+	}
+)
+var hashSlots = make(chan struct{}, 2)
+
+func takeHashSlot() (func(), error) {
+	select {
+	case hashSlots <- struct{}{}:
+		return func() { <-hashSlots }, nil
+	default:
+		return nil, huma.Error429TooManyRequests("password service busy")
+	}
+}
+
+func (s *Service) register(ctx context.Context, in *Credentials) (*auth.AccountOut, error) {
+	release, e := takeHashSlot()
+	if e != nil {
+		return nil, e
+	}
+	defer release()
+	encoded, err := hash(in.Body.Password, current)
+	if err != nil {
+		return nil, huma.Error400BadRequest("invalid password length")
+	}
+	var u sqlc.User
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := s.Q.WithTx(tx)
+		var e error
+		u, e = q.CreateUser(ctx, strings.TrimSpace(in.Body.Email))
+		if e != nil {
+			return e
+		}
+		if e := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: u.ID, Encoded: encoded}); e != nil {
+			return e
+		}
+		ws, e := q.CreateWorkspace(ctx, "Personal")
+		if e != nil {
+			return e
+		}
+		if e := q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: ws.ID, UserID: u.ID}); e != nil {
+			return e
+		}
+		_, e = s.Jobs.InsertTx(ctx, tx, EmailArgs{User: u.ID, Purpose: "verify"}, nil)
+		return e
+	})
+	if err != nil {
+		return nil, huma.Error409Conflict("could not create account")
+	}
+	out := new(auth.AccountOut)
+	out.Body.ID = u.ID
+	out.Body.Email = u.Email
+	return out, nil
+}
+
+func (s *Service) login(ctx context.Context, in *Credentials) (*auth.AccountOut, error) {
+	release, e := takeHashSlot()
+	if e != nil {
+		return nil, e
+	}
+	defer release()
+	u, err := s.Q.GetLogin(ctx, in.Body.Email)
+	if err != nil {
+		return nil, huma.Error401Unauthorized("invalid credentials")
+	}
+	ok, rehash := verify(in.Body.Password, u.Encoded)
+	if !ok {
+		return nil, huma.Error401Unauthorized("invalid credentials")
+	}
+	if rehash {
+		encoded, e := hash(in.Body.Password, current)
+		if e != nil {
+			return nil, huma.Error500InternalServerError("credential upgrade failed")
+		}
+		if _, e = s.Pool.Exec(ctx, "UPDATE password_credentials SET encoded=$1 WHERE user_id=$2 AND encoded=$3", encoded, u.ID, u.Encoded); e != nil {
+			return nil, huma.Error500InternalServerError("credential upgrade failed")
+		}
+	}
+	if err := s.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
+		return nil, err
+	}
+	out := new(auth.AccountOut)
+	out.Body.ID = u.ID
+	out.Body.Email = u.Email
+	out.Body.Verified = u.VerifiedAt.Valid
+	return out, nil
+}
+
+func (s *Service) Register(api huma.API) {
+	s.tokenRoutes(api)
+	huma.Post(api, "/api/auth/register", s.register)
+	huma.Post(api, "/api/auth/login", s.login)
+}

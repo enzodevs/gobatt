@@ -1,0 +1,1 @@
+mailConfig,err:=mail.Load();if err!=nil{return err};mailer,err:=mail.New(mailConfig,log);if err!=nil{return err};_ = mailer

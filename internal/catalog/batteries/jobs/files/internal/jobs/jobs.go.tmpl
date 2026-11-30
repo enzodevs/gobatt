@@ -1,0 +1,14 @@
+package jobs
+import("context";"time";"log/slog";"github.com/caarlos0/env/v11";"github.com/jackc/pgx/v5";"github.com/jackc/pgx/v5/pgxpool";"github.com/riverqueue/river";"github.com/riverqueue/river/riverdriver/riverpgxv5")
+type Config struct{Enabled bool `env:"WORKER_IN_SERVER" envDefault:"true"`}
+type Service struct{Client *river.Client[pgx.Tx];Workers *river.Workers;Enabled bool}
+type PruneSessions struct{}
+func(PruneSessions)Kind()string{return "prune_sessions"}
+type pruneWorker struct{river.WorkerDefaults[PruneSessions];pool *pgxpool.Pool}
+func(w *pruneWorker) Work(ctx context.Context,_ *river.Job[PruneSessions])error{_,err:=w.pool.Exec(ctx,"DELETE FROM sessions WHERE expiry < now()");return err}
+func New(pool *pgxpool.Pool,log *slog.Logger)(*Service,error){
+ cfg,err:=env.ParseAs[Config]();if err!=nil{return nil,err}
+ workers:=river.NewWorkers();river.AddWorker(workers,&pruneWorker{pool:pool})
+ prune:=river.NewPeriodicJob(river.PeriodicInterval(time.Hour),func()(river.JobArgs,*river.InsertOpts){return PruneSessions{},nil},nil)
+ client,err:=river.NewClient(riverpgxv5.New(pool),&river.Config{Queues:map[string]river.QueueConfig{river.QueueDefault:{MaxWorkers:4}},Workers:workers,PeriodicJobs:[]*river.PeriodicJob{prune},Logger:log})
+ if err!=nil{return nil,err};return &Service{Client:client,Workers:workers,Enabled:cfg.Enabled},nil}

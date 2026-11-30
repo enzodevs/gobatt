@@ -1,0 +1,3 @@
+package jobs
+import("testing";"log/slog")
+func TestWorkerConfiguration(t *testing.T){t.Setenv("WORKER_IN_SERVER","invalid");if _,err:=New(nil,slog.Default());err==nil{t.Fatal("invalid worker config accepted")}}

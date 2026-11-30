@@ -29,6 +29,9 @@ func execute(args []string) result {
 	if len(args) == 0 {
 		return result{Code: usage, Summary: "usage: gobatt <command> [--json]"}
 	}
+	if args[0] == "new" {
+		return newProject(args[1:])
+	}
 	if len(args) > 1 {
 		return result{Code: usage, Summary: "unexpected arguments"}
 	}
