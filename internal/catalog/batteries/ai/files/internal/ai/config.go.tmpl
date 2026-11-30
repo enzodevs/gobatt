@@ -5,11 +5,15 @@ import (
 	"github.com/caarlos0/env/v11"
 	"os"
 	"slices"
+ "regexp"
 	"strings"
 )
 
+var validEmbedder=regexp.MustCompile(`^googleai/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
 type Config struct {
-	Reflection bool     `env:"GENKIT_REFLECTION_ENABLED"`
+	EmbeddingModel string `env:"AI_EMBEDDING_MODEL" envDefault:"googleai/gemini-embedding-2"`
+ Reflection bool     `env:"GENKIT_REFLECTION_ENABLED"`
 	GenkitEnv  string   `env:"GENKIT_ENV"`
 	Fake       bool     `env:"AI_FAKE"`
 	Model      string   `env:"CHAT_MODEL" envDefault:"googleai/gemini-3.5-flash"`
@@ -23,7 +27,8 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, errors.New("missing or invalid environment configuration")
 	}
-	if c.GenkitEnv == "dev" || c.Reflection {
+	if !validEmbedder.MatchString(c.EmbeddingModel){return Config{},errors.New("AI_EMBEDDING_MODEL requires a googleai model name")}
+ if c.GenkitEnv == "dev" || c.Reflection {
 		return Config{}, errors.New("disable Genkit reflection in this server")
 	}
 	if !slices.Contains(c.Models, c.Model) {

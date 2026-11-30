@@ -41,7 +41,7 @@ func (s *Service) Register(api huma.API) {
         Query string `query:"q" required:"true" minLength:"1" maxLength:"2048"`
     })(*struct{Body []ai.Source},error){
         w,_,err:=s.Tenants.Resolve(ctx,in.Workspace);if err!=nil{return nil,err}
-        hits,err:=s.Search(ctx,w.ID,in.Query);if err!=nil{return nil,huma.Error500InternalServerError("document search unavailable")}
+        hits,err:=s.Search(ctx,w.ID,in.Query);if errors.Is(err,errReindex){return nil,huma.Error409Conflict(errReindex.Error())};if err!=nil{return nil,huma.Error500InternalServerError("document search unavailable")}
         return &struct{Body []ai.Source}{hits},nil
     })
 	huma.Get(api, route, func(ctx context.Context, in *Path) (*struct{ Body []Doc }, error) {

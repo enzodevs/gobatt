@@ -61,3 +61,11 @@ func TestStandaloneGeneration(t *testing.T) {
     if _,err=m.GenerateText(t.Context(),m.DefaultModel(),"",nil);err==nil{t.Fatal("blank prompt accepted")}
     if _,err=m.Generate(t.Context(),m.DefaultModel(),nil,nil);err==nil{t.Fatal("empty history accepted")}
 }
+
+func TestEmbeddingModelConfig(t *testing.T) {
+	t.Setenv("AI_FAKE","true")
+	t.Setenv("AI_EMBEDDING_MODEL","googleai/custom-model")
+	cfg,err:=Load();if err!=nil || cfg.EmbeddingModel!="googleai/custom-model"{t.Fatal(cfg.EmbeddingModel,err)}
+	t.Setenv("AI_EMBEDDING_MODEL","other/")
+	if _,err:=Load();err==nil{t.Fatal("invalid embedding model accepted")}
+}

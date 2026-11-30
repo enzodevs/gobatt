@@ -91,7 +91,8 @@ func (m *Models) DefaultModel() string { return m.config.Model }
 
 // NewModels binds explicitly configured model and tool implementations.
 func NewModels(ctx context.Context, c Config) *Models {
-	var opts []genkit.GenkitOption
+	if c.EmbeddingModel==""{c.EmbeddingModel="googleai/gemini-embedding-2"}
+ var opts []genkit.GenkitOption
 	if !c.Fake {
 		opts = append(opts, genkit.WithPlugins(&googlegenai.GoogleAI{APIKey: c.Key}))
 	}
@@ -297,6 +298,8 @@ func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Messa
 	return resp, nil
 }
 
+func (m *Models) EmbeddingModel()string{if m.config.Fake{return "local/fake/"+m.config.EmbeddingModel};return m.config.EmbeddingModel}
+
 func (m *Models) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	if m.config.Fake {
 		out := make([][]float32, len(texts))
@@ -310,7 +313,7 @@ func (m *Models) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		}
 		return out, nil
 	}
-	resp, err := genkit.Embed(ctx, m.G, sdk.WithEmbedderName("googleai/gemini-embedding-2"), sdk.WithTextDocs(texts...))
+	resp, err := genkit.Embed(ctx, m.G, sdk.WithEmbedderName(m.config.EmbeddingModel), sdk.WithTextDocs(texts...))
 	if err != nil {
 		return nil, fmt.Errorf("embed: %w", err)
 	}

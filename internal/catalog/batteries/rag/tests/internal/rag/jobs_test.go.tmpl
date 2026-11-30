@@ -81,6 +81,11 @@ func TestRealPDF(t *testing.T) {
 	if err := database.QueryRow(ctx, `SELECT d.extracted,c.start_byte,c.end_byte,c.body FROM chunks c JOIN documents d ON (d.workspace_id,d.id,d.revision)=(c.workspace_id,c.document_id,c.revision) WHERE c.workspace_id=$1`, w.ID).Scan(&src, &start, &end, &chunk); err != nil {
 		t.Fatal(err)
 	}
+	var recorded string
+	var dimensions int
+	if e:=database.QueryRow(ctx,"SELECT embedding_model,embedding_dimensions FROM documents WHERE workspace_id=$1 AND id=$2",w.ID,d.ID).Scan(&recorded,&dimensions);e!=nil || recorded=="" || dimensions!=ai.Dimensions {t.Fatal(recorded,dimensions,e)}
+	if _,e:=database.Exec(ctx,"UPDATE documents SET embedding_model='previous-model' WHERE workspace_id=$1 AND id=$2",w.ID,d.ID);e!=nil{t.Fatal(e)}
+	if hits,e:=svc.Search(ctx,w.ID,"inventory");e==nil || !strings.Contains(e.Error(),"reindex") || len(hits)!=0{t.Fatal("searched incompatible vectors",hits,e)}
 	if src[start:end] != chunk {
 		t.Fatal("incorrect citation span")
 	}
