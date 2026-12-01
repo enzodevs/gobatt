@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 
 	"github.com/enzodevs/gobatt/internal/project"
 )
@@ -37,11 +38,20 @@ func operation(ctx context.Context, args []string) result {
 			return outsideProject()
 		}
 		summary, err = project.Upgrade(ctx, ".", mode)
-	case "check", "doctor", "prefetch":
+	case "prefetch":
+		names, err := prefetchSelection(args[1:])
+		if err == nil {
+			err = project.Prefetch(ctx, names)
+		}
+		if err != nil {
+			return result{Code: project.Code(err), Summary: err.Error()}
+		}
+		return result{Summary: "Prefetched lockset modules, tools, schema packages, images and the module graph for: " + selectionLabel(names)}
+	case "check", "doctor":
 		if len(args) != 1 {
 			return result{Code: usage, Summary: "unexpected arguments"}
 		}
-		if args[0] != "prefetch" && missingProject() {
+		if missingProject() {
 			return outsideProject()
 		}
 		switch args[0] {
@@ -50,9 +60,6 @@ func operation(ctx context.Context, args []string) result {
 			summary = "Gate passed"
 		case "doctor":
 			summary, err = project.Doctor(ctx, ".")
-		case "prefetch":
-			err = project.Prefetch(ctx)
-			summary = "Prefetched lockset modules, tools, schema packages and images"
 		}
 	case "add", "remove":
 		if len(args) < 2 {
@@ -92,4 +99,30 @@ func operation(ctx context.Context, args []string) result {
 		return result{Code: project.Code(err), Summary: err.Error()}
 	}
 	return result{Summary: summary}
+}
+
+// prefetchSelection takes the selection flags of `new`. Without flags it uses the
+// current project's batteries, or the default selection outside a project.
+func prefetchSelection(args []string) ([]string, error) {
+	flags := flag.NewFlagSet("prefetch", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	with := flags.String("with", "", "comma-separated batteries")
+	core := flags.Bool("core-only", false, "omit default auth-password")
+	if err := flags.Parse(args); err != nil {
+		return nil, &project.Error{Code: usage, Err: err}
+	}
+	if flags.NArg() != 0 {
+		return nil, &project.Error{Code: usage, Err: errors.New("usage: gobatt prefetch [--core-only] [--with ai,rag]")}
+	}
+	if len(args) == 0 && !missingProject() {
+		return project.Installed(".")
+	}
+	return selection(*core, *with), nil
+}
+
+func selectionLabel(names []string) string {
+	if len(names) == 0 {
+		return "core only"
+	}
+	return strings.Join(names, ",")
 }

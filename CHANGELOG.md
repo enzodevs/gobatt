@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.10
+
+- `gobatt prefetch` warms one battery selection instead of every combination. It accepts the `--core-only` and `--with` flags of `new`. Without flags it uses the current project’s batteries. An offline failure names the exact prefetch command to run.
+- The heavy acceptance suite and the lockset refresh tooling left the repository. They remain at tag v0.1.9.
+- Duplicate mascot animations were removed.
+
 ## 0.1.9
 
 - Documentation and artwork only. The lockset stays at 2026.11.9.

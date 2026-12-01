@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/readme/hero.webp" width="260" alt="A waving Go gopher in a battery suit"></p>
+<p align="center"><img src="brand/mascot-1-anim.webp" width="260" alt="A waving Go gopher in a battery suit"></p>
 
 <h1 align="center">gobatt</h1>
 <p align="center"><strong>Batteries for agent-built Go backends.</strong><br>
@@ -55,9 +55,9 @@ The default includes password auth, transactional mail and River jobs. `--core-o
 | What was exercised | What the repository records |
 | --- | --- |
 | Battery combinations | The 0.1.8 lockset carries forward the 0.1.7 matrix of **16 distinct selections**, from core alone to all 10 code batteries together. [Recorded matrix](internal/catalog/locksets/2026.11.9.json) |
-| Planted defects | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. The 0.1.7 release ran this harness. It is heavy, runs only by hand, and is not part of CI. [Acceptance harness](tests/acceptance.py) |
+| Planted defects | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. The 0.1.7 release ran this harness. It is heavy, so it runs by hand outside the repository. [Acceptance harness at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/acceptance.py) |
 | Database compatibility | **PostgreSQL 18.7 and 19.0** both passed the River schema, pgvector distance and PostGIS intersection checks on Linux amd64. The current lockset ships 18.7. [Matrix and versions](docs/decisions/0002-postgres.md) |
-| Fresh agent | The project reports a pass after **three rounds**. Using only the generated guidance, the agent had to build workspace-scoped bookmark search, prove isolation for identical titles, and justify an off-catalog phone library. Evaluation combines the gate with a human review of the query and tests. [Task and evaluation](tests/validator.md) |
+| Fresh agent | The project reports a pass after **three rounds**. Using only the generated guidance, the agent had to build workspace-scoped bookmark search, prove isolation for identical titles, and justify an off-catalog phone library. Evaluation combines the gate with a human review of the query and tests. [Task and evaluation at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/validator.md) |
 
 ## 🔋 Batteries
 
@@ -100,7 +100,7 @@ Wire handlers, workers and tools in `cmd/server/app.go`. Put domain code in `int
 | `add NAME` · `remove NAME` | Change batteries in a clean project. `remove --drop-data NAME` writes a down migration for review. |
 | `check` · `doctor` | Run the verified gate, or inspect compatibility, local modifications, dependency drift and called vulnerabilities. |
 | `upgrade --check` · `upgrade` | Preview or merge the bundled lockset. Resolve with `--continue` or roll back with `--abort`. |
-| `prefetch` | Warm Go, image, Node and vulnerability caches before setting `GOBATT_OFFLINE=1`. |
+| `prefetch [--core-only] [--with ai,rag]` | Warm Go, image, Node and vulnerability caches for one selection before setting `GOBATT_OFFLINE=1`. Without flags it uses the current project’s batteries. |
 | `version` | Print the binary version and embedded lockset ID. |
 
 **Agent interface (AXI).** Add `--json` to any command for one result object on stdout. Progress goes to stderr. The object’s `code` matches the process exit status. For a failure, read `summary` for the finding, suggested action and log path when available.

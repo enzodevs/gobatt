@@ -101,6 +101,9 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 			fix = "run `gobatt upgrade --check`"
 		case "prefetch":
 			fix = "check connectivity and run `gobatt prefetch`"
+			if r.Code == usage {
+				fix = "see `gobatt list` for battery names"
+			}
 		}
 		if r.Code == conflicts {
 			fix = "resolve and run `gobatt upgrade --continue`, or run `gobatt upgrade --abort`"

@@ -3,7 +3,6 @@ package project
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -57,7 +56,7 @@ func TestOfflineNamesMissingTransitiveModule(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GOBATT_OFFLINE", "1")
-	err = cachedModules(t.Context(), app, sums)
+	err = cachedModules(t.Context(), app, sums, "gobatt prefetch")
 	if err == nil {
 		t.Fatal("accepted incomplete cache")
 	}
@@ -67,37 +66,19 @@ func TestOfflineNamesMissingTransitiveModule(t *testing.T) {
 	}
 }
 
-func TestPrefetchCoversEverySelection(t *testing.T) {
+func TestPrefetchCommandNamesTheSelection(t *testing.T) {
 	entries, err := catalog.List()
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := selections(entries)
+	order, err := catalog.Resolve(entries, []string{"chat"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]bool{}
-	for _, order := range all {
-		names := make([]string, 0, len(order))
-		for _, b := range order {
-			names = append(names, b.Name)
-		}
-		slices.Sort(names)
-		key := strings.Join(names, ",")
-		if seen[key] {
-			t.Fatalf("duplicate selection %s", key)
-		}
-		seen[key] = true
-		for _, b := range order {
-			for _, dep := range b.Requires {
-				if !slices.Contains(names, dep) {
-					t.Fatalf("selection %s misses %s required by %s", key, dep, b.Name)
-				}
-			}
-		}
+	if got := prefetchCommand(order); got != "gobatt prefetch --core-only --with ai,chat" {
+		t.Fatal(got)
 	}
-	// The default `new --with chat,rag` selection, which the union graph alone did not warm.
-	if !seen["ai,auth-password,blobs,chat,jobs,mail,rag"] {
-		t.Fatalf("default chat,rag selection missing from %d selections", len(all))
+	if got := prefetchCommand(nil); got != "gobatt prefetch --core-only" {
+		t.Fatal(got)
 	}
 }

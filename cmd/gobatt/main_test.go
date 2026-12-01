@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -84,5 +85,25 @@ func TestMultilineBadArgumentHasOneActionableDiagnostic(t *testing.T) {
 	}
 	if strings.Count(diagnostics.String(), "\n") != 1 || !strings.Contains(diagnostics.String(), "`gobatt help`") {
 		t.Fatal(diagnostics.String())
+	}
+}
+
+func TestPrefetchSelection(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, tc := range []struct {
+		args string
+		want string
+	}{{"", "auth-password"}, {"--core-only", ""}, {"--with chat", "auth-password,chat"}, {"--core-only --with ai,rag", "ai,rag"}} {
+		names, err := prefetchSelection(strings.Fields(tc.args))
+		if err != nil || strings.Join(names, ",") != tc.want {
+			t.Fatalf("%q: %v %v", tc.args, names, err)
+		}
+	}
+	manifest := "gobatt_version = \"" + catalog.Version + "\"\nlockset = \"" + catalog.Current + "\"\ninstalled = [\"ai\", \"chat\"]\n"
+	if err := os.WriteFile("gobatt.toml", []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := prefetchSelection(nil); err != nil || strings.Join(names, ",") != "ai,chat" {
+		t.Fatalf("project selection: %v %v", names, err)
 	}
 }

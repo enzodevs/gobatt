@@ -311,10 +311,25 @@ func Check(ctx context.Context, dir string) error {
 	return gate(ctx, dir)
 }
 
-func Prefetch(ctx context.Context) (err error) {
+// Installed returns the batteries recorded in the project's gobatt.toml.
+func Installed(dir string) ([]string, error) {
+	m, err := load(dir)
+	return m.Installed, err
+}
+
+// Prefetch warms the caches that offline new, add and check need for one battery selection.
+func Prefetch(ctx context.Context, names []string) (err error) {
 	l, err := catalog.Lock(catalog.Current)
 	if err != nil {
 		return err
+	}
+	entries, err := catalog.List()
+	if err != nil {
+		return err
+	}
+	order, err := catalog.Resolve(entries, names)
+	if err != nil {
+		return pre(err)
 	}
 	dir, err := os.MkdirTemp("", "gobatt-prefetch-")
 	if err != nil {
@@ -344,7 +359,13 @@ func Prefetch(ctx context.Context) (err error) {
 	if _, err := command(ctx, dir, "go", "mod", "download", "all"); err != nil {
 		return err
 	}
-	if err := prefetchSelections(ctx, l.ID); err != nil {
+	// Minimal version selection can pick older indirect modules for a subset than for the
+	// union graph, so the selection's own graph is warmed as well.
+	files, err := catalog.Render("example.test/prefetch", "prefetch", l.ID, order)
+	if err != nil {
+		return err
+	}
+	if err := downloadGraph(ctx, files["go.mod"], files["go.sum"]); err != nil {
 		return err
 	}
 	for _, src := range []string{"core/tools/schema", "batteries/chat/files/tools/reducer"} {

@@ -196,7 +196,7 @@ plugin marketplace, Windows-native dev (WSL/macOS/Linux only).
 `chat`, `rag` (the proven go-stack set), plus `payments` and `webhooks`. Everything else in §10 ships
 as recipe-only entries or later.
 
-Acceptance (all scripted in `tests/`; the agent-validator is a script with pass criteria):
+Acceptance (scripted in `tests/` through v0.1.9, now run by hand outside the repository; the agent-validator is a script with pass criteria):
 1. `new` core-only and `new --with ai,rag` produce green repos (gate + e2e). Warm-cache time
    ≤ 3 min each is asserted; fresh-cache time is recorded as a tracked number, not asserted.
 2. Ported from go-stack: non-empty target refused; free ports/unique compose project; no

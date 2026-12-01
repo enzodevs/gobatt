@@ -16,7 +16,7 @@ import (
 
 const (
 	Module  = "github.com/enzodevs/gobatt"
-	Version = "0.1.9"
+	Version = "0.1.10"
 	Current = "2026.11.9"
 )
 

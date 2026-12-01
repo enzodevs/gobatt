@@ -26,7 +26,8 @@ func offlineReady(ctx context.Context, id string, order []catalog.Battery) error
 	if err != nil {
 		return err
 	}
-	if err := cachedModules(ctx, files["go.mod"], files["go.sum"]); err != nil {
+	hint := prefetchCommand(order)
+	if err := cachedModules(ctx, files["go.mod"], files["go.sum"], hint); err != nil {
 		return err
 	}
 	images := []string{lock.Images["postgres"]}
@@ -35,7 +36,7 @@ func offlineReady(ctx context.Context, id string, order []catalog.Battery) error
 	}
 	for _, image := range images {
 		if _, err := command(ctx, "", "docker", "image", "inspect", "--format", "{{.Id}}", image); err != nil {
-			return fmt.Errorf("missing image %s; run `gobatt prefetch`: %w", image, err)
+			return fmt.Errorf("missing image %s; run `%s`: %w", image, hint, err)
 		}
 	}
 	cache, err := os.UserCacheDir()
@@ -43,70 +44,22 @@ func offlineReady(ctx context.Context, id string, order []catalog.Battery) error
 		return err
 	}
 	if _, err := fs.Stat(os.DirFS(filepath.Join(cache, "gobatt", "vulndb")), "index/db.json"); err != nil {
-		return fmt.Errorf("missing vulnerability database; run `gobatt prefetch`: %w", err)
+		return fmt.Errorf("missing vulnerability database; run `%s`: %w", hint, err)
 	}
 	return nil
 }
 
-// selections returns every distinct installable code-battery selection, dependencies first.
-// Minimal version selection can pick older indirect modules for a subset than for the whole
-// catalog, so offline readiness has to be warmed per selection rather than once for the union.
-func selections(entries []catalog.Battery) ([][]catalog.Battery, error) {
-	var code []string
-	for _, b := range entries {
-		if b.Kind == "code" {
-			code = append(code, b.Name)
-		}
+// prefetchCommand names the prefetch that warms exactly this selection.
+func prefetchCommand(order []catalog.Battery) string {
+	names := make([]string, 0, len(order))
+	for _, b := range order {
+		names = append(names, b.Name)
 	}
-	if len(code) > 16 {
-		return nil, fmt.Errorf("too many code batteries to enumerate: %d", len(code))
+	slices.Sort(names)
+	if len(names) == 0 {
+		return "gobatt prefetch --core-only"
 	}
-	seen := map[string]bool{}
-	var result [][]catalog.Battery
-	for mask := range 1 << len(code) {
-		var names []string
-		for i, name := range code {
-			if mask&(1<<i) != 0 {
-				names = append(names, name)
-			}
-		}
-		order, err := catalog.Resolve(entries, names)
-		if err != nil {
-			continue // conflicting selections cannot be installed
-		}
-		key := make([]string, 0, len(order))
-		for _, b := range order {
-			key = append(key, b.Name)
-		}
-		slices.Sort(key)
-		if k := strings.Join(key, ","); !seen[k] {
-			seen[k] = true
-			result = append(result, order)
-		}
-	}
-	return result, nil
-}
-
-// prefetchSelections downloads the module graph of every installable selection.
-func prefetchSelections(ctx context.Context, id string) error {
-	entries, err := catalog.List()
-	if err != nil {
-		return err
-	}
-	all, err := selections(entries)
-	if err != nil {
-		return err
-	}
-	for _, order := range all {
-		files, err := catalog.Render("example.test/prefetch", "prefetch", id, order)
-		if err != nil {
-			return err
-		}
-		if err := downloadGraph(ctx, files["go.mod"], files["go.sum"]); err != nil {
-			return err
-		}
-	}
-	return nil
+	return "gobatt prefetch --core-only --with " + strings.Join(names, ",")
 }
 
 func downloadGraph(ctx context.Context, goMod, goSum []byte) (err error) {
@@ -125,7 +78,7 @@ func downloadGraph(ctx context.Context, goMod, goSum []byte) (err error) {
 	return err
 }
 
-func cachedModules(ctx context.Context, goMod, goSum []byte) (err error) {
+func cachedModules(ctx context.Context, goMod, goSum []byte, hint string) (err error) {
 	dir, err := os.MkdirTemp("", "gobatt-offline-graph-")
 	if err != nil {
 		return err
@@ -147,10 +100,10 @@ func cachedModules(ctx context.Context, goMod, goSum []byte) (err error) {
 		for line := range strings.SplitSeq(output, "\n") {
 			if diagnostic, ok := strings.CutPrefix(line, "go: "); ok {
 				dependency, _, _ := strings.Cut(diagnostic, ": ")
-				return fmt.Errorf("offline dependency graph: %s; run `gobatt prefetch` while online\n%w", dependency, err)
+				return fmt.Errorf("offline dependency graph: %s; run `%s` while online\n%w", dependency, hint, err)
 			}
 		}
-		return fmt.Errorf("incomplete cached dependency graph; run `gobatt prefetch` while online: %w", err)
+		return fmt.Errorf("incomplete cached dependency graph; run `%s` while online: %w", hint, err)
 	}
 	return nil
 }

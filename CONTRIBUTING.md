@@ -10,4 +10,4 @@ Use the Go version in `go.mod` and the host tools from CI. Run the toolkit gate 
 scripts/check.sh
 ```
 
-For a gate change, include a small case that fails with the old behavior and passes with the fix. Battery changes belong with their curation record, extension recipe and regression probe. Keep product examples in adopter-owned files. The acceptance suite builds many disposable projects with the real CLI. It is slow and memory-hungry, so run it only by hand for a release that changes batteries or the gate. [Acceptance suite](tests/acceptance.py) · [Catalog](internal/catalog/batteries)
+For a gate change, include a small case that fails with the old behavior and passes with the fix. Battery changes belong with their curation record, extension recipe and regression probe. Keep product examples in adopter-owned files. Maintainers run the heavy acceptance suite by hand, outside the repository, before a release that changes batteries or the gate. [Catalog](internal/catalog/batteries)
