@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.9
+
+- Documentation and artwork only. The lockset stays at 2026.11.9.
+- New README with a recorded demo and the battery mascots.
+- `go install` no longer downloads the README artwork: `brand/` and `docs/readme/` are kept out of the module zip.
+
 ## 0.1.8
 
 - The generated gate now inherits the host’s `CI` setting. Projects created or updated on CI runners can regenerate their TypeScript contracts without pnpm prompting for a terminal. [Lockset 2026.11.9](internal/catalog/locksets/2026.11.9.json)

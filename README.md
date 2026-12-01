@@ -55,7 +55,7 @@ The default includes password auth, transactional mail and River jobs. `--core-o
 | What was exercised | What the repository records |
 | --- | --- |
 | Battery combinations | The 0.1.8 lockset carries forward the 0.1.7 matrix of **16 distinct selections**, from core alone to all 10 code batteries together. [Recorded matrix](internal/catalog/locksets/2026.11.9.json) |
-| Planted defects | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. [Acceptance harness](tests/acceptance.py) |
+| Planted defects | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. The 0.1.7 release ran this harness. It is heavy, runs only by hand, and is not part of CI. [Acceptance harness](tests/acceptance.py) |
 | Database compatibility | **PostgreSQL 18.7 and 19.0** both passed the River schema, pgvector distance and PostGIS intersection checks on Linux amd64. The current lockset ships 18.7. [Matrix and versions](docs/decisions/0002-postgres.md) |
 | Fresh agent | The project reports a pass after **three rounds**. Using only the generated guidance, the agent had to build workspace-scoped bookmark search, prove isolation for identical titles, and justify an off-catalog phone library. Evaluation combines the gate with a human review of the query and tests. [Task and evaluation](tests/validator.md) |
 
@@ -115,7 +115,7 @@ Wire handlers, workers and tools in `cmd/server/app.go`. Put domain code in `int
 
 ## 📌 Curation and lockset
 
-Each catalog entry explains the dependency’s role, license, maintenance evidence, alternatives and risks. An off-catalog choice uses five commit trailers to record the same decision. The lockset pins the Go toolchain, modules, tools and service images alongside the tested battery matrix and trusted gate hashes. The weekly refresh workflow gates each candidate before tagging it. [Example curation](internal/catalog/batteries/ai/curation.md) · [Skill and trailers](internal/catalog/core/.agents/skills/gobatt/SKILL.md) · [Refresh workflow](.github/workflows/refresh.yml)
+Each catalog entry explains the dependency’s role, license, maintenance evidence, alternatives and risks. An off-catalog choice uses five commit trailers to record the same decision. The lockset pins the Go toolchain, modules, tools and service images alongside the tested battery matrix and trusted gate hashes. A new lockset ships only with a gobatt release. [Example curation](internal/catalog/batteries/ai/curation.md) · [Skill and trailers](internal/catalog/core/.agents/skills/gobatt/SKILL.md)
 
 ## 🧭 Limits
 
