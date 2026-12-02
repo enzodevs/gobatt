@@ -1,7 +1,7 @@
 # gobatt — batteries for Go backends
 
-Status: draft v0.2 (2026-11-30), revised after an independent review (14 findings, all
-addressed).
+Status: §1–§12 describe v0.1 as shipped (2026-11-30). §13 records the v0.2 direction decided
+on 2026-12-01; where they disagree, §13 wins.
 
 ## 1. What and why
 
@@ -295,3 +295,62 @@ Versions are today's latest; the lockset is the source of truth after v0.1.
 
 ## 12. Open questions
 - Repo owner: resolved — published as `github.com/enzodevs/gobatt`.
+
+## 13. v0.2 direction (decided 2026-12-01)
+
+Settled in a design interview after v0.1.10. v0.2.0 breaks compatibility with v0.1 and ships
+no migration path. Spike evidence (DBOS vs River, Laravel Rust 0.1.3) stays in the untracked
+lab; this section records only the decisions.
+
+### Purpose
+- gobatt is the author's own tool, published as-is. CI stays minimal (gate on the gobatt
+  repo itself); the heavy acceptance suite is a manual study in the lab, cited in the README.
+- The core value is the **verified gate** for agent-written Go: Go ergonomics with
+  compiler-like guarantees. The form sits between an agent skill and a framework (like Loco).
+
+### What a battery is
+- A battery = library + the wiring to the core + the conventions the gate enforces. It may
+  ship a light example (one tool, one flow), never a finished product feature. Product
+  features become recipes.
+- New batteries arrive on demand, after studying the Rails, Laravel and Loco equivalents.
+- No code generators beyond sqlc and the OpenAPI types.
+- **Package admission:** a release in the last 12 months and an active maintainer;
+  permissive license; no essential feature behind a paid tier; Postgres-backed over a new
+  service. Recipes cite only packages that pass.
+- **Stdlib first:** if the stdlib plus a few hundred tested lines solves it, no package.
+  Exception: sessions, cryptography and OIDC keep mature packages.
+- **Postgres first:** prefer Postgres extensions and Postgres-backed libraries over new
+  services. Apache Tika is the accepted exception.
+
+### Catalog changes
+| Change | Detail |
+|---|---|
+| Dependency swaps | Drop `gofrs/uuid` (google/uuid `NewV7`), `standard-webhooks` (crypto/hmac), `caarlos0/env` (owned parser) and `pgvector-go` (owned codec), each with tests. `flags`, `http-client` and `money` recipes teach stdlib solutions. Cache recipe: stdlib first, otter only after measuring. `gocloud.dev` stays, flagged for review. |
+| `ai` lighter | Genkit Go: provider config, fake model, one example tool, one example flow, the AI SDK UI stream adapter and a minimal streaming agent endpoint. Generative-UI display tools and grounding become recipes. |
+| `chat` → recipe | Durable conversations, approvals, admission and daily turn limits move to a recipe. |
+| `rag` → `extract` + `vector` + `retrieval` | `extract`: Tika service + bounded client. `vector`: pgvector. `retrieval`: one gateway, `Retrieve(ctx, workspace, query, opts)` → sources with citations, with pluggable strategies (Postgres FTS, vector, hybrid via RRF in SQL), each also exposed as a Genkit tool. The app chooses. ParadeDB (AGPL, single-node community edition) is an optional strategy, never the default. |
+| `jobs` → DBOS | DBOS Transact Go replaces River and absorbs the `workflows` recipe: jobs, durable cron, global concurrency and rate limits, durable workflows. No dashboard. Agent approvals are rebuilt on DBOS workflows. |
+| New | API tokens as a light core template (prefix + random secret + hash, no library). Kamal deploy recipe. |
+| Waiting | Notifications, social OAuth (goth lacks a maintainer), subscriptions (no mature Go Cashier). |
+
+### Scaling and authorization
+- Every battery declares its multi-instance behaviour and ships a Postgres-based
+  horizontal exit: blobs require S3 with several instances; DBOS needs an explicit recovery
+  path for a permanently lost executor; realtime and cache invalidation use LISTEN/NOTIFY;
+  migrations run as a separate deploy step or under a lock. Multi-instance tests stay manual.
+- Core accepts an optional read-replica URL (two pgx pools). A PgBouncer recipe covers
+  transaction-mode caveats (LISTEN/NOTIFY, prepared statements). No sharding.
+- Rate limits: a Postgres counter on sensitive routes (login, recovery, model calls); per
+  process elsewhere.
+- **Declared authorization:** the core route helper requires, through generics, that every
+  input type implements `Authorize(ctx, session) error`. Public routes say so explicitly.
+  A route without an authorization decision does not compile.
+
+### Order of work
+1. Dependency swaps. 2. Lighter `ai` + stream adapter. 3. `extract` / `vector` /
+`retrieval`. 4. `chat` → recipe. 5. API tokens + Kamal recipe. 6. DBOS (`jobs`, approvals).
+7. Horizontal exits, read replica, global rate limit, declared authorization.
+Each step leaves `go test ./...`, the gobatt gate and a generated `--with` all project green.
+
+### Outside scope
+Re-evaluate Laravel Rust after its 1.0, including pairing it with rust-guardrails.
