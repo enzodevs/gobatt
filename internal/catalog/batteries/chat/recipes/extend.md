@@ -1,6 +1,6 @@
 # Build durable conversations on the ai agent
 
-The `ai` battery streams a stateless turn: `POST /api/agent` receives the client's messages, runs at most four tool steps and writes AI SDK UI message stream v1. Build a product chat on top of it only when users must reload, share or audit conversations.
+The `ai` battery streams a stateless turn: `POST /api/agent` receives the client's messages, runs up to 24 tool steps and writes AI SDK UI message stream v1. Build a product chat on top of it only when users must reload, share or audit conversations.
 
 ## Storage
 
@@ -14,10 +14,16 @@ Copy `ai.Agent.run` into an owned `internal/chat` handler. Load history from the
 
 Allow one active turn per conversation with a row lock or a `turns` table with a unique pending row. Count turns per workspace per UTC day in Postgres and refuse with 429 above the configured limit; read token usage from `resp.Usage` and store it per step.
 
-## Approvals
+## Autonomy
 
-A tool that writes must not run on the model's word. Register it as a tool that returns "approval required", store the proposed input as a pending approval row, stream `tool-approval-request`, and execute the write only from an authenticated decision endpoint, inside one transaction that also settles the approval. Use a durable workflow from the `jobs` battery when the decision may arrive after a restart.
+Agents act by default: every tool runs when the model calls it, as in coding agents' auto mode. Per-write approval trains users to click blindly and agents to stall. Use three layers:
+
+1. **Judgment.** One system-prompt rule: act on what the user asked and on reversible changes inside the workspace; before an irreversible effect outside it (sending to third parties, paying, deleting), say what you will do and wait for the reply, unless a standing instruction covers it.
+2. **Standing instructions.** Add `agent_notes(workspace_id, id, user_id, text, conversation_id, message_id, created_at, revoked_at)` and a `remember` tool. When the user says "from now on, do X without asking", the agent stores the user's words and source message. Load active notes into every turn's system prompt; asked why it acted, the agent quotes the note, date and source. Users list and revoke notes; revocation applies from the next turn.
+3. **Hard confirmation, only where the product or the law demands it** (a payment, a message to a third party). Stream `tool-approval-request`, store the proposed input as a pending row, and execute only from an authenticated decision endpoint in the transaction that settles the row; use a `jobs` workflow when the decision may arrive after a restart.
+
+The persisted message parts are the audit trail.
 
 ## Verification
 
-Test another workspace's conversation ID, a duplicate request ID, a second concurrent turn, the daily limit, an approval replay and a reload that matches the live stream. Run `gobatt check`.
+Test another workspace's conversation ID, a duplicate request ID, a second concurrent turn, the daily limit, a write tool that runs without confirmation, a standing instruction stored with its source message and then revoked, a hard-confirmation replay (when the product has one) and a reload that matches the live stream. Run `gobatt check`.

@@ -118,7 +118,7 @@ func (m *Models) generate(ctx context.Context, name string, history []*sdk.Messa
 	if m.config.Fake {
 		name = "local/fake"
 	} else {
-		opts = append(opts, sdk.WithConfig(&genai.GenerateContentConfig{MaxOutputTokens: 2048}))
+		opts = append(opts, sdk.WithConfig(&genai.GenerateContentConfig{MaxOutputTokens: 8192}))
 	}
 	resp, err := genkit.Generate(ctx, m.G, append(opts, sdk.WithModelName(name))...)
 	if err != nil {

@@ -16,8 +16,9 @@ import (
 )
 
 // Agent streams one stateless agent turn in the AI SDK UI message protocol.
-// The client (useChat) sends the conversation; nothing is stored. Durable
-// conversations, approvals and quotas are the `chat` recipe.
+// The client (useChat) sends the conversation; nothing is stored. Tools run
+// when the model calls them (autonomy by default). Durable conversations,
+// standing instructions and quotas are the `chat` recipe.
 type Agent struct {
 	Models *Models
 	Access tenancy.Scope
@@ -40,7 +41,10 @@ type (
 )
 
 const (
-	maxSteps    = 4
+	// maxSteps bounds one turn, not the agent's judgment: high enough for an
+	// agent that reads, writes and checks its work in a single turn.
+	maxSteps    = 24
+	turnTimeout = 5 * time.Minute
 	maxMessages = 64
 	maxText     = 32 << 10
 )
@@ -86,7 +90,7 @@ func (in agentRequest) history(system string) ([]*sdk.Message, error) {
 }
 
 func (a *Agent) Stream(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), turnTimeout)
 	defer cancel()
 	var in agentRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in); err != nil {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.6
+
+- Autonomy is the default for agents. Tools, writes included, run when the model calls them, as in coding agents' auto mode; the guidance no longer asks for a human approval on every write. The `chat` recipe replaces "Approvals" with "Autonomy": one judgment rule in the system prompt, standing instructions stored with the user's words and source message (listable, revocable, quoted when the agent explains an action), and hard confirmation only for the few effects a product or the law demands. The `mcp` recipe exposes the product's tools, reads and writes, behind bearer tokens and workspace membership, and leaves permission prompts to the client's mode.
+- The `ai` agent allows 24 tool steps per turn (was 4), a 5-minute turn (was 90 s) and 8,192 output tokens per step (was 2,048), so one turn can read, write and check its work. Projects with `ai` get the new limits on upgrade.
+- Lockset 2026.12.7; pins and core gate hashes are unchanged.
+
 ## 0.2.5
 
 - The lint configuration really drops `misspell` (0.2.4 shipped without the change). Lockset 2026.12.6 updates the trusted hashes of `.golangci.yml` and `.guardrails/golangci.yml`; pins are unchanged.
