@@ -32,7 +32,7 @@ func show(b catalog.Battery) (result, error) {
 	if err != nil {
 		return result{}, err
 	}
-	for _, m := range b.Modules {
+	for _, m := range slices.Concat(b.Modules, b.Escalations) {
 		d.Versions[m] = lock.Modules[m]
 	}
 	root := "batteries/" + b.Name
@@ -68,7 +68,11 @@ func show(b catalog.Battery) (result, error) {
 		lines = append(lines, "scaling: "+b.Scaling)
 	}
 	for _, module := range slices.Sorted(maps.Keys(d.Versions)) {
-		lines = append(lines, module+" "+d.Versions[module])
+		prefix := ""
+		if slices.Contains(b.Escalations, module) {
+			prefix = "escalation (curated, not drift): "
+		}
+		lines = append(lines, prefix+module+" "+d.Versions[module])
 	}
 	lines = append(lines, d.Recipes...)
 	lines = append(lines, d.Files...)

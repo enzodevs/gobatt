@@ -120,7 +120,7 @@ Wire handlers, jobs and tools in `cmd/server/app.go`, registering routes with `a
 
 ## 📌 Curation and lockset
 
-Each catalog entry explains the dependency’s role, license, maintenance evidence, alternatives and risks. An off-catalog choice uses five commit trailers to record the same decision. The lockset pins the Go toolchain, modules, tools and service images alongside the tested battery matrix and trusted gate hashes. A new lockset ships only with a gobatt release. [Example curation](internal/catalog/batteries/ai/curation.md) · [Skill and trailers](internal/catalog/core/.agents/skills/gobatt/SKILL.md)
+Each catalog entry explains the dependency’s role, license, maintenance evidence, alternatives and risks. Some recipe-only entries also name a curated escalation package (circuit breakers, decimal, rollouts, a contended cache), pinned for when the stdlib recipe stops fitting. An off-catalog choice uses five commit trailers to record the same decision. The lockset pins the Go toolchain, modules, tools and service images alongside the tested battery matrix and trusted gate hashes. A new lockset ships only with a gobatt release. [Example curation](internal/catalog/batteries/ai/curation.md) · [Skill and trailers](internal/catalog/core/.agents/skills/gobatt/SKILL.md)
 
 ## 🧭 Limits
 

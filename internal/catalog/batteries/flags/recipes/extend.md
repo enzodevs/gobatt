@@ -4,7 +4,7 @@ Start with the stdlib. A flag is a typed field on a battery or app `Config`, rea
 
 When a flag must change without a deploy or differ per workspace, add an app migration with a `feature_flags(workspace_id uuid NULL, name text, enabled bool, PRIMARY KEY …)` table and one sqlc query that prefers the workspace row over the global row. Read it per request, scoped by the session's workspace. Keep personal data out of flag rows.
 
-Add a package (OpenFeature, a hosted provider) only after percentage rollouts, audit history or a vendor dashboard are real requirements, and record the choice as off-catalog drift.
+When percentage rollouts, audit history or a vendor dashboard become real requirements, adopt the curated escalation `github.com/open-feature/go-sdk` at the lockset pin (`gobatt show flags`); it is not drift. A hosted provider package is off-catalog drift.
 
 ## Verification
 

@@ -6,3 +6,4 @@ summary = "Typed flags from the environment; Postgres table for per-workspace ro
 license = "BSD (Go stdlib)"
 requires = []
 modules = []
+escalations = ["github.com/open-feature/go-sdk"]

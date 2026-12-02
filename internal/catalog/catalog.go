@@ -16,8 +16,8 @@ import (
 
 const (
 	Module  = "github.com/enzodevs/gobatt"
-	Version = "0.2.0"
-	Current = "2026.12.1"
+	Version = "0.2.1"
+	Current = "2026.12.2"
 )
 
 type Battery struct {
@@ -34,6 +34,10 @@ type Battery struct {
 	Conflicts    []string `json:"conflicts,omitempty"`
 	// Scaling states the behaviour with several server instances and the horizontal exit.
 	Scaling string `json:"scaling,omitempty"`
+	// Escalations are the packages a recipe-only entry curates for when its
+	// stdlib recipe stops fitting; the lockset pins them and adopting one at
+	// that pin is not drift.
+	Escalations []string `json:"escalations,omitempty"`
 }
 type Lockset struct {
 	ID             string            `json:"id"`

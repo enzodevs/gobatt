@@ -6,3 +6,4 @@ summary = "int64 minor units + math/big.Rat at rounding boundaries"
 license = "BSD (Go stdlib)"
 requires = []
 modules = []
+escalations = ["github.com/shopspring/decimal"]

@@ -71,7 +71,7 @@ func TestBatteryBlocksPreserveAdjacentUserText(t *testing.T) {
 func TestManifestRecordsOffCatalogDrift(t *testing.T) {
 	dir := t.TempDir()
 	const base = "module example.test/app\n\ngo 1.27.4\n\nrequire example.test/curated v1.0.0\n"
-	const local = "module example.test/app\n\ngo 1.27.4\n\nrequire (\nexample.test/curated v1.2.0\nexample.test/extra v1.0.0\n)\nreplace example.test/extra => ./extra\n"
+	const local = "module example.test/app\n\ngo 1.27.4\n\nrequire (\nexample.test/curated v1.2.0\nexample.test/extra v1.0.0\ngithub.com/shopspring/decimal v1.6.0\ngithub.com/failsafe-go/failsafe-go v0.9.7\n)\nreplace example.test/extra => ./extra\n"
 	if err := write(dir, ".gobatt/base/go.mod", []byte(base)); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,8 @@ func TestManifestRecordsOffCatalogDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"untested drift: example.test/curated v1.2.0 (base v1.0.0)", "untested drift: example.test/extra v1.0.0 (base )", "untested drift: replace example.test/extra with ./extra "}
+	// decimal is a curated escalation at its pin; failsafe-go is one off its pin.
+	want := []string{"untested drift: example.test/curated v1.2.0 (base v1.0.0)", "untested drift: example.test/extra v1.0.0 (base )", "untested drift: github.com/failsafe-go/failsafe-go v0.9.7 (base v0.9.8)", "untested drift: replace example.test/extra with ./extra "}
 	if !slices.Equal(recorded.Drift, want) {
 		t.Fatal(recorded.Drift)
 	}

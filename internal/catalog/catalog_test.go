@@ -61,10 +61,13 @@ func TestRecipeInventory(t *testing.T) {
 		if _, err := Files.ReadFile("batteries/" + b.Name + "/curation.md"); err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range b.Modules {
+		for _, m := range slices.Concat(b.Modules, b.Escalations) {
 			if lock.Modules[m] == "" {
 				t.Fatalf("%s missing pin for %s", b.Name, m)
 			}
+		}
+		if len(b.Escalations) > 0 && b.Kind != "recipe-only" {
+			t.Fatalf("%s: only recipe-only entries declare escalations", b.Name)
 		}
 		switch b.Kind {
 		case "code":

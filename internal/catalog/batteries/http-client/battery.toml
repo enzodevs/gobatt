@@ -6,3 +6,4 @@ summary = "stdlib net/http with deadlines and a bounded retry loop"
 license = "BSD (Go stdlib)"
 requires = []
 modules = []
+escalations = ["github.com/failsafe-go/failsafe-go"]

@@ -161,6 +161,21 @@ func drift(dir string, m Manifest) ([]string, error) {
 	for _, r := range base.Require {
 		expected[r.Mod.Path] = r.Mod.Version
 	}
+	// A recipe's curated escalation at its lockset pin is an approved
+	// dependency, not off-catalog drift.
+	entries, err := catalog.ListFor(m.Lockset)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range entries {
+		for _, e := range b.Escalations {
+			if pin, ok := lock.Modules[e]; ok {
+				if _, inBase := expected[e]; !inBase {
+					expected[e] = pin
+				}
+			}
+		}
+	}
 	var diffs []string
 	for _, r := range current.Require {
 		v, ok := expected[r.Mod.Path]

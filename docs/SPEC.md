@@ -156,7 +156,9 @@ Guarantees live in shipped code + shipped tests. Example `chat`: a failed tool s
 with `output-error`; stored parts reproduce the live UI after reload — verified in Go against
 **golden streams** produced by the `ai-chat-ui` reducer and versioned in the lockset;
 display-tool props validated server-side. Recipes teach extension only.
-*Recipe-only* catalog entries have `recipes/` and lockset pins but no `files/`.
+*Recipe-only* catalog entries have `recipes/` and lockset pins but no `files/`. One may name
+`escalations`: packages curated for when its stdlib recipe stops fitting, pinned in the
+lockset; adopting one at its pin is not drift.
 
 ## 5. Catalog
 See §10. `requires` is a DAG; `add` installs requirements first; `conflicts` blocks.

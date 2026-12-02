@@ -13,7 +13,7 @@ for attempt := range 3 {
 }
 ```
 
-Add a resilience package (circuit breakers, hedging) only after measuring a need, and record it as off-catalog drift.
+When a measured need calls for circuit breakers, bulkheads or hedging, adopt the curated escalation `github.com/failsafe-go/failsafe-go` at the lockset pin (`gobatt show http-client`); it is not drift.
 
 ## Verification
 

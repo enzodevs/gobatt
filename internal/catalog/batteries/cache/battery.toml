@@ -6,3 +6,4 @@ summary = "stdlib bounded TTL map; Postgres LISTEN/NOTIFY for cross-instance inv
 license = "BSD (Go stdlib)"
 requires = []
 modules = []
+escalations = ["github.com/maypok86/otter/v2"]

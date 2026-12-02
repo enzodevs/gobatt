@@ -8,7 +8,7 @@ metadata:
 Run `gobatt list` to find a capability and its installation status. Use `gobatt show <battery>` for versions, files and recipe paths.
 
 - For a code battery, run `gobatt add <battery>` if needed. Use the extension hooks in its project recipe in `.agents/skills/gobatt/recipes/<battery>/`.
-- For a recipe-only entry, follow the recipe directly.
+- For a recipe-only entry, follow the recipe directly. When the recipe names a curated escalation package, add it at the version `gobatt show` prints; it needs no trailers and is not drift.
 - For an off-catalog dependency, end its commit message with a blank line and these five trailers. Replace the prompts with evidence. Run `gobatt doctor` to inspect untested drift.
 
 ```text

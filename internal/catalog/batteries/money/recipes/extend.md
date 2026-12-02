@@ -6,7 +6,7 @@ Parse rates and user-entered decimals with `new(big.Rat).SetString("12.345")`, w
 
 Allocate a total across N parts (splits, refunds, taxes) with the largest-remainder method: floor every share, then hand the leftover minor units to the largest remainders in a deterministic order (ties by index). The shares always sum to the total.
 
-Add a decimal package only if arithmetic across many call sites becomes unreadable, and record it as off-catalog drift.
+If arithmetic across many call sites becomes unreadable, adopt the curated escalation `github.com/shopspring/decimal` at the lockset pin (`gobatt show money`); it is not drift.
 
 ## Verification
 
