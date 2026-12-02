@@ -1,10 +1,11 @@
 package project
 
 import (
-	"github.com/enzodevs/gobatt/internal/catalog"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/enzodevs/gobatt/internal/catalog"
 )
 
 func TestDoctorAndCheckReportMisplacedProductSQL(t *testing.T) {
