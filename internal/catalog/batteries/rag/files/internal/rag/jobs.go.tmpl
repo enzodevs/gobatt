@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pgvector/pgvector-go"
 	"github.com/riverqueue/river"
 	"gocloud.dev/blob"
 )
@@ -148,7 +147,7 @@ func (s *Service) index(ctx context.Context, a Args, key string, claim uuid.UUID
 			return e
 		}
 		for i, span := range spans {
-			if _, e := tx.Exec(ctx, "INSERT INTO chunks(workspace_id,document_id,revision,position,location,start_byte,end_byte,body,embedding) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", a.Workspace, a.Document, a.Revision, i, span.Location, span.Start, span.End, span.Text, pgvector.NewHalfVector(vectors[i])); e != nil {
+			if _, e := tx.Exec(ctx, "INSERT INTO chunks(workspace_id,document_id,revision,position,location,start_byte,end_byte,body,embedding) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", a.Workspace, a.Document, a.Revision, i, span.Location, span.Start, span.End, span.Text, HalfVec(vectors[i])); e != nil {
 				return fmt.Errorf("insert chunk: %w", e)
 			}
 		}
@@ -174,7 +173,7 @@ func (s *Service) Search(ctx context.Context, workspace uuid.UUID, query string)
 		if mismatch {
 			return errReindex
 		}
-		rows, e := tx.Query(ctx, scopedSearch, workspace, pgvector.NewHalfVector(v[0]))
+		rows, e := tx.Query(ctx, scopedSearch, workspace, HalfVec(v[0]))
 		if e != nil {
 			return e
 		}

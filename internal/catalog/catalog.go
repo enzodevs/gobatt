@@ -16,8 +16,8 @@ import (
 
 const (
 	Module  = "github.com/enzodevs/gobatt"
-	Version = "0.1.10"
-	Current = "2026.11.9"
+	Version = "0.2.0"
+	Current = "2026.12.1"
 )
 
 type Battery struct {

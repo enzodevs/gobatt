@@ -1,8 +1,8 @@
-# Curation review, 2026-11-30
+# Curation review, 2026-12-01
 
-## 8. Cache — ADOPT · optional local cache battery
+## 8. Cache — ADOPT · optional local cache recipe
 
-**Start Postgres-only**: index the authoritative query first. For repeated expensive reads with tolerable staleness, adopt **Otter v2** with bounded capacity, TTL and workspace-scoped keys. A local cache is not a session or revocation store.
-- **Evidence:** [`github.com/maypok86/otter/v2` v2.4.0](https://proxy.golang.org/github.com/maypok86/otter/v2/@v/v2.4.0.info) (2026-10-19; Go ≥1.24.0). [Apache-2.0; 2,715 stars; last commit 2026-11-25](https://github.com/maypok86/otter); [issues 3 open / 0 closed](https://github.com/maypok86/otter/issues). OSV 0; [Scorecard 5.2](https://api.securityscorecards.dev/projects/github.com/maypok86/otter).
-- [valkey-go](https://github.com/valkey-io/valkey-go) / [rueidis](https://github.com/redis/rueidis): shared cache when replicas need shared invalidation; otherwise an extra network hop and operated service. A plain map is enough for immutable startup data, not bounded concurrent eviction.
-- Risk: per-process memory multiplies with replicas; tenant permissions must not outlive revocation.
+**Start Postgres-only**: index the authoritative query first. When a cache pays off, an owned bounded TTL map with workspace-scoped keys covers one process; Postgres `LISTEN/NOTIFY` invalidates across instances.
+- **Why no package by default:** [Otter v2](https://github.com/maypok86/otter) (Apache-2.0) earns its place under measured contention or hit-ratio problems, not before. Valkey/Redis add an operated service for something Postgres already signals.
+- Upgrade path: adopt Otter after profiling; record it as drift.
+- Risk: per-process memory multiplies with replicas; tenant permissions must not outlive revocation; a missed notification is bounded only by the TTL.

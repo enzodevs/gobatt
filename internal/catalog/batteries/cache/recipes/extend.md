@@ -1,14 +1,11 @@
 # Cache an expensive read
 
-Use Otter for a bounded in-process cache. Include workspace and visibility in each key. Set a TTL and invalidate after the write commits. Add Valkey only when replicas need a shared invalidation signal.
+Measure first: most reads are fast enough from Postgres. When a cache pays off, start with a small owned type: a `map` guarded by a `sync.Mutex`, entries with an expiry time, and a size bound that evicts the oldest entry. Include the workspace and visibility in every key. Set a TTL and invalidate after the write commits, never before.
 
-## Lockset dependencies
+With several instances, invalidate across processes with Postgres `LISTEN/NOTIFY`: the writer runs `pg_notify('cache', key)` in the same transaction, and each process holds one dedicated connection (not through PgBouncer transaction mode) that listens and deletes the key. Keep the TTL as the bound on staleness if a notification is missed.
 
-```sh
-go get github.com/maypok86/otter/v2@v2.4.0
-go get github.com/valkey-io/valkey-go@v1.0.80
-```
+Reach for Otter only after profiling shows lock contention or a poor hit ratio, and record it as off-catalog drift. Do not add Redis or Valkey for invalidation alone.
 
 ## Verification
 
-Request the same object ID in two workspaces. Update one object and check eviction and bounded stale reads. Run `gobatt check`.
+Request the same object ID in two workspaces. Update one object and check eviction, the TTL bound on stale reads, and that a second process drops the key after the notification. Run `gobatt check`.

@@ -1,13 +1,13 @@
 # Record a monetary amount
 
-Store settled values as integer minor units with an explicit currency. Parse rates from decimal strings. Specify rounding and the currency scale at the settlement boundary. Carry any allocation remainder deterministically.
+Store settled values as `int64` minor units plus an ISO 4217 currency code; keep the currency's scale (0, 2 or 3) in one table in code. Never use `float64` for money.
 
-## Lockset dependencies
+Parse rates and user-entered decimals with `new(big.Rat).SetString("12.345")`, which is exact. Multiply in `big.Rat` and round once, at the settlement boundary, with an explicitly named rule (half-even or half-up) written as a small tested function. Reject values that overflow `int64`.
 
-```sh
-go get github.com/shopspring/decimal@v1.6.0
-```
+Allocate a total across N parts (splits, refunds, taxes) with the largest-remainder method: floor every share, then hand the leftover minor units to the largest remainders in a deterministic order (ties by index). The shares always sum to the total.
+
+Add a decimal package only if arithmetic across many call sites becomes unreadable, and record it as off-catalog drift.
 
 ## Verification
 
-Cover zero and three decimal currencies, halfway values and an allocation whose rounded shares must sum to the total. Run `gobatt check`.
+Cover zero- and three-decimal currencies, halfway values under the chosen rule, overflow, and an allocation whose rounded shares sum to the total. Run `gobatt check`.

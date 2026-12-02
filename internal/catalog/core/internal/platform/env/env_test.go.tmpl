@@ -1,0 +1,31 @@
+package env
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDefaultsAndValues(t *testing.T) {
+	r := From(map[string]string{"N": " 7 ", "B": "true", "D": "90s", "L": "a, ,b", "S": "  "})
+	if r.Int("N", 1) != 7 || !r.Bool("B", false) || r.Duration("D", 0) != 90*time.Second {
+		t.Fatal("parsed values")
+	}
+	if !slices.Equal(r.List("L", nil), []string{"a", "b"}) || !slices.Equal(r.List("X", []string{"d"}), []string{"d"}) {
+		t.Fatal("list")
+	}
+	if r.String("S", "def") != "def" || r.Int("missing", 4) != 4 || r.Err() != nil {
+		t.Fatal("empty and unset take the default")
+	}
+}
+
+func TestErrorsNameEveryVariableWithoutValues(t *testing.T) {
+	r := From(map[string]string{"PORT": "secret-ish"})
+	r.Int("PORT", 1)
+	r.Required("DATABASE_URL")
+	err := r.Err()
+	if err == nil || !strings.Contains(err.Error(), "PORT is malformed") || !strings.Contains(err.Error(), "DATABASE_URL is required") || strings.Contains(err.Error(), "secret-ish") {
+		t.Fatal(err)
+	}
+}

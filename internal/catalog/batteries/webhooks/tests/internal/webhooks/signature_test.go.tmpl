@@ -1,0 +1,46 @@
+package webhooks
+
+import (
+	"encoding/base64"
+	"net/http"
+	"strconv"
+	"testing"
+	"time"
+)
+
+// The known-answer vector from the Standard Webhooks reference libraries.
+func TestStandardWebhooksVector(t *testing.T) {
+	key, err := base64.StdEncoding.DecodeString("MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := (&Signer{key: key}).Sign("msg_p5jXN8AQM9LWM0D4loKWxJek", time.Unix(1614265330, 0), []byte(`{"test": 2432232314}`))
+	if got != "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=" {
+		t.Fatal(got)
+	}
+}
+
+func TestVerifyRejectsTamperingAndReplay(t *testing.T) {
+	s, err := signingKey("whsec_ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQ=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	body := []byte(`{"type":"a"}`)
+	h := http.Header{}
+	h.Set(HeaderID, "evt_1")
+	h.Set(HeaderTimestamp, strconv.FormatInt(now.Unix(), 10))
+	h.Set(HeaderSignature, "v1,bogus "+s.Sign("evt_1", now, body))
+	if err := s.Verify(body, h, now); err != nil {
+		t.Fatal("rotated signature list must verify:", err)
+	}
+	if s.Verify([]byte(`{"type":"b"}`), h, now) == nil {
+		t.Fatal("tampered body verified")
+	}
+	if s.Verify(body, h, now.Add(6*time.Minute)) == nil || s.Verify(body, h, now.Add(-6*time.Minute)) == nil {
+		t.Fatal("timestamp outside tolerance verified")
+	}
+	if _, err := signingKey("whsec_c2hvcnQ="); err == nil {
+		t.Fatal("short key accepted")
+	}
+}

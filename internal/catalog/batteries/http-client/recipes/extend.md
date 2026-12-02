@@ -1,13 +1,20 @@
 # Bound an outbound integration
 
-Set a context deadline for the whole operation. Retry only replayable operations on transient failures with bounded attempts, backoff and jitter. Keep provider idempotency keys stable and avoid stacking SDK and application retries.
+Use one `*http.Client` per provider, built at boot with `Timeout` and a `Transport` cloned from `http.DefaultTransport`. Every call takes the request `ctx` and a deadline for the whole operation, retries included.
 
-## Lockset dependencies
+Retry only replayable requests (GET, or POST with a stable provider idempotency key) on transport errors, 429 and 5xx. Use a small loop: at most 3 attempts, exponential backoff with full jitter from `math/rand/v2`, honour `Retry-After` up to the remaining deadline, stop on `ctx.Done()`. Drain and close each response body before retrying. Do not stack this loop on an SDK that already retries.
 
-```sh
-go get github.com/failsafe-go/failsafe-go@v0.9.8
+```go
+for attempt := range 3 {
+	resp, err = client.Do(req.Clone(ctx)) // body via GetBody for replays
+	if !retryable(resp, err) || attempt == 2 { break }
+	drain(resp)
+	select { case <-ctx.Done(): return ctx.Err(); case <-time.After(backoff(attempt, resp)): }
+}
 ```
+
+Add a resilience package (circuit breakers, hedging) only after measuring a need, and record it as off-catalog drift.
 
 ## Verification
 
-Return a transient failure followed by success from a test server. Verify the retry budget, cancellation, and single effect. Run `gobatt check`.
+An `httptest.Server` returns a transient failure and then success: assert the attempt count, a single side effect, no retry of a non-idempotent call, and prompt return on cancellation. Run `gobatt check`.

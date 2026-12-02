@@ -42,7 +42,7 @@ func validateMigrationIDs(files fs.FS) error {
 	return nil
 }
 
-// Migrate bootstraps the extension before any connection requests vector codecs.
+// Migrate applies every owner's migrations in dependency order, then the app's.
 func Migrate(ctx context.Context, url string) (err error) {
 	if err := validateMigrationIDs(migrations.Files); err != nil {
 		return err
@@ -96,7 +96,6 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse database configuration: %w", err)
 	}
-	@@dbopen@@
 	p, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open pool: %w", err)

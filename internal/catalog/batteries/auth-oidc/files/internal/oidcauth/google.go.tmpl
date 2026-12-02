@@ -15,7 +15,7 @@ import (
 
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
-	"github.com/caarlos0/env/v11"
+	"example.com/stack/internal/platform/env"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -24,10 +24,10 @@ import (
 
 type Service struct{ *auth.Service }
 type Config struct {
-	Issuer       string `env:"OIDC_ISSUER" envDefault:"https://accounts.google.com"`
-	Slug         string `env:"OIDC_SLUG" envDefault:"google"`
-	ClientID     string `env:"OIDC_CLIENT_ID"`
-	ClientSecret string `env:"OIDC_CLIENT_SECRET"`
+	Issuer       string
+	Slug         string
+	ClientID     string
+	ClientSecret string
 	PublicURL    string
 }
 
@@ -54,9 +54,12 @@ func (c Config) validate() error {
 }
 
 func Load() (Config, error) {
-	c, err := env.ParseAs[Config]()
-	if err != nil {
-		return Config{}, errors.New("invalid OIDC configuration")
+	r := env.New()
+	c := Config{
+		Issuer:       r.String("OIDC_ISSUER", "https://accounts.google.com"),
+		Slug:         r.String("OIDC_SLUG", "google"),
+		ClientID:     r.String("OIDC_CLIENT_ID", ""),
+		ClientSecret: r.String("OIDC_CLIENT_SECRET", ""),
 	}
 	if c.Issuer == "https://accounts.google.com" && c.Slug == "google" && c.ClientID == "" && c.ClientSecret == "" {
 		c.ClientID = os.Getenv("GOOGLE_CLIENT_ID")

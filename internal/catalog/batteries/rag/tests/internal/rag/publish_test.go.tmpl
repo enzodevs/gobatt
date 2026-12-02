@@ -14,7 +14,6 @@ import (
 	"example.com/stack/internal/platform/blob"
 
 	"github.com/google/uuid"
-	"github.com/pgvector/pgvector-go"
 	"github.com/riverqueue/river"
 )
 
@@ -119,7 +118,7 @@ func TestSkewedRecall(t *testing.T) {
 		if _, e := database.Exec(ctx, "UPDATE documents SET status='ready',embedding_model=$3,embedding_dimensions=$4 WHERE workspace_id=$1 AND id=$2", w.ID, d.ID, models.EmbeddingModel(), ai.Dimensions); e != nil {
 			t.Fatal(e)
 		}
-		if _, e := database.Exec(ctx, "INSERT INTO chunks SELECT $1::uuid,$2::uuid,1,n,'section',0,1,'x',$3::halfvec FROM generate_series(1,$4::int)n", w.ID, d.ID, pgvector.NewHalfVector(v), count); e != nil {
+		if _, e := database.Exec(ctx, "INSERT INTO chunks SELECT $1::uuid,$2::uuid,1,n,'section',0,1,'x',$3::halfvec FROM generate_series(1,$4::int)n", w.ID, d.ID, HalfVec(v), count); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -134,7 +133,7 @@ func TestSkewedRecall(t *testing.T) {
 		}
 	}
 	var plan json.RawMessage
-	if e := database.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+scopedSearch, scope, pgvector.NewHalfVector(vs[0])).Scan(&plan); e != nil {
+	if e := database.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+scopedSearch, scope, HalfVec(vs[0])).Scan(&plan); e != nil {
 		t.Fatal(e)
 	}
 	if !strings.Contains(string(plan), "CTE Scan") || strings.Contains(string(plan), "chunks_cosine") {

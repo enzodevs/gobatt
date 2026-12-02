@@ -5,7 +5,7 @@ import (
 	"errors"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
-	"github.com/caarlos0/env/v11"
+	"example.com/stack/internal/platform/env"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,9 +22,9 @@ import (
 var errInvalidEvent = errors.New("invalid event")
 
 type Config struct {
-	APIKey    string `env:"STRIPE_API_KEY"`
-	Secret    string `env:"STRIPE_WEBHOOK_SECRET"`
-	Workspace string `env:"STRIPE_WORKSPACE_ID"`
+	APIKey    string
+	Secret    string
+	Workspace string
 }
 type EventHandler func(context.Context, pgx.Tx, sqlc.StripeEvent) error
 
@@ -76,10 +76,8 @@ func New(pool *pgxpool.Pool, jobService *jobs.Service) (*Service, error) {
 	return NewWithOptions(pool, jobService, Options{})
 }
 func NewWithOptions(pool *pgxpool.Pool, jobService *jobs.Service, options Options) (*Service, error) {
-	cfg, err := env.ParseAs[Config]()
-	if err != nil {
-		return nil, errors.New("invalid payments configuration")
-	}
+	r := env.New()
+	cfg := Config{APIKey: r.String("STRIPE_API_KEY", ""), Secret: r.String("STRIPE_WEBHOOK_SECRET", ""), Workspace: r.String("STRIPE_WORKSPACE_ID", "")}
 	if options.Workspace == nil && (cfg.Secret == "") != (cfg.Workspace == "") {
 		return nil, errors.New("configure both signing secret and workspace")
 	}

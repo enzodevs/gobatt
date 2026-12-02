@@ -1,0 +1,66 @@
+package webhooks
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Standard Webhooks headers (https://www.standardwebhooks.com, symmetric v1).
+const (
+	HeaderID        = "webhook-id"
+	HeaderTimestamp = "webhook-timestamp"
+	HeaderSignature = "webhook-signature"
+)
+
+// tolerance bounds replay of a captured request.
+const tolerance = 5 * time.Minute
+
+// Signer signs and verifies v1 HMAC-SHA256 webhook signatures.
+type Signer struct{ key []byte }
+
+// signingKey decodes a whsec_ secret; shorter keys are refused.
+func signingKey(encoded string) (*Signer, error) {
+	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(encoded, "whsec_"))
+	if err != nil || len(key) < 32 {
+		return nil, errors.New("webhook key must contain at least 32 decoded bytes")
+	}
+	return &Signer{key: key}, nil
+}
+
+// Sign returns the webhook-signature header value for one message.
+func (s *Signer) Sign(id string, at time.Time, body []byte) string {
+	mac := hmac.New(sha256.New, s.key)
+	mac.Write([]byte(id + "." + strconv.FormatInt(at.Unix(), 10) + "."))
+	mac.Write(body)
+	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// Verify checks the original body against any v1 signature in the header
+// and refuses timestamps outside the tolerance window.
+func (s *Signer) Verify(body []byte, h http.Header, now time.Time) error {
+	id, sigs, raw := h.Get(HeaderID), h.Get(HeaderSignature), h.Get(HeaderTimestamp)
+	if id == "" || sigs == "" || raw == "" {
+		return errors.New("missing webhook signature headers")
+	}
+	unix, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return errors.New("invalid webhook timestamp")
+	}
+	at := time.Unix(unix, 0)
+	if now.Sub(at) > tolerance || at.Sub(now) > tolerance {
+		return errors.New("webhook timestamp outside tolerance")
+	}
+	want := []byte(s.Sign(id, at, body))
+	for sig := range strings.FieldsSeq(sigs) {
+		if hmac.Equal([]byte(sig), want) {
+			return nil
+		}
+	}
+	return errors.New("no matching webhook signature")
+}

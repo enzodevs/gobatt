@@ -2,27 +2,25 @@ package webhooks
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
-	"github.com/caarlos0/env/v11"
+	"example.com/stack/internal/platform/env"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	standard "github.com/standard-webhooks/standard-webhooks/libraries/go"
 	"io"
 	"net/http"
-	"strings"
+	"time"
 )
 
 type Config struct {
-	Secret         string `env:"WEBHOOK_SECRET"`
-	Workspace      string `env:"WEBHOOK_WORKSPACE_ID"`
-	DeliveryURL    string `env:"WEBHOOK_DELIVERY_URL"`
-	DeliverySecret string `env:"WEBHOOK_DELIVERY_SECRET"`
+	Secret         string
+	Workspace      string
+	DeliveryURL    string
+	DeliverySecret string
 }
 type Endpoint struct {
 	Workspace uuid.UUID
@@ -53,8 +51,8 @@ type Service struct {
 	jobs      *jobs.Service
 	cfg       Config
 	workspace uuid.UUID
-	verifier  *standard.Webhook
-	outbound  *standard.Webhook
+	verifier  *Signer
+	outbound  *Signer
 	client    *http.Client
 }
 type EventArgs struct {
@@ -89,21 +87,12 @@ func (w *EventWorker) Work(ctx context.Context, j *river.Job[EventArgs]) error {
 		return err
 	})
 }
-func signingKey(encoded string) (*standard.Webhook, error) {
-	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(encoded, "whsec_"))
-	if err != nil || len(key) < 32 {
-		return nil, errors.New("webhook key must contain at least 32 decoded bytes")
-	}
-	return standard.NewWebhookRaw(key)
-}
 func New(pool *pgxpool.Pool, jobService *jobs.Service) (*Service, error) {
 	return NewWithOptions(pool, jobService, Options{})
 }
 func NewWithOptions(pool *pgxpool.Pool, jobService *jobs.Service, options Options) (*Service, error) {
-	cfg, err := env.ParseAs[Config]()
-	if err != nil {
-		return nil, errors.New("invalid webhooks configuration")
-	}
+	r := env.New()
+	cfg := Config{Secret: r.String("WEBHOOK_SECRET", ""), Workspace: r.String("WEBHOOK_WORKSPACE_ID", ""), DeliveryURL: r.String("WEBHOOK_DELIVERY_URL", ""), DeliverySecret: r.String("WEBHOOK_DELIVERY_SECRET", "")}
 	if options.Endpoint == nil && (cfg.Secret == "") != (cfg.Workspace == "") {
 		return nil, errors.New("configure both signing secret and workspace")
 	}
@@ -130,8 +119,8 @@ func NewWithOptions(pool *pgxpool.Pool, jobService *jobs.Service, options Option
 	jobs.AddWorker(jobService, &EventWorker{pool: pool, handle: options.Handle})
 	return s, nil
 }
-func verify(verifier *standard.Webhook, body []byte, r *http.Request) (string, string, error) {
-	if err := verifier.Verify(body, r.Header); err != nil {
+func verify(verifier *Signer, body []byte, r *http.Request) (string, string, error) {
+	if err := verifier.Verify(body, r.Header, time.Now()); err != nil {
 		return "", "", err
 	}
 	var event struct {
@@ -140,7 +129,7 @@ func verify(verifier *standard.Webhook, body []byte, r *http.Request) (string, s
 	if err := json.Unmarshal(body, &event); err != nil {
 		return "", "", err
 	}
-	return r.Header.Get(standard.HeaderWebhookID), event.Type, nil
+	return r.Header.Get(HeaderID), event.Type, nil
 }
 func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 	workspace, verifier := s.workspace, s.verifier

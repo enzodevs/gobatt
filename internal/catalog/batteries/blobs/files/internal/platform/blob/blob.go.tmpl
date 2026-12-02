@@ -3,7 +3,8 @@ package blob
 import (
 	"context"
 	"fmt"
-	"github.com/caarlos0/env/v11"
+
+	"example.com/stack/internal/platform/env"
 
 	"gocloud.dev/blob"
 	_ "gocloud.dev/blob/fileblob" // Register the local filesystem bucket URL scheme.
@@ -18,14 +19,9 @@ func Open(ctx context.Context, url string) (*blob.Bucket, error) {
 	return b, nil
 }
 
-type Config struct {
-	URL string `env:"BLOB_URL" envDefault:"file://./.var/blobs?create_dir=true&dir_file_mode=0700"`
-}
+// DefaultURL keeps local blobs in the project, private to the developer.
+const DefaultURL = "file://./.var/blobs?create_dir=true&dir_file_mode=0700"
 
 func New(ctx context.Context) (*blob.Bucket, error) {
-	c, err := env.ParseAs[Config]()
-	if err != nil {
-		return nil, err
-	}
-	return Open(ctx, c.URL)
+	return Open(ctx, env.New().String("BLOB_URL", DefaultURL))
 }

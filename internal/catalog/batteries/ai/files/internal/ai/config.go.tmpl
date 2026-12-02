@@ -2,30 +2,41 @@ package ai
 
 import (
 	"errors"
-	"github.com/caarlos0/env/v11"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
+
+	"example.com/stack/internal/platform/env"
 )
 
 var validEmbedder = regexp.MustCompile(`^googleai/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 type Config struct {
-	EmbeddingModel string   `env:"AI_EMBEDDING_MODEL" envDefault:"googleai/gemini-embedding-2"`
-	Reflection     bool     `env:"GENKIT_REFLECTION_ENABLED"`
-	GenkitEnv      string   `env:"GENKIT_ENV"`
-	Fake           bool     `env:"AI_FAKE"`
-	Model          string   `env:"CHAT_MODEL" envDefault:"googleai/gemini-3.5-flash"`
-	Models         []string `env:"CHAT_MODELS" envDefault:"googleai/gemini-3.5-flash"`
-	Key            string   `env:"GEMINI_API_KEY"`
-	KeyFile        string   `env:"GEMINI_API_KEY_FILE"`
+	EmbeddingModel string
+	Reflection     bool
+	GenkitEnv      string
+	Fake           bool
+	Model          string
+	Models         []string
+	Key            string
+	KeyFile        string
 }
 
 func Load() (Config, error) {
-	c, err := env.ParseAs[Config]()
-	if err != nil {
-		return Config{}, errors.New("missing or invalid environment configuration")
+	r := env.New()
+	c := Config{
+		EmbeddingModel: r.String("AI_EMBEDDING_MODEL", "googleai/gemini-embedding-2"),
+		Reflection:     r.Bool("GENKIT_REFLECTION_ENABLED", false),
+		GenkitEnv:      r.String("GENKIT_ENV", ""),
+		Fake:           r.Bool("AI_FAKE", false),
+		Model:          r.String("CHAT_MODEL", "googleai/gemini-3.5-flash"),
+		Models:         r.List("CHAT_MODELS", []string{"googleai/gemini-3.5-flash"}),
+		Key:            r.String("GEMINI_API_KEY", ""),
+		KeyFile:        r.String("GEMINI_API_KEY_FILE", ""),
+	}
+	if err := r.Err(); err != nil {
+		return Config{}, err
 	}
 	if !validEmbedder.MatchString(c.EmbeddingModel) {
 		return Config{}, errors.New("AI_EMBEDDING_MODEL requires a googleai model name")

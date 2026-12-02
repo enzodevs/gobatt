@@ -51,7 +51,7 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 		"lint": lock.Modules["github.com/golangci/golangci-lint/v2"], "sqlc": lock.Modules["github.com/sqlc-dev/sqlc"], "vuln": lock.Modules["golang.org/x/vuln"], "nilaway": lock.Modules["go.uber.org/nilaway"],
 		"tika": lock.Images["tika"], "proxy": lock.Images["tika-ingress"], "app": strconv.Quote(app), "postgres": lock.Images["postgres"],
 	}
-	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/caarlos0/env/v11 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/gofrs/uuid/v5 github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
+	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
 	names := []string{"core"}
 	entries, err := listFiles(source)
 	if err != nil {

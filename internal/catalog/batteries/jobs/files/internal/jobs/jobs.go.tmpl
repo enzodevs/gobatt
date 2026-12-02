@@ -2,7 +2,8 @@ package jobs
 
 import (
 	"errors"
-	"github.com/caarlos0/env/v11"
+
+	"example.com/stack/internal/platform/env"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
@@ -11,8 +12,8 @@ import (
 )
 
 type Config struct {
-	Concurrency int  `env:"JOB_CONCURRENCY" envDefault:"4"`
-	Enabled     bool `env:"WORKER_IN_SERVER" envDefault:"true"`
+	Concurrency int
+	Enabled     bool
 }
 type Service struct {
 	Client     *river.Client[pgx.Tx]
@@ -22,8 +23,9 @@ type Service struct {
 }
 
 func Load() (Config, error) {
-	cfg, err := env.ParseAs[Config]()
-	if err != nil || cfg.Concurrency < 1 || cfg.Concurrency > river.QueueNumWorkersMax {
+	r := env.New()
+	cfg := Config{Concurrency: r.Int("JOB_CONCURRENCY", 4), Enabled: r.Bool("WORKER_IN_SERVER", true)}
+	if r.Err() != nil || cfg.Concurrency < 1 || cfg.Concurrency > river.QueueNumWorkersMax {
 		return Config{}, errors.New("invalid worker settings")
 	}
 	return cfg, nil

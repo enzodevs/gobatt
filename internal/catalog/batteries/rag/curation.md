@@ -2,10 +2,8 @@
 
 ## 3. Vector search — ADOPT · retrieval battery
 
-Use **pgvector + pgvector-go**, including the separate pgx codec registered on each pool connection. Keep tenant filters in SQL. For the inherited 3,072-dimensional embeddings, `halfvec(3072)` with `halfvec_cosine_ops` fits HNSW; `vector(3072)` does not. Measure filtered recall before choosing index settings.
+Use **pgvector** with halfvec parameters sent in pgvector's text form by the owned `HalfVec` valuer, so no pgx codec is registered on the pool (v0.2 stdlib-first rule). Keep tenant filters in SQL. For the inherited 3,072-dimensional embeddings, `halfvec(3072)` with `halfvec_cosine_ops` fits HNSW; `vector(3072)` does not. Measure filtered recall before choosing index settings.
 - **Evidence:** [pgvector 0.8.7](https://github.com/pgvector/pgvector/blob/v0.8.7/CHANGELOG.md) (tag 2026-10-01; SQL extension; no Go minimum). [PostgreSQL; 23,869 stars; last commit 2026-11-29](https://github.com/pgvector/pgvector); [issues 12 open / 9 closed](https://github.com/pgvector/pgvector/issues). OSV 0; [Scorecard 4.4](https://api.securityscorecards.dev/projects/github.com/pgvector/pgvector).
-- **Evidence:** [`github.com/pgvector/pgvector-go` v0.4.1](https://proxy.golang.org/github.com/pgvector/pgvector-go/@v/v0.4.1.info) (tag 2026-07-30; Go ≥1.25.0). [MIT; 359 stars; last commit 2026-11-05](https://github.com/pgvector/pgvector-go); [issues 0 open / 0 closed](https://github.com/pgvector/pgvector-go/issues). OSV 0; [Scorecard 3.9](https://api.securityscorecards.dev/projects/github.com/pgvector/pgvector-go).
-- **Evidence:** [`github.com/pgvector/pgvector-go/pgx` v0.4.1](https://proxy.golang.org/github.com/pgvector/pgvector-go/pgx/@v/v0.4.1.info) (tag 2026-07-30; Go ≥1.25.0). [MIT; 359 stars; last commit 2026-11-05](https://github.com/pgvector/pgvector-go); [issues 0 open / 0 closed](https://github.com/pgvector/pgvector-go/issues). OSV 0; [Scorecard 3.9](https://api.securityscorecards.dev/projects/github.com/pgvector/pgvector-go).
 - [Qdrant](https://qdrant.tech/documentation/overview/): consider for independently scaled vector serving, not as a second source of tenant state by default. Exact Postgres scans are enough for small corpora; defer ANN until measured.
 - Risk: native extension availability and index memory; extension and Go binding are pre-1.0 and version independently.
 

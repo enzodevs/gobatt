@@ -1,13 +1,11 @@
 # Evaluate a feature flag
 
-Install a provider when the server starts. Use a stable workspace identifier as evaluation context and define a typed default for each flag. Keep sensitive data out of context and make the fallback safe for an unavailable provider.
+Start with the stdlib. A flag is a typed field on a battery or app `Config`, read with `internal/platform/env` at boot, with a default that is safe when the variable is absent (`r.Bool("FEATURE_EXPORTS", false)`). Pass the value to the constructor that needs it; never read the environment inside a handler.
 
-## Lockset dependencies
+When a flag must change without a deploy or differ per workspace, add an app migration with a `feature_flags(workspace_id uuid NULL, name text, enabled bool, PRIMARY KEY …)` table and one sqlc query that prefers the workspace row over the global row. Read it per request, scoped by the session's workspace. Keep personal data out of flag rows.
 
-```sh
-go get github.com/open-feature/go-sdk@v1.20.0
-```
+Add a package (OpenFeature, a hosted provider) only after percentage rollouts, audit history or a vendor dashboard are real requirements, and record the choice as off-catalog drift.
 
 ## Verification
 
-Use an in-memory provider to exercise both variants, an absent key, and provider failure. Run `gobatt check`.
+Table-test the default, an explicit on/off value, a malformed value (boot fails naming the variable), and the workspace override against the global row. Run `gobatt check`.
