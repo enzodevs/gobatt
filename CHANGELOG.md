@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.2.5
+
+- The lint configuration really drops `misspell` (0.2.4 shipped without the change). Lockset 2026.12.6 updates the trusted hashes of `.golangci.yml` and `.guardrails/golangci.yml`; pins are unchanged.
+
 ## 0.2.4
 
-- The lint configuration drops `misspell`. It only flags English typos in comments and strings, and in products written in other languages it rejected correct words, forcing `//nolint` on every one. Lockset 2026.12.5 updates the trusted hashes of `.golangci.yml` and `.guardrails/golangci.yml`; pins are unchanged.
+- No effect: the configuration change below was missing from the release; use 0.2.5. Intended: the lint configuration drops `misspell`. It only flags English typos in comments and strings, and in products written in other languages it rejected correct words, forcing `//nolint` on every one. Lockset 2026.12.5 updates the trusted hashes of `.golangci.yml` and `.guardrails/golangci.yml`; pins are unchanged.
 
 ## 0.2.3
 

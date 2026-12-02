@@ -55,7 +55,6 @@ linters:
     - usetesting
     # Anti-cheat: every //nolint needs a specific linter and a reason
     - nolintlint
-    - misspell
   settings:
     nilnil:
       checked-types: [ptr, func, iface, chan]
