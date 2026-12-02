@@ -22,7 +22,7 @@ if cmp -s "$G/golangci.yml" .golangci.yml; then step drift pass; else
 
 if out=$(docker compose --env-file /dev/null up -d --wait 2>&1); then step compose pass; else
   step compose fail; echo "$out"; docker compose --env-file /dev/null logs; exit 1; fi
-if out=$(scripts/generated-drift.sh 2>&1); then step generated pass; else step generated fail; fi
+if out=$(scripts/generated-drift.sh 2>&1); then step generated pass; else step generated fail; echo "$out"; fi
 echo "$out"
 
 # Every first-party .go file must be part of a package the gate builds (build tags,

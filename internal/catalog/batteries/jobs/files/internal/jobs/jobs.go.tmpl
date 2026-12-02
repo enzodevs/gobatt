@@ -142,7 +142,8 @@ func EnqueueTx[T any](s *Service, tx pgx.Tx, name string, args T, id string) err
 
 func (s *Service) HasWorkers() bool { return len(s.handlers) > 0 }
 
-// Start executes queued and recovered jobs; call it after every Register.
+// Start launches DBOS: queued and recovered jobs, registered workflows and
+// schedules. Call it after every Register.
 func (s *Service) Start() error { return dbos.Launch(s.DBOS) }
 
 // Stop waits up to timeout for running jobs.

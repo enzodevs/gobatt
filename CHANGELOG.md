@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- The gate's `generated` step fails when `go.mod` is not tidy (`go mod tidy -diff`, offline), so a package imported directly but recorded as `// indirect` no longer passes. The step now prints its diff and the fix.
+- `jobs` starts DBOS whenever `WORKER_IN_SERVER` is true, not only when a job is registered: a project whose only DBOS work is a workflow or schedule from the `workflow` recipe ran nothing before.
+- Lockset 2026.12.4 updates the trusted hashes of `scripts/gate-check.sh` and `scripts/generated-drift.sh`; pins are unchanged.
+
 ## 0.2.2
 
 - `retrieval` now requires only `ai`. Without `vector`, indexing and full-text search use plain Postgres and boot rejects vector or hybrid strategies. Install `vector` for embeddings and the existing hybrid default. Re-index existing passages after adding `vector`.
