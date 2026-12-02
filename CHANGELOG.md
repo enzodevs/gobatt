@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7
+
+- The `ai` tool recipe warns that a `jsonschema:"description=..."` struct tag ends at the first unescaped comma, silently cutting the description the model reads, and asks for a test that each served description is whole. Lockset 2026.12.8; pins and core gate hashes are unchanged.
+
 ## 0.2.6
 
 - Autonomy is the default for agents. Tools, writes included, run when the model calls them, as in coding agents' auto mode; the guidance no longer asks for a human approval on every write. The `chat` recipe replaces "Approvals" with "Autonomy": one judgment rule in the system prompt, standing instructions stored with the user's words and source message (listable, revocable, quoted when the agent explains an action), and hard confirmation only for the few effects a product or the law demands. The `mcp` recipe exposes the product's tools, reads and writes, behind bearer tokens and workspace membership, and leaves permission prompts to the client's mode.
