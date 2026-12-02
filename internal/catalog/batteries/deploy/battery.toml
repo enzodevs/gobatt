@@ -1,0 +1,8 @@
+name = "deploy"
+version = "0.2.0"
+kind = "recipe-only"
+status = "ADOPT"
+summary = "Kamal 2 deploy of the generated Dockerfile with Postgres as an accessory"
+license = "MIT"
+requires = []
+modules = []

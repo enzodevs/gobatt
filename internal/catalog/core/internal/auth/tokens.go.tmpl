@@ -1,0 +1,181 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// API tokens look like tok_<16 hex prefix>_<43 char secret>. Only a SHA-256
+// of the secret is stored; the prefix finds the row without a scan. A token
+// dies with revocation, expiry or a credential change (password reset).
+const tokenScheme = "tok_"
+
+type tokenUser struct{}
+
+func newToken() (prefix, secret string, hash []byte, err error) {
+	var p [8]byte
+	var s [32]byte
+	if _, err = rand.Read(p[:]); err != nil {
+		return "", "", nil, err
+	}
+	if _, err = rand.Read(s[:]); err != nil {
+		return "", "", nil, err
+	}
+	secret = base64.RawURLEncoding.EncodeToString(s[:])
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(p[:]), secret, sum[:], nil
+}
+
+func parseToken(raw string) (prefix, secret string, ok bool) {
+	rest, ok := strings.CutPrefix(raw, tokenScheme)
+	if !ok {
+		return "", "", false
+	}
+	prefix, secret, ok = strings.Cut(rest, "_")
+	return prefix, secret, ok && len(prefix) == 16 && len(secret) == 43
+}
+
+// Bearer authenticates "Authorization: Bearer tok_…" requests. Requests
+// without the header keep the cookie session; a bad token is refused.
+func (s *Service) Bearer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		u, err := s.tokenUser(r.Context(), raw)
+		if err != nil {
+			http.Error(w, "invalid API token", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tokenUser{}, u)))
+	})
+}
+
+// Subject identifies the caller for rate limits: the token's user or the
+// session's user, empty when anonymous.
+func (s *Service) Subject(r *http.Request) string {
+	if u, ok := r.Context().Value(tokenUser{}).(sqlc.User); ok {
+		return u.ID.String()
+	}
+	return s.Sessions.GetString(r.Context(), "uid")
+}
+
+func (s *Service) tokenUser(ctx context.Context, raw string) (sqlc.User, error) {
+	prefix, secret, ok := parseToken(raw)
+	if !ok {
+		return sqlc.User{}, errors.New("malformed token")
+	}
+	row, err := s.Q.APITokenUser(ctx, prefix)
+	if err != nil {
+		return sqlc.User{}, errors.New("unknown token")
+	}
+	sum := sha256.Sum256([]byte(secret))
+	if subtle.ConstantTimeCompare(sum[:], row.SecretHash) != 1 {
+		return sqlc.User{}, errors.New("unknown token")
+	}
+	return row.User, nil
+}
+
+type (
+	TokenIn struct {
+		Body struct {
+			Name string `json:"name" minLength:"1" maxLength:"80"`
+			Days int    `json:"days" minimum:"1" maximum:"365"`
+		}
+	}
+	TokenOut struct {
+		Body struct {
+			ID      uuid.UUID `json:"id"`
+			Name    string    `json:"name"`
+			Token   string    `json:"token" doc:"Shown once; store it now"`
+			Expires time.Time `json:"expires"`
+		}
+	}
+	TokenList struct {
+		Body []TokenInfo
+	}
+	TokenInfo struct {
+		ID      uuid.UUID `json:"id"`
+		Name    string    `json:"name"`
+		Prefix  string    `json:"prefix"`
+		Created time.Time `json:"created"`
+		Expires time.Time `json:"expires"`
+	}
+	TokenPath struct {
+		ID uuid.UUID `path:"id"`
+	}
+)
+
+// sessionUser refuses requests authenticated by a token: a token cannot mint
+// or revoke tokens.
+func (s *Service) sessionUser(ctx context.Context) (sqlc.User, error) {
+	if _, ok := ctx.Value(tokenUser{}).(sqlc.User); ok {
+		return sqlc.User{}, huma.Error403Forbidden("use a browser session to manage API tokens")
+	}
+	return s.User(ctx)
+}
+
+func (s *Service) registerTokens(api huma.API) {
+	huma.Post(api, "/api/auth/tokens", func(ctx context.Context, in *TokenIn) (*TokenOut, error) {
+		u, err := s.sessionUser(ctx)
+		if err != nil {
+			return nil, err
+		}
+		prefix, secret, hash, err := newToken()
+		if err != nil {
+			return nil, huma.Error500InternalServerError("token unavailable")
+		}
+		row, err := s.Q.CreateAPIToken(ctx, sqlc.CreateAPITokenParams{UserID: u.ID, Name: in.Body.Name, Prefix: prefix, SecretHash: hash, CredentialEpoch: u.CredentialEpoch, ExpiresAt: pgtype.Timestamptz{Time: time.Now().AddDate(0, 0, in.Body.Days), Valid: true}})
+		if err != nil {
+			return nil, huma.Error500InternalServerError("token unavailable")
+		}
+		out := new(TokenOut)
+		out.Body.ID, out.Body.Name, out.Body.Expires = row.ID, row.Name, row.ExpiresAt.Time
+		out.Body.Token = tokenScheme + prefix + "_" + secret
+		return out, nil
+	})
+	huma.Get(api, "/api/auth/tokens", func(ctx context.Context, _ *struct{}) (*TokenList, error) {
+		u, err := s.sessionUser(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.Q.ListAPITokens(ctx, u.ID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("tokens unavailable")
+		}
+		out := &TokenList{Body: make([]TokenInfo, 0, len(rows))}
+		for _, r := range rows {
+			out.Body = append(out.Body, TokenInfo{ID: r.ID, Name: r.Name, Prefix: r.Prefix, Created: r.CreatedAt.Time, Expires: r.ExpiresAt.Time})
+		}
+		return out, nil
+	})
+	huma.Delete(api, "/api/auth/tokens/{id}", func(ctx context.Context, in *TokenPath) (*struct{}, error) {
+		u, err := s.sessionUser(ctx)
+		if err != nil {
+			return nil, err
+		}
+		n, err := s.Q.RevokeAPIToken(ctx, sqlc.RevokeAPITokenParams{ID: in.ID, UserID: u.ID})
+		if err != nil {
+			return nil, huma.Error500InternalServerError("tokens unavailable")
+		}
+		if n == 0 {
+			return nil, huma.Error404NotFound("token not found")
+		}
+		return new(struct{}), nil
+	})
+}

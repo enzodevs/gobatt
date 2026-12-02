@@ -102,6 +102,9 @@ func (s *Service) Close() {
 }
 
 func (s *Service) User(ctx context.Context) (sqlc.User, error) {
+	if u, ok := ctx.Value(tokenUser{}).(sqlc.User); ok {
+		return u, nil
+	}
 	id, err := uuid.Parse(s.Sessions.GetString(ctx, "uid"))
 	if err != nil {
 		return sqlc.User{}, huma.Error401Unauthorized("login required")
@@ -173,6 +176,7 @@ type (
 )
 
 func (s *Service) Register(api huma.API) {
+	s.registerTokens(api)
 	huma.Post(api, "/api/auth/logout", func(ctx context.Context, _ *struct{}) (*struct{}, error) {
 		if err := s.Logout(ctx); err != nil {
 			return nil, err

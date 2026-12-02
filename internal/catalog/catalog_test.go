@@ -81,7 +81,7 @@ func TestRecipeInventory(t *testing.T) {
 			t.Fatal(b.Kind)
 		}
 	}
-	if code != 11 || recipes != 18 || hold != 1 {
+	if code != 11 || recipes != 19 || hold != 1 {
 		t.Fatalf("%d code, %d recipe-only, %d hold", code, recipes, hold)
 	}
 }

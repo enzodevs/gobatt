@@ -95,7 +95,7 @@ func TestSyntheticSchemaMatchesRelease(t *testing.T) {
 	}
 	for owner, n := range owners {
 		want := 1
-		if path.Base(owner) == "webhooks" {
+		if path.Base(owner) == "webhooks" || path.Base(owner) == "core" {
 			want = 2
 		}
 		if n != want {

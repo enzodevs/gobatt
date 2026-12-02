@@ -18,3 +18,11 @@ INSERT INTO session_grants(user_id,expiry) VALUES ($1,$2) RETURNING id;
 DELETE FROM session_grants WHERE id=$1;
 -- name: SessionUser :one
 SELECT u.* FROM users u JOIN session_grants g ON g.user_id=u.id WHERE g.id=$1 AND g.user_id=$2 AND g.expiry>now();
+-- name: CreateAPIToken :one
+INSERT INTO api_tokens(user_id,name,prefix,secret_hash,credential_epoch,expires_at) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,name,created_at,expires_at;
+-- name: APITokenUser :one
+SELECT sqlc.embed(u), t.secret_hash FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.prefix=$1 AND t.revoked_at IS NULL AND t.expires_at>now() AND t.credential_epoch=u.credential_epoch;
+-- name: ListAPITokens :many
+SELECT id,name,prefix,created_at,expires_at FROM api_tokens WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at,id;
+-- name: RevokeAPIToken :execrows
+UPDATE api_tokens SET revoked_at=now() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL;

@@ -1,0 +1,108 @@
+package auth_test
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"example.com/stack/internal/auth"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+)
+
+func TestAPITokenLifecycle(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	mux := http.NewServeMux()
+	a.Register(humago.New(mux, huma.DefaultConfig("tokens", "1.0.0")))
+	srv := httptest.NewServer(a.Sessions.LoadAndSave(a.Bearer(mux)))
+	t.Cleanup(srv.Close)
+
+	ctx, err := a.Sessions.Load(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := a.Q.CreateUser(ctx, "tokens@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
+		t.Fatal(err)
+	}
+	cookie, _, err := a.Sessions.Commit(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path, body string, header func(*http.Request)) (int, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		header(req)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(resp.Body)
+		if e := resp.Body.Close(); e != nil || err != nil {
+			t.Fatal(e, err)
+		}
+		return resp.StatusCode, string(b)
+	}
+	session := func(r *http.Request) { r.AddCookie(&http.Cookie{Name: a.Sessions.Cookie.Name, Value: cookie}) }
+	bearer := func(token string) func(*http.Request) {
+		return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }
+	}
+
+	code, body := call(http.MethodPost, "/api/auth/tokens", `{"name":"ci","days":30}`, session)
+	var created struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &created) != nil || !strings.HasPrefix(created.Token, "tok_") {
+		t.Fatal(code, body)
+	}
+	if code, body = call(http.MethodGet, "/api/auth/me", "", bearer(created.Token)); code != http.StatusOK || !strings.Contains(body, "tokens@example.test") {
+		t.Fatal("token not accepted", code, body)
+	}
+	if code, _ = call(http.MethodGet, "/api/auth/tokens", "", session); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	if code, _ = call(http.MethodPost, "/api/auth/tokens", `{"name":"x","days":1}`, bearer(created.Token)); code != http.StatusForbidden {
+		t.Fatal("a token minted a token", code)
+	}
+	tampered := created.Token[:len(created.Token)-1] + "A"
+	if tampered == created.Token {
+		tampered = created.Token[:len(created.Token)-1] + "B"
+	}
+	for _, bad := range []string{tampered, "tok_short", "nonsense"} {
+		if code, _ = call(http.MethodGet, "/api/auth/me", "", bearer(bad)); code != http.StatusUnauthorized {
+			t.Fatal("accepted", bad, code)
+		}
+	}
+
+	// A credential change (password reset) invalidates every token.
+	if _, err = pool.Exec(t.Context(), "UPDATE users SET credential_epoch=credential_epoch+1 WHERE id=$1", u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ = call(http.MethodGet, "/api/auth/me", "", bearer(created.Token)); code != http.StatusUnauthorized {
+		t.Fatal("token survived a credential change", code)
+	}
+	if _, err = pool.Exec(t.Context(), "UPDATE users SET credential_epoch=credential_epoch-1 WHERE id=$1", u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ = call(http.MethodDelete, "/api/auth/tokens/"+created.ID, "", session); code != http.StatusNoContent {
+		t.Fatal("revoke", code)
+	}
+	if code, _ = call(http.MethodGet, "/api/auth/me", "", bearer(created.Token)); code != http.StatusUnauthorized {
+		t.Fatal("revoked token accepted", code)
+	}
+	if code, _ = call(http.MethodDelete, "/api/auth/tokens/"+created.ID, "", session); code != http.StatusNotFound {
+		t.Fatal("second revoke", code)
+	}
+}

@@ -2,5 +2,6 @@
 internal/platform/httpx TestCrossSitePost
 internal/platform/db TestFreshDatabase
 internal/tenancy TestWorkspaceIsolation
+internal/auth TestAPITokenLifecycle
 # gobatt:end core
 @@required@@
