@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8
+
+- The `ai` agent tells the model why a tool failed when it is safe to: a message the tool returned with `status.PublicErrorf` (Genkit's public errors), or Genkit's report that the model's input broke the tool's schema. Other errors still read "tool failed" and are logged. Before, every failure read "tool failed", so the model could not correct an invalid argument. `ai.ToolErrorText` is exported for product handlers such as a `chat` turn or an MCP endpoint.
+- The `ai` tool recipe warns that Genkit describes a `uuid.UUID` tool input as a byte array; take IDs as strings.
+- Lockset 2026.12.9; pins and core gate hashes are unchanged.
+
 ## 0.2.7
 
 - The `ai` tool recipe warns that a `jsonschema:"description=..."` struct tag ends at the first unescaped comma, silently cutting the description the model reads, and asks for a test that each served description is whole. Lockset 2026.12.8; pins and core gate hashes are unchanged.

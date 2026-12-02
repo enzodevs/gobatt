@@ -12,6 +12,7 @@ import (
 	"example.com/stack/internal/tenancy"
 	ui "example.com/stack/internal/uistream"
 	sdk "github.com/firebase/genkit/go/ai"
+	"github.com/firebase/genkit/go/core/status"
 	"github.com/google/uuid"
 )
 
@@ -238,14 +239,38 @@ func (a *Agent) tool(ctx context.Context, s *ui.Stream, p *sdk.Part) (*sdk.Messa
 	out, err := a.Models.RunTool(ctx, req.Name, req.Input)
 	if err != nil {
 		a.logger().WarnContext(ctx, "agent tool failed", "tool", req.Name, "error", err)
-		out = map[string]string{"error": "tool failed"}
-		if e := s.ToolOutputError(ui.ToolOutputError{Call: call, ErrorText: "tool failed"}); e != nil {
+		text := ToolErrorText(err)
+		out = map[string]string{"error": text}
+		if e := s.ToolOutputError(ui.ToolOutputError{Call: call, ErrorText: text}); e != nil {
 			return nil, e
 		}
 	} else if e := s.ToolOutputAvailable(ui.ToolOutputAvailable{Call: call, Output: out}); e != nil {
 		return nil, e
 	}
 	return sdk.NewMessage(sdk.RoleTool, nil, sdk.NewToolResponsePart(&sdk.ToolResponse{Name: req.Name, Ref: req.Ref, Output: out})), nil
+}
+
+// ToolErrorText is what the model and the client read when a tool fails,
+// so the model can fix its call: a message the tool marked public with
+// status.PublicErrorf, or Genkit's complaint that the model's input broke
+// the tool's schema. Anything else reads "tool failed" and stays in the log.
+func ToolErrorText(err error) string {
+	for e := err; e != nil; {
+		s, ok := errors.AsType[*status.Error](e)
+		if !ok {
+			break
+		}
+		if s.Public {
+			return s.Message
+		}
+		e = s.Unwrap() // Genkit wraps a tool's error in its own
+	}
+	if errors.Is(err, status.ErrInvalidInput) {
+		if _, fields, ok := strings.Cut(err.Error(), "did not match expected schema:"); ok {
+			return "input does not match the tool schema:" + fields
+		}
+	}
+	return "tool failed"
 }
 
 func finishReason(r sdk.FinishReason) string {

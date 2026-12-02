@@ -2,13 +2,16 @@ package ai
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
 	"testing"
 
 	ui "example.com/stack/internal/uistream"
+	"github.com/firebase/genkit/go/core/status"
 	"github.com/google/uuid"
 )
 
@@ -119,5 +122,31 @@ func TestAgentHistory(t *testing.T) {
 		if _, err := bad.history(""); err == nil {
 			t.Fatal("accepted invalid conversation")
 		}
+	}
+}
+
+// A tool error the tool marked public reaches the model, which can then fix
+// its call; an internal one does not.
+func TestToolErrorText(t *testing.T) {
+	m := NewModels(t.Context(), Config{Fake: true, Model: "fake", Models: []string{"fake"}})
+	type in struct {
+		Text string `json:"text"`
+	}
+	m.Tools = append(m.Tools, DefineScoped(m.G, "check", "fails on purpose", func(_ context.Context, _ uuid.UUID, i in) (string, error) {
+		if i.Text == "public" {
+			return "", status.PublicErrorf(status.ErrInvalidArgument, "text must name a known item")
+		}
+		return "", errors.New("pq: relation secret_table does not exist")
+	}))
+	ctx := Scoped(t.Context(), uuid.New())
+	for input, want := range map[string]string{"public": "text must name a known item", "private": "tool failed"} {
+		_, err := m.RunTool(ctx, "check", map[string]any{"text": input})
+		if got := ToolErrorText(err); got != want {
+			t.Errorf("%s: %q", input, got)
+		}
+	}
+	_, err := m.RunTool(ctx, "check", map[string]any{"text": 7})
+	if got := ToolErrorText(err); !strings.Contains(got, "schema") || !strings.Contains(got, "text") {
+		t.Errorf("schema error: %q", got)
 	}
 }
