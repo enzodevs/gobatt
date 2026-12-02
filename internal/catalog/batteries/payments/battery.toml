@@ -3,6 +3,7 @@ version = "0.1.0"
 kind = "code"
 status = "ADOPT"
 summary = "stripe-go v87.2.0; Stripe's own signature verifier; event inbox"
+scaling = "Stateless: the Stripe inbox deduplicates events in Postgres and processing runs as jobs. Add instances freely."
 license = "MIT"
 requires = ["jobs"]
 conflicts = []

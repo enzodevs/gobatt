@@ -3,6 +3,7 @@ version = "0.1.0"
 kind = "code"
 status = "ADOPT"
 summary = "go-oidc v3.21.0 + x/oauth2 v0.38.0"
+scaling = "Stateless: login state lives in the Postgres session store. Add instances freely; every instance needs the same OIDC client settings."
 license = "Apache/BSD"
 requires = []
 conflicts = []

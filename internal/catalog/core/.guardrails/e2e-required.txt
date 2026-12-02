@@ -3,5 +3,6 @@ internal/platform/httpx TestCrossSitePost
 internal/platform/db TestFreshDatabase
 internal/tenancy TestWorkspaceIsolation
 internal/auth TestAPITokenLifecycle
+internal/platform/ratelimit TestSharedWindow
 # gobatt:end core
 @@required@@

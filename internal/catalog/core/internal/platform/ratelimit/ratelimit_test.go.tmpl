@@ -1,0 +1,76 @@
+package ratelimit_test
+
+import (
+	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/platform/ratelimit"
+	"example.com/stack/internal/testdb"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var pool *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { pool = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+// Two limiters stand in for two server instances sharing one database.
+func TestSharedWindow(t *testing.T) {
+	a, b := ratelimit.Limiter{Pool: pool}, ratelimit.Limiter{Pool: pool}
+	var allowed atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			l := a
+			if i%2 == 1 {
+				l = b
+			}
+			ok, err := l.Allow(t.Context(), "login:alice@example.test", 5, time.Hour)
+			if err != nil {
+				t.Error(err)
+			}
+			if ok {
+				allowed.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if allowed.Load() != 5 {
+		t.Fatalf("allowed %d of 20 concurrent hits, limit 5", allowed.Load())
+	}
+	if ok, err := a.Allow(t.Context(), "login:bob@example.test", 5, time.Hour); err != nil || !ok {
+		t.Fatal("a different key shared the window", ok, err)
+	}
+	for _, bad := range []struct {
+		key   string
+		limit int
+		per   time.Duration
+	}{{"", 1, time.Minute}, {"k", 0, time.Minute}, {"k", 1, time.Millisecond}, {"k", 1, 25 * time.Hour}} {
+		if ok, err := a.Allow(t.Context(), bad.key, bad.limit, bad.per); ok || err == nil {
+			t.Fatal("invalid limit accepted", bad)
+		}
+	}
+	var stored int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM rate_limits WHERE position('alice' in encode(key,'escape'))>0").Scan(&stored); err != nil || stored != 0 {
+		t.Fatal("key stored in clear", stored, err)
+	}
+	if _, err := pool.Exec(t.Context(), "UPDATE rate_limits SET window_start=window_start-interval '2 days'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Prune(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := a.Allow(t.Context(), "login:alice@example.test", 5, time.Hour); err != nil || !ok {
+		t.Fatal("pruned window still counted", ok, err)
+	}
+}

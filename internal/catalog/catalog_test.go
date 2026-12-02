@@ -69,6 +69,9 @@ func TestRecipeInventory(t *testing.T) {
 		switch b.Kind {
 		case "code":
 			code++
+			if b.Scaling == "" {
+				t.Fatalf("%s declares no multi-instance behaviour", b.Name)
+			}
 		case "hold":
 			hold++
 		case "recipe-only":

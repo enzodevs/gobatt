@@ -3,6 +3,7 @@ version = "0.1.0"
 kind = "code"
 status = "ADOPT"
 summary = "go-mail v0.8.2"
+scaling = "Stateless; messages are sent from jobs, so delivery scales with the job workers. The local maildir profile is single-host and for development only."
 license = "MIT"
 requires = []
 conflicts = []

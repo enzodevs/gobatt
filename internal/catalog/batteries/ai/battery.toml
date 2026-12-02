@@ -3,6 +3,7 @@ version = "0.1.0"
 kind = "code"
 status = "ADOPT"
 summary = "Genkit Go: provider config, fake model, scoped tools, a stateless streaming agent endpoint and the AI SDK UI stream adapter"
+scaling = "Stateless. Concurrent agent turns are capped per process (8); model calls per user are capped across instances by the Postgres rate limit. Add instances freely."
 license = "Apache"
 requires = []
 conflicts = []

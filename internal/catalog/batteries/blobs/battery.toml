@@ -3,6 +3,7 @@ version = "0.1.0"
 kind = "code"
 status = "ADOPT"
 summary = "gocloud.dev v0.49.0 (fileblob local, s3blob prod)"
+scaling = "The default file:// store is local to one host. With several instances set BLOB_URL to S3 (or any S3-compatible store) before adding the second instance."
 license = "Apache"
 requires = []
 conflicts = []

@@ -47,6 +47,10 @@ const (
 
 var agentSlots = make(chan struct{}, 8)
 
+// modelCallsPerMinute bounds agent turns per user across every instance;
+// agentSlots bounds concurrent turns per process.
+const modelCallsPerMinute = 20
+
 // history keeps the text of user and assistant messages; the server never
 // trusts tool parts sent back by a client.
 func (in agentRequest) history(system string) ([]*sdk.Message, error) {
@@ -101,9 +105,16 @@ func (a *Agent) Stream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "model unavailable", http.StatusBadRequest)
 		return
 	}
-	workspace, _, err := a.Access.Resolve(ctx, in.Workspace)
+	workspace, user, err := a.Access.Resolve(ctx, in.Workspace)
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	if ok, err := a.Access.Service.Auth.Limits.Allow(ctx, "model:"+user.ID.String(), modelCallsPerMinute, time.Minute); err != nil {
+		http.Error(w, "model unavailable", http.StatusServiceUnavailable)
+		return
+	} else if !ok {
+		http.Error(w, "model call limit reached", http.StatusTooManyRequests)
 		return
 	}
 	select {

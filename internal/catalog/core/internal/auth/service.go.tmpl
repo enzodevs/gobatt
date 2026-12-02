@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/ratelimit"
 	"github.com/alexedwards/scs/pgxstore"
 	"github.com/alexedwards/scs/v2"
 	"github.com/danielgtaylor/huma/v2"
@@ -34,8 +35,10 @@ type Service struct {
 	Pool      *pgxpool.Pool
 	Sessions  *scs.SessionManager
 	Q         *sqlc.Queries
-	stop      func()
-	done      chan struct{}
+	// Limits counts sensitive requests across every server instance.
+	Limits ratelimit.Limiter
+	stop   func()
+	done   chan struct{}
 }
 
 // New constructs a service owned by the caller, who must call Close.
@@ -60,7 +63,7 @@ func NewConfigured(parent context.Context, p *pgxpool.Pool, secure bool, name st
 		},
 	}
 	ctx, cancel := context.WithCancel(parent)
-	service := &Service{Provision: PersonalWorkspace, Pool: p, Sessions: s, Q: sqlc.New(p), done: make(chan struct{}), stop: sync.OnceFunc(func() { cancel(); store.StopCleanup() })}
+	service := &Service{Provision: PersonalWorkspace, Pool: p, Sessions: s, Q: sqlc.New(p), Limits: ratelimit.Limiter{Pool: p}, done: make(chan struct{}), stop: sync.OnceFunc(func() { cancel(); store.StopCleanup() })}
 	go service.cleanup(ctx)
 	return service
 }
@@ -75,6 +78,7 @@ func (s *Service) cleanup(ctx context.Context) {
 		case <-timer.C:
 			query, cancel := context.WithTimeout(ctx, 5*time.Second)
 			_, err := s.Pool.Exec(query, "WITH expired AS (DELETE FROM session_grants WHERE expiry < now()) DELETE FROM sessions WHERE expiry < now()")
+			err = errors.Join(err, s.Limits.Prune(query))
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				slog.ErrorContext(ctx, "session cleanup failed")

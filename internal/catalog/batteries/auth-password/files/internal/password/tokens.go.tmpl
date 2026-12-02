@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"example.com/stack/internal/db/sqlc"
@@ -202,6 +203,13 @@ func (s *Service) tokenRoutes(api huma.API) {
 		return new(struct{}), s.consume(ctx, in.Body.Token, "reset", in.Body.Password)
 	})
 	huma.Post(api, "/api/auth/request-reset", func(ctx context.Context, in *ResetRequest) (*struct{}, error) {
+		// Reset requests per email address across every instance, checked
+		// before the lookup so the answer does not reveal whether it exists.
+		if ok, err := s.Limits.Allow(ctx, "reset:"+strings.ToLower(in.Body.Email), 5, time.Hour); err != nil {
+			return nil, huma.Error503ServiceUnavailable("request unavailable")
+		} else if !ok {
+			return nil, huma.Error429TooManyRequests("too many reset requests")
+		}
 		u, err := s.Q.GetLogin(ctx, in.Body.Email)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return new(struct{}), nil

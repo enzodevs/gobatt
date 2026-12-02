@@ -3,6 +3,7 @@ version = "0.2.0"
 kind = "code"
 status = "ADOPT"
 summary = "Apache Tika Server 4.2.0 on an internal network + a bounded Go client returning text and citation spans"
+scaling = "Tika is stateless. Run one Tika container per host or a shared pool behind the internal proxy; extraction is bounded per request, so add Tika capacity before app instances when uploads queue."
 license = "Apache"
 requires = []
 conflicts = []

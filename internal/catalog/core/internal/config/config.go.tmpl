@@ -12,25 +12,28 @@ import (
 )
 
 type Config struct {
-	Profile           string
-	DatabaseURL       string
-	Addr              string
-	PublicURL         string
-	SessionCookieName string
-	SessionLifetime   time.Duration
-	Secure            bool
+	Profile     string
+	DatabaseURL string
+	// DatabaseReplicaURL optionally points reads that tolerate replication lag at a replica.
+	DatabaseReplicaURL string
+	Addr               string
+	PublicURL          string
+	SessionCookieName  string
+	SessionLifetime    time.Duration
+	Secure             bool
 }
 
 func Load() (Config, error) {
 	r := env.New()
 	c := Config{
-		Profile:           r.String("APP_PROFILE", "production"),
-		DatabaseURL:       r.Required("DATABASE_URL"),
-		Addr:              r.String("HTTP_ADDR", "127.0.0.1:8080"),
-		PublicURL:         r.String("PUBLIC_URL", "http://127.0.0.1:8080"),
-		SessionCookieName: r.String("SESSION_COOKIE_NAME", "session"),
-		SessionLifetime:   r.Duration("SESSION_LIFETIME", 24*time.Hour),
-		Secure:            r.Bool("COOKIE_SECURE", true),
+		Profile:            r.String("APP_PROFILE", "production"),
+		DatabaseURL:        r.Required("DATABASE_URL"),
+		DatabaseReplicaURL: r.String("DATABASE_REPLICA_URL", ""),
+		Addr:               r.String("HTTP_ADDR", "127.0.0.1:8080"),
+		PublicURL:          r.String("PUBLIC_URL", "http://127.0.0.1:8080"),
+		SessionCookieName:  r.String("SESSION_COOKIE_NAME", "session"),
+		SessionLifetime:    r.Duration("SESSION_LIFETIME", 24*time.Hour),
+		Secure:             r.Bool("COOKIE_SECURE", true),
 	}
 	if err := r.Err(); err != nil {
 		return Config{}, err

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"os"
 	"strings"
+	"time"
 )
 
 type Service struct {
@@ -102,7 +103,15 @@ func (s *Service) register(ctx context.Context, in *Credentials) (*auth.AccountO
 	return out, nil
 }
 
+// Login attempts per email address across every instance.
+const loginLimit, loginWindow = 10, 15 * time.Minute
+
 func (s *Service) login(ctx context.Context, in *Credentials) (*auth.AccountOut, error) {
+	if ok, err := s.Limits.Allow(ctx, "login:"+strings.ToLower(in.Body.Email), loginLimit, loginWindow); err != nil {
+		return nil, huma.Error503ServiceUnavailable("login unavailable")
+	} else if !ok {
+		return nil, huma.Error429TooManyRequests("too many login attempts")
+	}
 	release, e := takeHashSlot()
 	if e != nil {
 		return nil, e

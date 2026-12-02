@@ -23,13 +23,13 @@ import (
 
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/jobs"
 	"example.com/stack/internal/password"
 	"example.com/stack/internal/tenancy"
 	"example.com/stack/internal/testdb"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/google/uuid"
-	"example.com/stack/internal/jobs"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -205,6 +205,18 @@ func TestAccountLifecycle(t *testing.T) {
 	call("/api/auth/resend-verification", "{}", 409)
 	call("/api/auth/logout", "{}", 204)
 	call("/api/auth/me", "", 401)
+	// The shared login limit counts per address, in any letter case.
+	for _, email := range []string{"mallory", "Mallory"} {
+		for range 5 {
+			call("/api/auth/login", `{"email":"`+email+`@example.test","password":"wrong-password"}`, 401)
+		}
+	}
+	call("/api/auth/login", `{"email":"MALLORY@example.test","password":"wrong-password"}`, 429)
+	call("/api/auth/login", `{"email":"trent@example.test","password":"wrong-password"}`, 401)
+	for range 5 {
+		call("/api/auth/request-reset", `{"email":"mallory2@example.test"}`, 204)
+	}
+	call("/api/auth/request-reset", `{"email":"mallory2@example.test"}`, 429)
 }
 
 func TestPersistentDeliveryKey(t *testing.T) {

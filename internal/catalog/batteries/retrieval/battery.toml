@@ -3,6 +3,7 @@ version = "0.2.0"
 kind = "code"
 status = "ADOPT"
 summary = "One Retrieve gateway over workspace passages: Postgres full-text, pgvector and hybrid RRF strategies, each a Genkit tool"
+scaling = "Stateless; search is a Postgres query. Exact vector scans grow with the passage count: add an HNSW index (strategies recipe) or move lag-tolerant searches to registries.Replica."
 license = "—"
 requires = ["ai", "vector"]
 conflicts = []

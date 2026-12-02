@@ -3,6 +3,7 @@ version = "0.1.0"
 kind = "code"
 status = "ADOPT"
 summary = "Standard Webhooks v1 HMAC signing on crypto/hmac; inbox + delivery tables"
+scaling = "Stateless: the inbox deduplicates events in Postgres and delivery runs as jobs. Add instances freely."
 license = "—"
 requires = ["jobs"]
 conflicts = []

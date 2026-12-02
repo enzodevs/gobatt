@@ -32,6 +32,8 @@ type Battery struct {
 	Modules      []string `json:"modules,omitempty"`
 	Interacts    []string `json:"interacts,omitempty"`
 	Conflicts    []string `json:"conflicts,omitempty"`
+	// Scaling states the behaviour with several server instances and the horizontal exit.
+	Scaling string `json:"scaling,omitempty"`
 }
 type Lockset struct {
 	ID             string            `json:"id"`

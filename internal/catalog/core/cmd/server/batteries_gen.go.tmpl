@@ -14,6 +14,8 @@ Provision auth.ProvisionFunc
 }
 type registries struct {
 Pool *pgxpool.Pool
+// Replica is a read-only pool for lag-tolerant reads; the primary when no replica is configured.
+Replica *pgxpool.Pool
 Queries *sqlc.Queries
 Logger *slog.Logger
 Auth *auth.Service
@@ -27,11 +29,11 @@ func rawContracts(api huma.API, options appOptions) error {
 return nil
 }
 func contracts(api huma.API, options appOptions){@@contracts@@}
-func serveBatteries(ctx context.Context,log *slog.Logger,mux *http.ServeMux,api huma.API,pool *pgxpool.Pool,accounts *auth.Service,tenants tenancy.Service,cfg config.Config,options appOptions)(err error){
+func serveBatteries(ctx context.Context,log *slog.Logger,mux *http.ServeMux,api huma.API,pool,replica *pgxpool.Pool,accounts *auth.Service,tenants tenancy.Service,cfg config.Config,options appOptions)(err error){
 @@models@@
 @@construct@@
 if err := registerApp(registries{
-Pool: pool, Queries: tenants.Q, Logger: log,
+Pool: pool, Replica: replica, Queries: tenants.Q, Logger: log,
 Auth: accounts, Access: options.access(tenants), Mux: mux,
 @@registryvalues@@}); err != nil { return err }
 @@start@@

@@ -94,9 +94,9 @@ func TestSyntheticSchemaMatchesRelease(t *testing.T) {
 		}
 	}
 	for owner, n := range owners {
-		want := 1
-		if path.Base(owner) == "webhooks" || path.Base(owner) == "core" {
-			want = 2
+		want := map[string]int{"webhooks": 2, "core": 3}[path.Base(owner)]
+		if want == 0 {
+			want = 1
 		}
 		if n != want {
 			t.Fatalf("%s: %d migrations", owner, n)
