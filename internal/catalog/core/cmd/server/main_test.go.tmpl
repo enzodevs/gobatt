@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/tenancy"
 	"log/slog"
@@ -8,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
 )
 
 func TestHealthContract(t *testing.T) {
@@ -38,5 +41,17 @@ func TestOptionalWorkspaceRoutes(t *testing.T) {
 		if (api.OpenAPI().Paths["/api/workspaces"] == nil) != hide {
 			t.Fatal("workspace contract disagrees with configuration")
 		}
+	}
+}
+
+// Product routes registered through options.Routes reach the OpenAPI contract.
+func TestProductRoutesInContract(t *testing.T) {
+	api := register(http.NewServeMux())
+	type out struct{ Body struct{ OK bool } }
+	contracts(api, appOptions{Routes: func(api huma.API, _ registries) {
+		auth.Get(api, nil, "/api/probe", func(context.Context, *auth.Public) (*out, error) { return &out{}, nil })
+	}})
+	if api.OpenAPI().Paths["/api/probe"] == nil {
+		t.Fatal("product route missing from the contract")
 	}
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.9
+
+- Products can register typed HTTP operations: set `options.Routes` in `configure` (`cmd/server/app.go`). It runs with the live registries when serving and with zero registries when `server openapi` writes the contract, so product routes now reach `api/openapi.json` and the generated TypeScript client. Before, `registerApp` received only the raw mux and product routes were missing from the contract. Existing projects are unaffected until they set the hook.
+- Lockset 2026.12.10; pins and core gate hashes are unchanged.
+
 ## 0.2.8
 
 - The `ai` agent tells the model why a tool failed when it is safe to: a message the tool returned with `status.PublicErrorf` (Genkit's public errors), or Genkit's report that the model's input broke the tool's schema. Other errors still read "tool failed" and are logged. Before, every failure read "tool failed", so the model could not correct an invalid argument. `ai.ToolErrorText` is exported for product handlers such as a `chat` turn or an MCP endpoint.

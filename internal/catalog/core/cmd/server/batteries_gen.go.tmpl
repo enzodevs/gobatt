@@ -10,6 +10,10 @@ type appOptions struct {
 WorkspaceScope func(tenancy.Service) tenancy.Scope
 HideWorkspaceRoutes bool
 Provision auth.ProvisionFunc
+// Routes registers product HTTP operations (auth.Get, auth.Post...). It runs
+// with zero registries when `server openapi` writes the contract, so a
+// handler may use r only when called, never while registering.
+Routes func(api huma.API, r registries)
 @@options@@
 }
 type registries struct {
@@ -28,14 +32,18 @@ func rawContracts(api huma.API, options appOptions) error {
 @@rawcontracts@@
 return nil
 }
-func contracts(api huma.API, options appOptions){@@contracts@@}
+func contracts(api huma.API, options appOptions){@@contracts@@
+if options.Routes != nil { options.Routes(api, registries{}) }
+}
 func serveBatteries(ctx context.Context,log *slog.Logger,mux *http.ServeMux,api huma.API,pool,replica *pgxpool.Pool,accounts *auth.Service,tenants tenancy.Service,cfg config.Config,options appOptions)(err error){
 @@models@@
 @@construct@@
-if err := registerApp(registries{
+reg := registries{
 Pool: pool, Replica: replica, Queries: tenants.Q, Logger: log,
 Auth: accounts, Access: options.access(tenants), Mux: mux,
-@@registryvalues@@}); err != nil { return err }
+@@registryvalues@@}
+if err := registerApp(reg); err != nil { return err }
+if options.Routes != nil { options.Routes(api, reg) }
 @@start@@
 	srv := &http.Server{Addr: cfg.Addr, Handler: httpx.Wrap(accounts.Sessions.LoadAndSave(accounts.Bearer(httpx.LimitAPI(mux, accounts.Subject))), log), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, BaseContext: nil}
 	done := make(chan error, 1)
