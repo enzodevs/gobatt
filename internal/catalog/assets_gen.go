@@ -366,4 +366,8 @@ import "embed"
 //go:embed "locksets/2026.12.4.json"
 //go:embed "locksets/2026.12.4/graph.mod"
 //go:embed "locksets/2026.12.4/graph.sum"
+//go:embed "locksets/2026.12.4/templates.zip"
+//go:embed "locksets/2026.12.5.json"
+//go:embed "locksets/2026.12.5/graph.mod"
+//go:embed "locksets/2026.12.5/graph.sum"
 var Files embed.FS

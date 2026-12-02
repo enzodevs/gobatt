@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- The lint configuration drops `misspell`. It only flags English typos in comments and strings, and in products written in other languages it rejected correct words, forcing `//nolint` on every one. Lockset 2026.12.5 updates the trusted hashes of `.golangci.yml` and `.guardrails/golangci.yml`; pins are unchanged.
+
 ## 0.2.3
 
 - The gate's `generated` step fails when `go.mod` is not tidy (`go mod tidy -diff`, offline), so a package imported directly but recorded as `// indirect` no longer passes. The step now prints its diff and the fix.

@@ -16,8 +16,8 @@ import (
 
 const (
 	Module  = "github.com/enzodevs/gobatt"
-	Version = "0.2.3"
-	Current = "2026.12.4"
+	Version = "0.2.4"
+	Current = "2026.12.5"
 )
 
 type Battery struct {
@@ -67,7 +67,7 @@ func Lock(id string) (Lockset, error) {
 
 func releaseFiles(id string) (fs.FS, error) {
 	switch id {
-	case "2026.11.1", "2026.11.2", "2026.11.3", "2026.11.4", "2026.11.5", "2026.11.6", "2026.11.7", "2026.11.8", "2026.12.1", "2026.12.2", "2026.12.3":
+	case "2026.11.1", "2026.11.2", "2026.11.3", "2026.11.4", "2026.11.5", "2026.11.6", "2026.11.7", "2026.11.8", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.4":
 	default:
 		return Files, nil
 	}
