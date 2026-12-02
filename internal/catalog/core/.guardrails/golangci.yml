@@ -72,6 +72,9 @@ linters:
           msg: exit only in func main (U Exit in Main); there, use //nolint:forbidigo // reason
         - pattern: ^fmt\.Print.*$
           msg: use log/slog (P); a CLI entry point may use //nolint:forbidigo // reason
+        - pattern: ^huma\.(Get|Post|Put|Patch|Delete|Register)$
+          pkg: ^github\.com/danielgtaylor/huma/v2$
+          msg: register routes with auth.Get/Post/Put/Patch/Delete/Register so the input type declares its authorization (auth.Public, auth.SignedIn, auth.SessionOnly or an Authorize method)
     revive:
       rules:
         - name: deep-exit

@@ -93,6 +93,7 @@ func (s *Service) tokenUser(ctx context.Context, raw string) (sqlc.User, error) 
 
 type (
 	TokenIn struct {
+		SessionOnly
 		Body struct {
 			Name string `json:"name" minLength:"1" maxLength:"80"`
 			Days int    `json:"days" minimum:"1" maximum:"365"`
@@ -117,6 +118,7 @@ type (
 		Expires time.Time `json:"expires"`
 	}
 	TokenPath struct {
+		SessionOnly
 		ID uuid.UUID `path:"id"`
 	}
 )
@@ -131,7 +133,7 @@ func (s *Service) sessionUser(ctx context.Context) (sqlc.User, error) {
 }
 
 func (s *Service) registerTokens(api huma.API) {
-	huma.Post(api, "/api/auth/tokens", func(ctx context.Context, in *TokenIn) (*TokenOut, error) {
+	Post(api, s, "/api/auth/tokens", func(ctx context.Context, in *TokenIn) (*TokenOut, error) {
 		u, err := s.sessionUser(ctx)
 		if err != nil {
 			return nil, err
@@ -149,7 +151,7 @@ func (s *Service) registerTokens(api huma.API) {
 		out.Body.Token = tokenScheme + prefix + "_" + secret
 		return out, nil
 	})
-	huma.Get(api, "/api/auth/tokens", func(ctx context.Context, _ *struct{}) (*TokenList, error) {
+	Get(api, s, "/api/auth/tokens", func(ctx context.Context, _ *SessionOnly) (*TokenList, error) {
 		u, err := s.sessionUser(ctx)
 		if err != nil {
 			return nil, err
@@ -164,7 +166,7 @@ func (s *Service) registerTokens(api huma.API) {
 		}
 		return out, nil
 	})
-	huma.Delete(api, "/api/auth/tokens/{id}", func(ctx context.Context, in *TokenPath) (*struct{}, error) {
+	Delete(api, s, "/api/auth/tokens/{id}", func(ctx context.Context, in *TokenPath) (*struct{}, error) {
 		u, err := s.sessionUser(ctx)
 		if err != nil {
 			return nil, err

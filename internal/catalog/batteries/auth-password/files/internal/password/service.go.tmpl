@@ -50,6 +50,7 @@ func (s *Service) enqueueEmail(tx pgx.Tx, a EmailArgs) error {
 
 type (
 	Credentials struct {
+		auth.Public
 		Body struct {
 			Email    string `json:"email" format:"email" maxLength:"254"`
 			Password string `json:"password" minLength:"12" maxLength:"1024"`
@@ -146,6 +147,6 @@ func (s *Service) login(ctx context.Context, in *Credentials) (*auth.AccountOut,
 
 func (s *Service) Register(api huma.API) {
 	s.tokenRoutes(api)
-	huma.Post(api, "/api/auth/register", s.register)
-	huma.Post(api, "/api/auth/login", s.login)
+	auth.Post(api, s.Service, "/api/auth/register", s.register)
+	auth.Post(api, s.Service, "/api/auth/login", s.login)
 }

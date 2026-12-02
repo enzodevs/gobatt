@@ -44,7 +44,7 @@ type statusOutput struct {
 
 func register(mux *http.ServeMux) huma.API {
 	api := humago.New(mux, huma.DefaultConfig(@@app@@, "1.0.0"))
-	huma.Get(api, "/api/health", func(context.Context, *struct{}) (*statusOutput, error) {
+	auth.Get(api, nil, "/api/health", func(context.Context, *auth.Public) (*statusOutput, error) {
 		out := new(statusOutput)
 		out.Body.Status = "ok"
 		return out, nil

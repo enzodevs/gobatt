@@ -181,13 +181,13 @@ type (
 
 func (s *Service) Register(api huma.API) {
 	s.registerTokens(api)
-	huma.Post(api, "/api/auth/logout", func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+	Post(api, s, "/api/auth/logout", func(ctx context.Context, _ *Public) (*struct{}, error) {
 		if err := s.Logout(ctx); err != nil {
 			return nil, err
 		}
 		return new(struct{}), nil
 	})
-	huma.Get(api, "/api/auth/me", func(ctx context.Context, _ *struct{}) (*AccountOut, error) {
+	Get(api, s, "/api/auth/me", func(ctx context.Context, _ *SignedIn) (*AccountOut, error) {
 		u, err := s.User(ctx)
 		if err != nil {
 			return nil, err

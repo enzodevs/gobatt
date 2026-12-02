@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/platform/mail"
 	"github.com/danielgtaylor/huma/v2"
@@ -102,16 +103,19 @@ ON CONFLICT(user_id,purpose) DO UPDATE SET delivery=excluded.delivery WHERE acco
 
 type (
 	ResetRequest struct {
+		auth.Public
 		Body struct {
 			Email string `json:"email" format:"email"`
 		}
 	}
 	TokenRequest struct {
+		auth.Public
 		Body struct {
 			Token string `json:"token" maxLength:"128"`
 		}
 	}
 	ResetInput struct {
+		auth.Public
 		Body struct {
 			Token    string `json:"token" maxLength:"128"`
 			Password string `json:"password" minLength:"12" maxLength:"1024"`
@@ -161,7 +165,7 @@ func (s *Service) consume(ctx context.Context, token, purpose, password string) 
 	return nil
 }
 
-func (s *Service) resendVerification(ctx context.Context, _ *struct{}) (*struct{}, error) {
+func (s *Service) resendVerification(ctx context.Context, _ *auth.SignedIn) (*struct{}, error) {
 	account, err := s.User(ctx)
 	if err != nil {
 		return nil, err
@@ -195,14 +199,14 @@ func (s *Service) resendVerification(ctx context.Context, _ *struct{}) (*struct{
 	return new(struct{}), nil
 }
 func (s *Service) tokenRoutes(api huma.API) {
-	huma.Post(api, "/api/auth/resend-verification", s.resendVerification)
-	huma.Post(api, "/api/auth/verify", func(ctx context.Context, in *TokenRequest) (*struct{}, error) {
+	auth.Post(api, s.Service, "/api/auth/resend-verification", s.resendVerification)
+	auth.Post(api, s.Service, "/api/auth/verify", func(ctx context.Context, in *TokenRequest) (*struct{}, error) {
 		return new(struct{}), s.consume(ctx, in.Body.Token, "verify", "")
 	})
-	huma.Post(api, "/api/auth/reset", func(ctx context.Context, in *ResetInput) (*struct{}, error) {
+	auth.Post(api, s.Service, "/api/auth/reset", func(ctx context.Context, in *ResetInput) (*struct{}, error) {
 		return new(struct{}), s.consume(ctx, in.Body.Token, "reset", in.Body.Password)
 	})
-	huma.Post(api, "/api/auth/request-reset", func(ctx context.Context, in *ResetRequest) (*struct{}, error) {
+	auth.Post(api, s.Service, "/api/auth/request-reset", func(ctx context.Context, in *ResetRequest) (*struct{}, error) {
 		// Reset requests per email address across every instance, checked
 		// before the lookup so the answer does not reveal whether it exists.
 		if ok, err := s.Limits.Allow(ctx, "reset:"+strings.ToLower(in.Body.Email), 5, time.Hour); err != nil {

@@ -1,0 +1,104 @@
+package auth
+
+import (
+	"context"
+	"errors"
+
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+)
+
+// Authorizer decides whether the caller may run an operation. Every route
+// input implements it, so a route without an authorization decision does not
+// compile. Embed Public or SignedIn for the common cases; implement
+// Authorize on the input for anything finer (roles, ownership).
+type Authorizer interface {
+	Authorize(ctx context.Context, session Session) error
+}
+
+// Session gives Authorize lazy access to the caller.
+type Session struct{ accounts *Service }
+
+// User returns the signed-in user (cookie session or API token), or a 401.
+func (s Session) User(ctx context.Context) (sqlc.User, error) {
+	if s.accounts == nil {
+		return sqlc.User{}, huma.Error401Unauthorized("login required")
+	}
+	return s.accounts.User(ctx)
+}
+
+// ViaToken reports whether the request authenticated with an API token.
+func (s Session) ViaToken(ctx context.Context) bool {
+	_, ok := ctx.Value(tokenUser{}).(sqlc.User)
+	return ok
+}
+
+// Public marks a route anyone may call. Embedding it is an explicit decision.
+type Public struct{}
+
+func (Public) Authorize(context.Context, Session) error { return nil }
+
+// SignedIn marks a route that requires a user. Workspace routes still resolve
+// the workspace through tenancy.Scope, which checks membership.
+type SignedIn struct{}
+
+func (SignedIn) Authorize(ctx context.Context, s Session) error {
+	_, err := s.User(ctx)
+	return err
+}
+
+// SessionOnly marks a route a browser session may call but an API token may not.
+type SessionOnly struct{}
+
+func (SessionOnly) Authorize(ctx context.Context, s Session) error {
+	if s.ViaToken(ctx) {
+		return huma.Error403Forbidden("use a browser session for this operation")
+	}
+	_, err := s.User(ctx)
+	return err
+}
+
+type input[I any] interface {
+	*I
+	Authorizer
+}
+
+func guard[I, O any, P input[I]](accounts *Service, h func(context.Context, *I) (*O, error)) func(context.Context, *I) (*O, error) {
+	return func(ctx context.Context, in *I) (*O, error) {
+		if err := P(in).Authorize(ctx, Session{accounts}); err != nil {
+			if _, ok := errors.AsType[huma.StatusError](err); ok {
+				return nil, err
+			}
+			return nil, huma.Error403Forbidden("not allowed")
+		}
+		return h(ctx, in)
+	}
+}
+
+// Get, Post, Put, Patch and Delete register a route whose input type decides
+// access before the handler runs. accounts may be nil for Public routes.
+func Get[I, O any, P input[I]](api huma.API, accounts *Service, path string, h func(context.Context, *I) (*O, error), ops ...func(*huma.Operation)) {
+	huma.Get(api, path, guard[I, O, P](accounts, h), ops...) //nolint:forbidigo // the authorized route helper
+}
+
+func Post[I, O any, P input[I]](api huma.API, accounts *Service, path string, h func(context.Context, *I) (*O, error), ops ...func(*huma.Operation)) {
+	huma.Post(api, path, guard[I, O, P](accounts, h), ops...) //nolint:forbidigo // the authorized route helper
+}
+
+func Put[I, O any, P input[I]](api huma.API, accounts *Service, path string, h func(context.Context, *I) (*O, error), ops ...func(*huma.Operation)) {
+	huma.Put(api, path, guard[I, O, P](accounts, h), ops...) //nolint:forbidigo // the authorized route helper
+}
+
+func Patch[I, O any, P input[I]](api huma.API, accounts *Service, path string, h func(context.Context, *I) (*O, error), ops ...func(*huma.Operation)) {
+	huma.Patch(api, path, guard[I, O, P](accounts, h), ops...) //nolint:forbidigo // the authorized route helper
+}
+
+func Delete[I, O any, P input[I]](api huma.API, accounts *Service, path string, h func(context.Context, *I) (*O, error), ops ...func(*huma.Operation)) {
+	huma.Delete(api, path, guard[I, O, P](accounts, h), ops...) //nolint:forbidigo // the authorized route helper
+}
+
+// Register is huma.Register with the same authorization guard, for operations
+// that need explicit metadata.
+func Register[I, O any, P input[I]](api huma.API, accounts *Service, op huma.Operation, h func(context.Context, *I) (*O, error)) {
+	huma.Register(api, op, guard[I, O, P](accounts, h)) //nolint:forbidigo // the authorized route helper
+}

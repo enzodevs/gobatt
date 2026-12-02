@@ -1,0 +1,39 @@
+package auth_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"example.com/stack/internal/auth"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+)
+
+type ownerOnly struct{}
+
+func (*ownerOnly) Authorize(context.Context, auth.Session) error { return errors.New("not the owner") }
+
+func TestDeclaredAuthorization(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("routes", "1.0.0"))
+	ran := 0
+	auth.Get(api, nil, "/public", func(context.Context, *auth.Public) (*struct{}, error) { ran++; return new(struct{}), nil })
+	auth.Get(api, a, "/signed", func(context.Context, *auth.SignedIn) (*struct{}, error) { ran++; return new(struct{}), nil })
+	auth.Get(api, a, "/owner", func(context.Context, *ownerOnly) (*struct{}, error) { ran++; return new(struct{}), nil })
+	handler := a.Sessions.LoadAndSave(mux)
+	for path, want := range map[string]int{"/public": http.StatusNoContent, "/signed": http.StatusUnauthorized, "/owner": http.StatusForbidden} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		if rec.Code != want {
+			t.Fatalf("%s: %d, want %d", path, rec.Code, want)
+		}
+	}
+	if ran != 1 {
+		t.Fatalf("handlers ran %d times; only the public one may run", ran)
+	}
+}

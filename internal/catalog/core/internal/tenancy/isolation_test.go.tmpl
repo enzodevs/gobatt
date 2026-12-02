@@ -53,7 +53,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 	tenants := Service{Auth: a, Q: a.Q}
 	tenants.Register(api)
 	for _, scope := range []Scope{{Service: tenants}, FixedWorkspace(tenants, w.ID)} {
-		huma.Get(scope.Routes(api), scope.Path("/library"), func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+		auth.Get(scope.Routes(api), a, scope.Path("/library"), func(ctx context.Context, _ *auth.SignedIn) (*struct{}, error) {
 			_, _, err := scope.Resolve(ctx, uuid.Nil)
 			return &struct{}{}, err
 		})

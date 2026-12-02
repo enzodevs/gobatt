@@ -40,8 +40,14 @@ type Workspace struct {
 	Name string    `json:"name"`
 }
 
+// WorkspacePath addresses one workspace; Resolve checks membership.
+type WorkspacePath struct {
+	auth.SignedIn
+	Workspace uuid.UUID `path:"workspace"`
+}
+
 func (s Service) Register(api huma.API) {
-	huma.Get(api, "/api/workspaces", func(ctx context.Context, _ *struct{}) (*struct{ Body []Workspace }, error) {
+	auth.Get(api, s.Auth, "/api/workspaces", func(ctx context.Context, _ *auth.SignedIn) (*struct{ Body []Workspace }, error) {
 		u, err := s.Auth.User(ctx)
 		if err != nil {
 			return nil, err
@@ -56,10 +62,7 @@ func (s Service) Register(api huma.API) {
 		}
 		return &struct{ Body []Workspace }{list}, nil
 	})
-	huma.Get(api, "/api/workspaces/{workspace}", func(ctx context.Context, in *struct {
-		Workspace uuid.UUID `path:"workspace"`
-	},
-	) (*struct{ Body Workspace }, error) {
+	auth.Get(api, s.Auth, "/api/workspaces/{workspace}", func(ctx context.Context, in *WorkspacePath) (*struct{ Body Workspace }, error) {
 		w, _, err := s.Resolve(ctx, in.Workspace)
 		if err != nil {
 			return nil, err
