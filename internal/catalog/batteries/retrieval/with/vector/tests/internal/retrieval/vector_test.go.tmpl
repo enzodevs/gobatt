@@ -1,0 +1,20 @@
+package retrieval
+
+import "testing"
+
+func TestVectorsFromAnotherModelAreIgnored(t *testing.T) {
+	s := service(t)
+	w := workspace(t, "models")
+	if err := s.Index(t.Context(), w, "doc", manual); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(t.Context(), "UPDATE passages SET embedding_model='previous' WHERE workspace_id=$1", w); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := s.Retrieve(t.Context(), w, "blue pump", Options{Strategy: Vector}); err != nil || len(hits) != 0 {
+		t.Fatal("compared vectors across models", hits, err)
+	}
+	if hits, err := s.Retrieve(t.Context(), w, "blue pump", Options{Strategy: Hybrid}); err != nil || len(hits) != 1 {
+		t.Fatal("hybrid lost its full-text list", hits, err)
+	}
+}

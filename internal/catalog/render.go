@@ -53,6 +53,7 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 	}
 	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
 	names := []string{"core"}
+	var interactions []string // apply their migrations after both owners
 	entries, err := listFiles(source)
 	if err != nil {
 		return nil, err
@@ -69,29 +70,45 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 		root := "batteries/" + b.Name
 		names = append(names, b.Name)
 		fmt.Fprintf(&agents, "# gobatt:begin %s\nRecipes: .agents/skills/gobatt/recipes/%s/\n# gobatt:end %s\n", b.Name, b.Name, b.Name)
-		for _, folder := range []string{"files", "tests", "recipes", "migrations"} {
-			prefix := ""
-			switch folder {
-			case "recipes":
-				prefix = ".agents/skills/gobatt/recipes/" + b.Name + "/"
-			case "migrations":
-				prefix = "internal/db/migrations/" + b.Name + "/"
-			}
-			if err := collect(source, files, root+"/"+folder, prefix); err != nil {
-				return nil, err
+		roots := []string{root}
+		for _, peer := range b.Interacts {
+			if slices.ContainsFunc(order, func(other Battery) bool { return other.Name == peer }) {
+				roots = append(roots, root+"/with/"+peer)
 			}
 		}
-		parts, err := fs.Glob(source, root+"/sections/*")
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range parts {
-			data, err := fs.ReadFile(source, p)
+		partsByKey := map[string]string{}
+		for _, root := range roots {
+			for _, folder := range []string{"files", "tests", "recipes", "migrations"} {
+				prefix := ""
+				switch folder {
+				case "recipes":
+					prefix = ".agents/skills/gobatt/recipes/" + b.Name + "/"
+				case "migrations":
+					owner := b.Name
+					if root != roots[0] {
+						owner += "_" + path.Base(root)
+						interactions = append(interactions, owner)
+					}
+					prefix = "internal/db/migrations/" + owner + "/"
+				}
+				if err := collect(source, files, root+"/"+folder, prefix); err != nil {
+					return nil, err
+				}
+			}
+			parts, err := fs.Glob(source, root+"/sections/*")
 			if err != nil {
 				return nil, err
 			}
-			key := path.Base(p)
-			value := string(data)
+			for _, p := range parts {
+				data, err := fs.ReadFile(source, p)
+				if err != nil {
+					return nil, err
+				}
+				key := path.Base(p)
+				partsByKey[key] += string(data)
+			}
+		}
+		for key, value := range partsByKey {
 			if key == "modules" {
 				mods = append(mods, strings.Fields(value)...)
 				continue
@@ -128,7 +145,7 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 		}
 		sections["modules"] += m + " " + pin + "\n"
 	}
-	for _, n := range names {
+	for _, n := range slices.Concat(names, interactions) {
 		for _, p := range []string{"migrations", "queries"} {
 			dir := "internal/db/" + p + "/" + n
 			if !slices.ContainsFunc(slices.Collect(maps.Keys(files)), func(f string) bool { return strings.HasPrefix(f, dir+"/") }) {

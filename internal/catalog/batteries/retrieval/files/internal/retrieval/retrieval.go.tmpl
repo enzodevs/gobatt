@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"example.com/stack/internal/platform/ids"
-	"example.com/stack/internal/vector"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,11 +16,7 @@ import (
 
 type Strategy string
 
-const (
-	FullText Strategy = "fulltext"
-	Vector   Strategy = "vector"
-	Hybrid   Strategy = "hybrid"
-)
+const FullText Strategy = "fulltext"
 
 // Passage is one indexed slice of an application source (a document, a page, a record).
 type Passage struct {
@@ -56,11 +51,7 @@ type Service struct {
 	Language string // Postgres text search configuration, e.g. "english"; default "simple"
 }
 
-const (
-	maxPassages = 4096
-	candidates  = 50 // per ranked list before fusion
-	rrfK        = 60
-)
+const maxPassages = 4096
 
 func (s *Service) language() string {
 	if s.Language == "" {
@@ -75,20 +66,12 @@ func (s *Service) Index(ctx context.Context, workspace uuid.UUID, source string,
 	if workspace == uuid.Nil || source == "" || len(passages) > maxPassages {
 		return errors.New("invalid passages")
 	}
-	var vectors [][]float32
-	if s.Embedder != nil && len(passages) > 0 {
-		texts := make([]string, len(passages))
-		for i, p := range passages {
-			texts[i] = p.Title + "\n" + p.Body
-		}
-		var err error
-		if vectors, err = s.Embedder.Embed(ctx, texts); err != nil {
-			return fmt.Errorf("embed passages: %w", err)
-		}
-		if len(vectors) != len(passages) {
-			return errors.New("embedding count mismatch")
-		}
+	insert := func(tx pgx.Tx, id uuid.UUID, i int, p Passage) error {
+		_, err := tx.Exec(ctx, "INSERT INTO passages(workspace_id,id,source,position,title,location,body,language) VALUES($1,$2,$3,$4,$5,$6,$7,$8::regconfig)",
+			workspace, id, source, i, p.Title, p.Location, p.Body, s.language())
+		return err
 	}
+@@vectorprepare@@
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "DELETE FROM passages WHERE workspace_id=$1 AND source=$2", workspace, source); err != nil {
 			return fmt.Errorf("clear passages: %w", err)
@@ -98,12 +81,7 @@ func (s *Service) Index(ctx context.Context, workspace uuid.UUID, source string,
 			if err != nil {
 				return err
 			}
-			var embedding, model any
-			if vectors != nil {
-				embedding, model = vector.HalfVec(vectors[i]), s.Embedder.EmbeddingModel()
-			}
-			if _, err := tx.Exec(ctx, "INSERT INTO passages(workspace_id,id,source,position,title,location,body,language,embedding,embedding_model) VALUES($1,$2,$3,$4,$5,$6,$7,$8::regconfig,$9,$10)",
-				workspace, id, source, i, p.Title, p.Location, p.Body, s.language(), embedding, model); err != nil {
+			if err := insert(tx, id, i, p); err != nil {
 				return fmt.Errorf("insert passage %d: %w", i, err)
 			}
 		}
@@ -121,25 +99,6 @@ const fullTextSQL = `SELECT p.id,p.source,p.title,p.location,p.body,ts_rank_cd(p
 FROM passages p, websearch_to_tsquery($3::regconfig,$2) q
 WHERE p.workspace_id=$1 AND p.language=$3::regconfig AND p.tsv @@ q
 ORDER BY 6 DESC, p.id LIMIT $4`
-
-// The workspace is scanned exactly: a filtered HNSW scan can miss rows of a small tenant.
-const vectorSQL = `WITH scoped AS MATERIALIZED (SELECT id,embedding FROM passages WHERE workspace_id=$1 AND embedding_model=$3)
-SELECT p.id,p.source,p.title,p.location,p.body,(1-(s.embedding <=> $2))::float8
-FROM scoped s JOIN passages p ON p.workspace_id=$1 AND p.id=s.id
-ORDER BY s.embedding <=> $2, p.id LIMIT $4`
-
-// Reciprocal rank fusion: score = Σ 1/(k + rank) over the two ranked lists.
-const hybridSQL = `WITH fts AS (
-  SELECT p.id, row_number() OVER (ORDER BY ts_rank_cd(p.tsv,q) DESC, p.id) AS r
-  FROM passages p, websearch_to_tsquery($3::regconfig,$2) q
-  WHERE p.workspace_id=$1 AND p.language=$3::regconfig AND p.tsv @@ q
-  ORDER BY r LIMIT $6),
-scoped AS MATERIALIZED (SELECT id,embedding FROM passages WHERE workspace_id=$1 AND embedding_model=$5),
-vec AS (SELECT id, row_number() OVER (ORDER BY embedding <=> $4, id) AS r FROM scoped ORDER BY r LIMIT $6),
-fused AS (SELECT id, sum(1.0/($7+r))::float8 AS score FROM (SELECT * FROM fts UNION ALL SELECT * FROM vec) u GROUP BY id)
-SELECT p.id,p.source,p.title,p.location,p.body,f.score
-FROM fused f JOIN passages p ON p.workspace_id=$1 AND p.id=f.id
-ORDER BY f.score DESC, p.id LIMIT $8`
 
 // Retrieve returns at most opts.Limit sources from one workspace, best first.
 func (s *Service) Retrieve(ctx context.Context, workspace uuid.UUID, query string, opts Options) ([]Source, error) {
@@ -166,22 +125,7 @@ func (s *Service) Retrieve(ctx context.Context, workspace uuid.UUID, query strin
 	switch strategy {
 	case FullText:
 		rows, err = s.Pool.Query(ctx, fullTextSQL, workspace, query, s.language(), limit)
-	case Vector, Hybrid:
-		if s.Embedder == nil {
-			return nil, errors.New("strategy needs an embedder")
-		}
-		v, e := s.Embedder.Embed(ctx, []string{query})
-		if e != nil {
-			return nil, fmt.Errorf("embed query: %w", e)
-		}
-		if len(v) != 1 {
-			return nil, errors.New("embed query: no vector")
-		}
-		if strategy == Vector {
-			rows, err = s.Pool.Query(ctx, vectorSQL, workspace, vector.HalfVec(v[0]), s.Embedder.EmbeddingModel(), limit)
-		} else {
-			rows, err = s.Pool.Query(ctx, hybridSQL, workspace, query, s.language(), vector.HalfVec(v[0]), s.Embedder.EmbeddingModel(), candidates, rrfK, limit)
-		}
+@@vectorquery@@
 	default:
 		return nil, fmt.Errorf("unknown strategy %q", strategy)
 	}

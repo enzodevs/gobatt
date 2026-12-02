@@ -2,7 +2,8 @@ package retrieval
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"slices"
 
 	"example.com/stack/internal/ai"
 	"example.com/stack/internal/platform/env"
@@ -13,18 +14,18 @@ type searchInput struct {
 	Query string `json:"query" jsonschema:"description=What to look for in the workspace sources"`
 }
 
-var errUnknownStrategy = errors.New("RETRIEVAL_STRATEGY must be fulltext, vector or hybrid")
+var strategies = []Strategy{FullText@@vectorstrategies@@}
+
+func defaultStrategy() Strategy { return strategies[len(strategies)-1] }
 
 // Load reads RETRIEVAL_STRATEGY and RETRIEVAL_LANGUAGE.
 func Load() (Strategy, string, error) {
 	r := env.New()
-	s := Strategy(r.String("RETRIEVAL_STRATEGY", string(Hybrid)))
-	switch s {
-	case FullText, Vector, Hybrid:
+	s := Strategy(r.String("RETRIEVAL_STRATEGY", string(defaultStrategy())))
+	if slices.Contains(strategies, s) {
 		return s, r.String("RETRIEVAL_LANGUAGE", "simple"), nil
-	default:
-		return "", "", errUnknownStrategy
 	}
+	return "", "", fmt.Errorf("RETRIEVAL_STRATEGY must be one of %v", strategies)
 }
 
 // RegisterTool offers one strategy to every agent step as a Genkit tool,

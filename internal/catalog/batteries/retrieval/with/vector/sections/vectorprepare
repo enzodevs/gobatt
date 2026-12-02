@@ -1,0 +1,7 @@
+	if s.Embedder != nil && len(passages) > 0 {
+		var err error
+		insert, err = s.vectorInserter(ctx, workspace, source, passages)
+		if err != nil {
+			return err
+		}
+	}

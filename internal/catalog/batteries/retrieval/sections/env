@@ -1,2 +1,3 @@
-RETRIEVAL_STRATEGY=hybrid
+# Empty uses fulltext, or hybrid when vector is installed.
+RETRIEVAL_STRATEGY=
 RETRIEVAL_LANGUAGE=simple

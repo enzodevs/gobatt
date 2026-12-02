@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- `retrieval` now requires only `ai`. Without `vector`, indexing and full-text search use plain Postgres and boot rejects vector or hybrid strategies. Install `vector` for embeddings and the existing hybrid default. Re-index existing passages after adding `vector`.
+- Lockset 2026.12.3 adds the lexical-only and vector-enabled retrieval selections to the acceptance matrix. Dependency pins and core gate hashes are unchanged.
+
 ## 0.2.1
 
 - Lockset 2026.12.2 pins curated escalations for four recipe-only entries: failsafe-go (`http-client`: circuit breakers, bulkheads, hedging), Otter (`cache`), OpenFeature go-sdk (`flags`: percentage rollouts, providers) and shopspring/decimal (`money`). Each recipe still starts with the stdlib; adopting its escalation at the pin `gobatt show` prints needs no dependency trailers, and `doctor` does not report it as drift. A different version still is.

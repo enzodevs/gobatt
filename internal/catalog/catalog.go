@@ -16,8 +16,8 @@ import (
 
 const (
 	Module  = "github.com/enzodevs/gobatt"
-	Version = "0.2.1"
-	Current = "2026.12.2"
+	Version = "0.2.2"
+	Current = "2026.12.3"
 )
 
 type Battery struct {
@@ -66,7 +66,9 @@ func Lock(id string) (Lockset, error) {
 }
 
 func releaseFiles(id string) (fs.FS, error) {
-	if id != "2026.11.1" && id != "2026.11.2" && id != "2026.11.3" && id != "2026.11.4" && id != "2026.11.5" && id != "2026.11.6" && id != "2026.11.7" && id != "2026.11.8" {
+	switch id {
+	case "2026.11.1", "2026.11.2", "2026.11.3", "2026.11.4", "2026.11.5", "2026.11.6", "2026.11.7", "2026.11.8", "2026.12.1", "2026.12.2":
+	default:
 		return Files, nil
 	}
 	data, err := Files.ReadFile("locksets/" + id + "/templates.zip")
@@ -91,6 +93,17 @@ func RetainedMigrations(id string, removed []string) ([]string, error) {
 		owner, _, _ := strings.Cut(strings.TrimPrefix(p, "batteries/"), "/")
 		if slices.Contains(removed, owner) {
 			retained = append(retained, path.Join("internal/db/migrations", owner, path.Base(p)))
+		}
+	}
+	paths, err = fs.Glob(source, "batteries/*/with/*/migrations/*.sql")
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range paths {
+		parts := strings.Split(p, "/")
+		owner, peer := parts[1], parts[3]
+		if slices.Contains(removed, owner) || slices.Contains(removed, peer) {
+			retained = append(retained, path.Join("internal/db/migrations", owner+"_"+peer, path.Base(p)))
 		}
 	}
 	return retained, nil

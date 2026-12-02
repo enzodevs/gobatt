@@ -75,7 +75,7 @@ func TestPrefetchCommandNamesTheSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := prefetchCommand(order); got != "gobatt prefetch --core-only --with ai,retrieval,vector" {
+	if got := prefetchCommand(order); got != "gobatt prefetch --core-only --with ai,retrieval" {
 		t.Fatal(got)
 	}
 	if got := prefetchCommand(nil); got != "gobatt prefetch --core-only" {

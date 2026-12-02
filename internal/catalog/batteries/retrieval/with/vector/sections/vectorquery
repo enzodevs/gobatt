@@ -1,0 +1,2 @@
+	case Vector, Hybrid:
+		rows, err = s.queryVector(ctx, workspace, query, strategy, limit)

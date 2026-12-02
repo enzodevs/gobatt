@@ -1,0 +1,74 @@
+package retrieval
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"example.com/stack/internal/vector"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	Vector     Strategy = "vector"
+	Hybrid     Strategy = "hybrid"
+	candidates          = 50
+	rrfK                = 60
+)
+
+func (s *Service) vectorInserter(ctx context.Context, workspace uuid.UUID, source string, passages []Passage) (func(pgx.Tx, uuid.UUID, int, Passage) error, error) {
+	texts := make([]string, len(passages))
+	for i, p := range passages {
+		texts[i] = p.Title + "\n" + p.Body
+	}
+	vectors, err := s.Embedder.Embed(ctx, texts)
+	if err != nil {
+		return nil, fmt.Errorf("embed passages: %w", err)
+	}
+	if len(vectors) != len(passages) {
+		return nil, errors.New("embedding count mismatch")
+	}
+	return func(tx pgx.Tx, id uuid.UUID, i int, p Passage) error {
+		_, err := tx.Exec(ctx, "INSERT INTO passages(workspace_id,id,source,position,title,location,body,language,embedding,embedding_model) VALUES($1,$2,$3,$4,$5,$6,$7,$8::regconfig,$9,$10)",
+			workspace, id, source, i, p.Title, p.Location, p.Body, s.language(), vector.HalfVec(vectors[i]), s.Embedder.EmbeddingModel())
+		return err
+	}, nil
+}
+
+// The workspace is scanned exactly: a filtered HNSW scan can miss rows of a small tenant.
+const vectorSQL = `WITH scoped AS MATERIALIZED (SELECT id,embedding FROM passages WHERE workspace_id=$1 AND embedding_model=$3)
+SELECT p.id,p.source,p.title,p.location,p.body,(1-(s.embedding <=> $2))::float8
+FROM scoped s JOIN passages p ON p.workspace_id=$1 AND p.id=s.id
+ORDER BY s.embedding <=> $2, p.id LIMIT $4`
+
+// Reciprocal rank fusion: score = Σ 1/(k + rank) over the two ranked lists.
+const hybridSQL = `WITH fts AS (
+  SELECT p.id, row_number() OVER (ORDER BY ts_rank_cd(p.tsv,q) DESC, p.id) AS r
+  FROM passages p, websearch_to_tsquery($3::regconfig,$2) q
+  WHERE p.workspace_id=$1 AND p.language=$3::regconfig AND p.tsv @@ q
+  ORDER BY r LIMIT $6),
+scoped AS MATERIALIZED (SELECT id,embedding FROM passages WHERE workspace_id=$1 AND embedding_model=$5),
+vec AS (SELECT id, row_number() OVER (ORDER BY embedding <=> $4, id) AS r FROM scoped ORDER BY r LIMIT $6),
+fused AS (SELECT id, sum(1.0/($7+r))::float8 AS score FROM (SELECT * FROM fts UNION ALL SELECT * FROM vec) u GROUP BY id)
+SELECT p.id,p.source,p.title,p.location,p.body,f.score
+FROM fused f JOIN passages p ON p.workspace_id=$1 AND p.id=f.id
+ORDER BY f.score DESC, p.id LIMIT $8`
+
+func (s *Service) queryVector(ctx context.Context, workspace uuid.UUID, query string, strategy Strategy, limit int) (pgx.Rows, error) {
+	if s.Embedder == nil {
+		return nil, errors.New("strategy needs an embedder")
+	}
+	v, e := s.Embedder.Embed(ctx, []string{query})
+	if e != nil {
+		return nil, fmt.Errorf("embed query: %w", e)
+	}
+	if len(v) != 1 {
+		return nil, errors.New("embed query: no vector")
+	}
+	if strategy == Vector {
+		return s.Pool.Query(ctx, vectorSQL, workspace, vector.HalfVec(v[0]), s.Embedder.EmbeddingModel(), limit)
+	}
+
+	return s.Pool.Query(ctx, hybridSQL, workspace, query, s.language(), vector.HalfVec(v[0]), s.Embedder.EmbeddingModel(), candidates, rrfK, limit)
+}

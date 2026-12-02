@@ -25,7 +25,7 @@ func TestRelease(t *testing.T) {
 	for _, b := range order {
 		names = append(names, b.Name)
 	}
-	if !slices.Equal(names, []string{"jobs", "mail", "auth-password", "ai", "vector", "retrieval"}) {
+	if !slices.Equal(names, []string{"jobs", "mail", "auth-password", "ai", "retrieval"}) {
 		t.Fatal(names)
 	}
 	for _, n := range []string{"unknown", "mcp"} {

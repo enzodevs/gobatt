@@ -175,7 +175,7 @@ func TestPreviousBatteryRelease(t *testing.T) {
 	}
 }
 
-func TestInstallationVectorWidth(t *testing.T) {
+func TestLexicalRetrieval(t *testing.T) {
 	entries, err := List()
 	if err != nil {
 		t.Fatal(err)
@@ -184,11 +184,42 @@ func TestInstallationVectorWidth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	files, err := Render("example.test/fts", "fts", Current, order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, content := range files {
+		if strings.HasPrefix(p, "internal/db/migrations/") && (bytes.Contains(content, []byte("halfvec")) || bytes.Contains(content, []byte("EXTENSION IF NOT EXISTS vector"))) {
+			t.Fatal("lexical schema includes vectors:", p)
+		}
+	}
+	if !strings.Contains(string(files["internal/retrieval/tool.go"]), "[]Strategy{FullText}") {
+		t.Fatal("lexical build must expose only fulltext")
+	}
+	prior, err := ListFor("2026.12.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err = Resolve(prior, []string{"retrieval"})
+	if err != nil || len(order) != 3 || order[1].Name != "vector" {
+		t.Fatalf("previous release dependencies: %v %v", order, err)
+	}
+}
+
+func TestInstallationVectorWidth(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := Resolve(entries, []string{"retrieval", "vector"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	files, err := RenderWidth("example.test/portal", "portal", Current, order, 768)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for p, needle := range map[string]string{"internal/ai/models.go": "Dimensions = 768", "internal/db/migrations/retrieval/00801_retrieval.sql": "halfvec(768)"} {
+	for p, needle := range map[string]string{"internal/ai/models.go": "Dimensions = 768", "internal/db/migrations/retrieval_vector/00802_passage_embeddings.sql": "halfvec(768)"} {
 		if !strings.Contains(string(files[p]), needle) {
 			t.Fatalf("%s missing %s", p, needle)
 		}
