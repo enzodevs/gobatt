@@ -68,10 +68,10 @@ func TestListBudgetAndShowDetails(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if run(t.Context(), []string{"show", "chat", "--json"}, &out, &out) != 0 {
+	if run(t.Context(), []string{"show", "ai", "--json"}, &out, &out) != 0 {
 		t.Fatal(&out)
 	}
-	for _, want := range []string{"license", "version", "recipes", "files", "internal/chat/service.go"} {
+	for _, want := range []string{"license", "version", "recipes", "files", "internal/ai/agent.go"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal(want, &out)
 		}

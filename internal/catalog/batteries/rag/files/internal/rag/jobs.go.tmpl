@@ -159,12 +159,12 @@ const scopedSearch = `WITH scoped AS MATERIALIZED (SELECT concat(c.document_id,'
 
 var errReindex = errors.New("reindex workspace documents for the configured embedding model and dimension")
 
-func (s *Service) Search(ctx context.Context, workspace uuid.UUID, query string) ([]ai.Source, error) {
+func (s *Service) Search(ctx context.Context, workspace uuid.UUID, query string) ([]Source, error) {
 	v, err := s.embed(ctx, []string{query})
 	if err != nil {
 		return nil, err
 	}
-	var hits []ai.Source
+	var hits []Source
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var mismatch bool
 		if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM documents WHERE workspace_id=$1 AND status='ready' AND (embedding_model IS DISTINCT FROM $2 OR embedding_dimensions IS DISTINCT FROM $3))", workspace, s.Models.EmbeddingModel(), ai.Dimensions).Scan(&mismatch); e != nil {
@@ -177,7 +177,7 @@ func (s *Service) Search(ctx context.Context, workspace uuid.UUID, query string)
 		if e != nil {
 			return e
 		}
-		hits, e = pgx.CollectRows(rows, pgx.RowToStructByPos[ai.Source])
+		hits, e = pgx.CollectRows(rows, pgx.RowToStructByPos[Source])
 		return e
 	})
 	if err != nil {

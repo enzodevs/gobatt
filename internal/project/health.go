@@ -368,7 +368,7 @@ func Prefetch(ctx context.Context, names []string) (err error) {
 	if err := downloadGraph(ctx, files["go.mod"], files["go.sum"]); err != nil {
 		return err
 	}
-	for _, src := range []string{"core/tools/schema", "batteries/chat/files/tools/reducer"} {
+	for _, src := range []string{"core/tools/schema", "batteries/ai/files/tools/reducer"} {
 		for _, p := range []string{"package.json", "pnpm-lock.yaml"} {
 			data, e := catalog.Files.ReadFile(src + "/" + p)
 			if e != nil {

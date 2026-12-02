@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"example.com/stack/internal/ai"
 	"example.com/stack/internal/db/sqlc"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
@@ -41,7 +40,7 @@ func (s *Service) Register(api huma.API) {
 	huma.Get(api, route+"/search", func(ctx context.Context, in *struct {
 		Path
 		Query string `query:"q" required:"true" minLength:"1" maxLength:"2048"`
-	}) (*struct{ Body []ai.Source }, error) {
+	}) (*struct{ Body []Source }, error) {
 		w, _, err := s.Access.Resolve(ctx, in.Workspace)
 		if err != nil {
 			return nil, err
@@ -53,7 +52,7 @@ func (s *Service) Register(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("document search unavailable")
 		}
-		return &struct{ Body []ai.Source }{hits}, nil
+		return &struct{ Body []Source }{hits}, nil
 	})
 	huma.Get(api, route, func(ctx context.Context, in *Path) (*struct{ Body []Doc }, error) {
 		w, _, err := s.Access.Resolve(ctx, in.Workspace)

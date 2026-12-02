@@ -112,14 +112,7 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 		}
 	}
 	if setup := sections["models"]; setup != "" {
-		if slices.Contains(names, "rag") && !slices.Contains(names, "chat") {
-			setup = "if options.Embedder == nil {\n" + setup + "}\n"
-		}
 		sections["models"] = "var models *ai.Models\n" + setup
-	}
-	// Optional integrations run after both constructors, in either selection order.
-	if slices.Contains(names, "rag") && slices.Contains(names, "chat") {
-		sections["construct"] += "chatService.Scope.Search = docs.Search\nchatService.Titles = docs.Titles\n"
 	}
 	sections["agents"] += agents.String()
 	for _, key := range []string{"imports", "dbimports"} {

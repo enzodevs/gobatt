@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func checkStream(t *testing.T, client *http.Client, origin string) {
+func checkAgent(t *testing.T, client *http.Client, origin string) {
 	t.Helper()
 	pool, err := db.Open(t.Context(), databaseURL)
 	if err != nil {
@@ -41,10 +41,6 @@ func checkStream(t *testing.T, client *http.Client, origin string) {
 	if err = a.Q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: w.ID, UserID: u.ID}); err != nil {
 		t.Fatal(err)
 	}
-	c, err := a.Q.CreateConversation(ctx, sqlc.CreateConversationParams{WorkspaceID: w.ID, Title: "stream"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err = a.Establish(ctx, u.ID, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +48,11 @@ func checkStream(t *testing.T, client *http.Client, origin string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(map[string]any{"workspace": w.ID, "id": c.ID, "text": "test echo", "requestId": "e2e"})
+	body, err := json.Marshal(map[string]any{"workspace": w.ID, "messages": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"type": "text", "text": "tool:echo e2e"}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/chat", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/agent", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

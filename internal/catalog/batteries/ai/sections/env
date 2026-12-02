@@ -1,4 +1,5 @@
 AI_FAKE=1
-CHAT_MODEL=googleai/gemini-3.5-flash
-CHAT_MODELS=googleai/gemini-3.5-flash
+AI_MODEL=googleai/gemini-3.5-flash
+AI_MODELS=googleai/gemini-3.5-flash
 AI_EMBEDDING_MODEL=googleai/gemini-embedding-2
+AI_SYSTEM_PROMPT=

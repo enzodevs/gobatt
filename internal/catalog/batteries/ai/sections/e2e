@@ -1,0 +1,1 @@
+checkAgent(t,client,"http://"+addr)

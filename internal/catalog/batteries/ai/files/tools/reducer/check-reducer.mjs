@@ -1,4 +1,5 @@
-// Run by TestFakeStream in the gate on bytes emitted by the real Go handler.
+// Run by TestAgentStream in the gate on bytes emitted by the real Go handler.
+// Without `stored` it prints the reduced message for the Go test to inspect.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { readUIMessageStream } from "ai";
@@ -27,4 +28,5 @@ for await (const message of readUIMessageStream({
 }))
   final = message;
 assert.deepEqual(errors, expectedError ? [expectedError] : []);
-assert.deepEqual(JSON.parse(JSON.stringify(final)), stored);
+if (stored === undefined) process.stdout.write(JSON.stringify(final));
+else assert.deepEqual(JSON.parse(JSON.stringify(final)), stored);

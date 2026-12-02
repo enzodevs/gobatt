@@ -21,6 +21,7 @@ type Config struct {
 	Models         []string
 	Key            string
 	KeyFile        string
+	SystemPrompt   string
 }
 
 func Load() (Config, error) {
@@ -30,10 +31,11 @@ func Load() (Config, error) {
 		Reflection:     r.Bool("GENKIT_REFLECTION_ENABLED", false),
 		GenkitEnv:      r.String("GENKIT_ENV", ""),
 		Fake:           r.Bool("AI_FAKE", false),
-		Model:          r.String("CHAT_MODEL", "googleai/gemini-3.5-flash"),
-		Models:         r.List("CHAT_MODELS", []string{"googleai/gemini-3.5-flash"}),
+		Model:          r.String("AI_MODEL", "googleai/gemini-3.5-flash"),
+		Models:         r.List("AI_MODELS", []string{"googleai/gemini-3.5-flash"}),
 		Key:            r.String("GEMINI_API_KEY", ""),
 		KeyFile:        r.String("GEMINI_API_KEY_FILE", ""),
+		SystemPrompt:   r.String("AI_SYSTEM_PROMPT", ""),
 	}
 	if err := r.Err(); err != nil {
 		return Config{}, err
@@ -45,7 +47,7 @@ func Load() (Config, error) {
 		return Config{}, errors.New("disable Genkit reflection in this server")
 	}
 	if !slices.Contains(c.Models, c.Model) {
-		return Config{}, errors.New("CHAT_MODEL not allowed by CHAT_MODELS")
+		return Config{}, errors.New("AI_MODEL not allowed by AI_MODELS")
 	}
 	if !c.Fake && c.KeyFile != "" {
 		b, e := os.ReadFile(c.KeyFile)

@@ -20,16 +20,6 @@ func TestCoreTemplate(t *testing.T) {
 			t.Fatal(path)
 		}
 	}
-	lock, err := Lock(Current)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range lock.Goldens {
-		data, err := Files.ReadFile("batteries/chat/tests/internal/chat/testdata/" + name)
-		if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != want {
-			t.Fatalf("golden %s: %v", name, err)
-		}
-	}
 	for p, data := range files {
 		if bytes.Contains(data, []byte("example.com/stack")) || bytes.Contains(data, []byte("@@")) {
 			t.Fatal(p)
@@ -37,13 +27,13 @@ func TestCoreTemplate(t *testing.T) {
 	}
 }
 
-func TestModelAccessWithoutChat(t *testing.T) {
+func TestAgentOwnsTheStream(t *testing.T) {
 	entries, err := List()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"ai", "chat"} {
-		order, err := Resolve(entries, []string{name})
+	for _, names := range [][]string{{"ai"}, {"rag"}} {
+		order, err := Resolve(entries, names)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,40 +41,19 @@ func TestModelAccessWithoutChat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := files["internal/ai/models.go"]; !ok {
-			t.Fatal("missing model access")
-		}
-		for _, path := range []string{"internal/chat/service.go", "internal/db/migrations/chat/00303_chat.sql", "tools/reducer/package.json"} {
-			if _, ok := files[path]; ok != (name == "chat") {
-				t.Fatalf("%s owns %s: %t", name, path, ok)
+		for _, path := range []string{"internal/ai/agent.go", "internal/uistream/events.go", "tools/reducer/package.json"} {
+			if _, ok := files[path]; !ok {
+				t.Fatalf("%v misses %s", names, path)
 			}
-		}
-	}
-}
-
-func TestOptionalDocumentSearch(t *testing.T) {
-	entries, err := List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, names := range [][]string{{"rag"}, {"rag", "chat"}, {"chat", "rag"}} {
-		order, err := Resolve(entries, names)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files, err := Render("example.test/search", "search", Current, order)
-		if err != nil {
-			t.Fatal(err)
 		}
 		src := string(files["cmd/server/batteries_gen.go"])
-		hook := strings.Index(src, "chatService.Scope.Search = docs.Search")
-		if len(names) == 1 {
-			if hook >= 0 || files["internal/chat/service.go"] != nil {
-				t.Fatal("standalone RAG included chat")
-			}
-		} else if hook < strings.Index(src, "docs,err:=rag.New") || hook < strings.Index(src, "chatService:=chat.Service") {
-			t.Fatal("hook precedes a constructor")
+		tool := strings.Index(src, "docs.RegisterTool(models)")
+		if (names[0] == "rag") != (tool > strings.Index(src, "docs,err:=rag.New")) {
+			t.Fatalf("%v: document tool wiring", names)
 		}
+	}
+	if _, err := Resolve(entries, []string{"chat"}); err == nil {
+		t.Fatal("chat is a recipe now")
 	}
 }
 

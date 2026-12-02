@@ -1,4 +1,0 @@
-if options.ChatTools==nil {options.ChatTools=ai.InstallChatTools}
- options.ChatTools(models)
- if options.ChatPolicy.Allow==nil && options.ChatPolicy.Ground==nil {options.ChatPolicy=ai.DefaultChatPolicy()}
-chatConfig,err:=chat.Load();if err!=nil{return err};chatService:=chat.Service{Pool:pool,Access:options.access(tenants),Q:sqlc.New(pool),Models:models,Default:models.DefaultModel(),SystemPrompt:chatConfig.SystemPrompt,Scope:ai.Scope{Policy:options.ChatPolicy},DailyTurnLimit:chatConfig.DailyTurnLimit};chatService.Register(api);mux.HandleFunc("POST /api/chat",chatService.Stream)

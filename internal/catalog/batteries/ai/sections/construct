@@ -1,0 +1,1 @@
+agent:=&ai.Agent{Models:models,Access:options.access(tenants),Log:log};mux.HandleFunc("POST /api/agent",agent.Stream)

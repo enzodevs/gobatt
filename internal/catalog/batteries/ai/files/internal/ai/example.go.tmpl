@@ -1,0 +1,36 @@
+package ai
+
+import (
+	"context"
+
+	"github.com/firebase/genkit/go/core"
+	"github.com/firebase/genkit/go/genkit"
+	"github.com/google/uuid"
+)
+
+// Examples are owned code: change or delete them. They show one
+// workspace-scoped tool the agent may call and one typed flow.
+type Examples struct {
+	Summarize *core.Flow[string, string, struct{}]
+}
+
+type echoInput struct {
+	Text string `json:"text" jsonschema:"description=Text to repeat"`
+}
+
+type echoOutput struct {
+	Workspace uuid.UUID `json:"workspace"`
+	Text      string    `json:"text"`
+}
+
+// RegisterExamples adds the example tool to every agent step and defines the flow.
+func RegisterExamples(m *Models) Examples {
+	echo := DefineScoped(m.G, "echo", "Repeat a short text back with the current workspace", func(_ context.Context, w uuid.UUID, in echoInput) (echoOutput, error) {
+		return echoOutput{Workspace: w, Text: in.Text}, nil
+	})
+	m.Tools = append(m.Tools, echo)
+	summarize := genkit.DefineFlow(m.G, "summarize", func(ctx context.Context, text string) (string, error) {
+		return m.GenerateText(ctx, m.DefaultModel(), "Summarize in one sentence:\n\n"+text, nil)
+	})
+	return Examples{Summarize: summarize}
+}

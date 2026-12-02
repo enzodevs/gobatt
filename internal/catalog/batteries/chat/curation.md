@@ -1,3 +1,7 @@
-# Chat engine
+# Curation review, 2026-12-01
 
-Owned Go infrastructure for durable workspace turns, approvals and the AI SDK UI stream. The pinned client reducer checks that a reload reproduces the live message. Model and provider dependencies are pinned by the required AI battery.
+## Chat — ADOPT · recipe on the ai battery
+
+Durable conversations, approvals, admission and daily limits are product decisions (retention, sharing, who approves what). v0.1 shipped them as a 2,800-line battery; v0.2 keeps only the stream adapter and a stateless agent endpoint in `ai` and teaches the rest as a recipe.
+- No package: storage is Postgres through sqlc; the wire format is the AI SDK UI message stream already pinned by the `ai` battery's reducer check.
+- Risk: replayed POSTs starting duplicate turns, cross-workspace IDs, and approvals executed without an authenticated decision. The recipe's verification list covers each.

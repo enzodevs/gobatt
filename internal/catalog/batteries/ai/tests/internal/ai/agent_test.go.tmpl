@@ -1,0 +1,123 @@
+package ai
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http/httptest"
+	"os/exec"
+	"strings"
+	"testing"
+
+	ui "example.com/stack/internal/uistream"
+	"github.com/google/uuid"
+)
+
+func request(text string) agentRequest {
+	var in agentRequest
+	body := `{"messages":[{"role":"user","parts":[{"type":"text","text":` + mustJSON(text) + `},{"type":"tool-echo","text":"ignored"}]}]}`
+	if err := json.Unmarshal([]byte(body), &in); err != nil {
+		panic(err)
+	}
+	return in
+}
+
+func mustJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// reduce feeds the wire bytes to the pinned AI SDK reducer and returns the message it built.
+func reduce(t *testing.T, wire string) map[string]any {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "node", "../../tools/reducer/check-reducer.mjs")
+	cmd.Stdin = strings.NewReader(mustJSON(map[string]any{"wire": wire}))
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("pinned reducer rejected the stream: %v\n%s", err, stderr.String())
+	}
+	var msg map[string]any
+	if err := json.Unmarshal(out.Bytes(), &msg); err != nil {
+		t.Fatal(err)
+	}
+	return msg
+}
+
+func TestAgentStream(t *testing.T) {
+	m := NewModels(t.Context(), Config{Fake: true, Model: "fake", Models: []string{"fake"}})
+	RegisterExamples(m)
+	a := &Agent{Models: m}
+	w := uuid.New()
+	rec := httptest.NewRecorder()
+	s := ui.Open(rec)
+	history, err := request("tool:echo hi").history("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.run(Scoped(t.Context(), w), s, "fake", history); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Done(); err != nil {
+		t.Fatal(err)
+	}
+	msg := reduce(t, rec.Body.String())
+	var kinds []string
+	var tool, text map[string]any
+	for _, raw := range msg["parts"].([]any) {
+		p := raw.(map[string]any)
+		kinds = append(kinds, p["type"].(string))
+		switch p["type"] {
+		case "tool-echo":
+			tool = p
+		case "text":
+			text = p
+		}
+	}
+	if strings.Join(kinds, ",") != "step-start,tool-echo,step-start,text" {
+		t.Fatal(kinds)
+	}
+	out, _ := tool["output"].(map[string]any)
+	if tool["state"] != "output-available" || out["workspace"] != w.String() || out["text"] != "hi" {
+		t.Fatal("tool part", tool)
+	}
+	if !strings.HasPrefix(text["text"].(string), "echo returned ") || text["state"] != "done" {
+		t.Fatal("text part", text)
+	}
+}
+
+func TestAgentToolFailureReachesTheModel(t *testing.T) {
+	m := NewModels(t.Context(), Config{Fake: true, Model: "fake", Models: []string{"fake"}})
+	RegisterExamples(m)
+	rec := httptest.NewRecorder()
+	s := ui.Open(rec)
+	history, err := request("tool:echo hi").history("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No workspace in the context: the scoped tool refuses and the turn still settles.
+	if err := (&Agent{Models: m}).run(t.Context(), s, "fake", history); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Done(); err != nil {
+		t.Fatal(err)
+	}
+	msg := reduce(t, rec.Body.String())
+	if !strings.Contains(mustJSON(msg), `"state":"output-error"`) {
+		t.Fatal(msg)
+	}
+}
+
+func TestAgentHistory(t *testing.T) {
+	h, err := request("hello").history("be brief")
+	if err != nil || len(h) != 2 || h[0].Text() != "be brief" || h[1].Text() != "hello" {
+		t.Fatal(h, err)
+	}
+	for _, bad := range []agentRequest{{}, {Messages: make([]uiMessage, maxMessages+1)}, request(strings.Repeat("x", maxText+1))} {
+		if _, err := bad.history(""); err == nil {
+			t.Fatal("accepted invalid conversation")
+		}
+	}
+}

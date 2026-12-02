@@ -1,1 +1,4 @@
 internal/ai TestWorkspaceToolScope
+internal/ai TestAgentStream
+internal/uistream TestSequences
+internal/uistream TestTypedEvents

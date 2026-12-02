@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	sdk "github.com/firebase/genkit/go/ai"
@@ -12,31 +13,34 @@ import (
 
 func TestWorkspaceToolScope(t *testing.T) {
 	m := NewModels(t.Context(), Config{Fake: true})
-	InstallChatTools(m)
-	a, b := uuid.New(), uuid.New()
-	rows := map[uuid.UUID]string{a: "first private row", b: "second private row"}
-	scope := Scope{Search: func(_ context.Context, w uuid.UUID, query string) ([]Source, error) {
-		return []Source{{Text: rows[w] + query}}, nil
-	}}
-	for w, want := range rows {
-		out, e := m.RunTool(Scoped(t.Context(), w, scope), "search_documents", map[string]any{"text": "same"})
-		if e != nil {
-			t.Fatal(e)
+	RegisterExamples(m)
+	for _, w := range []uuid.UUID{uuid.New(), uuid.New()} {
+		out, err := m.RunTool(Scoped(t.Context(), w), "echo", map[string]any{"text": "same"})
+		if err != nil {
+			t.Fatal(err)
 		}
-		var hits []Source
-		wire, e := json.Marshal(out)
-		if e != nil {
-			t.Fatal(e)
+		wire, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if e := json.Unmarshal(wire, &hits); e != nil || len(hits) != 1 || hits[0].Text != want+"same" {
-			t.Fatal("wrong tenant result", out)
+		var got echoOutput
+		if err := json.Unmarshal(wire, &got); err != nil || got.Workspace != w || got.Text != "same" {
+			t.Fatal("tool saw another workspace", out)
 		}
 	}
-	if _, e := m.RunTool(t.Context(), "search_documents", ToolInput{"same"}); e == nil {
-		t.Fatal("unscoped lookup succeeded")
+	if _, err := m.RunTool(t.Context(), "echo", map[string]any{"text": "x"}); err == nil {
+		t.Fatal("unscoped tool call succeeded")
 	}
-	if _, e := m.RunTool(t.Context(), "unregistered", ToolInput{"private"}); e == nil {
-		t.Fatal("direct action execution")
+	if _, err := m.RunTool(Scoped(t.Context(), uuid.New()), "unregistered", map[string]any{}); err == nil {
+		t.Fatal("unregistered tool executed")
+	}
+}
+
+func TestExampleFlow(t *testing.T) {
+	m := NewModels(t.Context(), Config{Fake: true, Model: "fake", Models: []string{"fake"}})
+	out, err := RegisterExamples(m).Summarize.Run(t.Context(), "a long text")
+	if err != nil || !strings.Contains(out, "a long text") {
+		t.Fatal(out, err)
 	}
 }
 
@@ -83,27 +87,5 @@ func TestEmbeddingModelConfig(t *testing.T) {
 	t.Setenv("AI_EMBEDDING_MODEL", "other/")
 	if _, err := Load(); err == nil {
 		t.Fatal("invalid embedding model accepted")
-	}
-}
-
-func TestProductToolPolicy(t *testing.T) {
-	m := NewModels(t.Context(), Config{Fake: true, Models: []string{"fake"}})
-	if len(m.Tools) != 0 {
-		t.Fatal("standalone AI registered chat tools")
-	}
-	InstallChatTools(m)
-	policy := DefaultChatPolicy()
-	policy.Allow = func(s Scope, name string) bool { return s.Retrieved && name == "echo" }
-	ctx := Scoped(t.Context(), uuid.New(), Scope{Policy: policy})
-	history := []*sdk.Message{sdk.NewUserTextMessage("lookup"), sdk.NewMessage(sdk.RoleTool, nil, sdk.NewToolResponsePart(&sdk.ToolResponse{Name: "search_documents", Output: []Source{}}))}
-	step := ForStep(ctx, history)
-	if refs := m.stepTools(step); len(refs) != 1 || refs[0].Name() != "echo" {
-		t.Fatalf("advertised %v", refs)
-	}
-	if _, err := m.RunTool(step, "echo", ToolInput{"balance"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.RunTool(step, "current_time", struct{}{}); err == nil {
-		t.Fatal("executed excluded tool")
 	}
 }

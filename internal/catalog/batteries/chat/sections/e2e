@@ -1,1 +1,0 @@
-checkStream(t,client,"http://"+addr)

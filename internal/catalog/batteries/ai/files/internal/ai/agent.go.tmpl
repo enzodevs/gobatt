@@ -1,0 +1,249 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/tenancy"
+	ui "example.com/stack/internal/uistream"
+	sdk "github.com/firebase/genkit/go/ai"
+	"github.com/google/uuid"
+)
+
+// Agent streams one stateless agent turn in the AI SDK UI message protocol.
+// The client (useChat) sends the conversation; nothing is stored. Durable
+// conversations, approvals and quotas are the `chat` recipe.
+type Agent struct {
+	Models *Models
+	Access tenancy.Scope
+	Log    *slog.Logger
+}
+
+type (
+	agentRequest struct {
+		Workspace uuid.UUID   `json:"workspace"`
+		Model     string      `json:"model"`
+		Messages  []uiMessage `json:"messages"`
+	}
+	uiMessage struct {
+		Role  string `json:"role"`
+		Parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"parts"`
+	}
+)
+
+const (
+	maxSteps    = 4
+	maxMessages = 64
+	maxText     = 32 << 10
+)
+
+var agentSlots = make(chan struct{}, 8)
+
+// history keeps the text of user and assistant messages; the server never
+// trusts tool parts sent back by a client.
+func (in agentRequest) history(system string) ([]*sdk.Message, error) {
+	if len(in.Messages) == 0 || len(in.Messages) > maxMessages {
+		return nil, errors.New("invalid message count")
+	}
+	var out []*sdk.Message
+	if system != "" {
+		out = append(out, sdk.NewSystemTextMessage(system))
+	}
+	size := 0
+	for _, m := range in.Messages {
+		var text strings.Builder
+		for _, p := range m.Parts {
+			if p.Type == "text" {
+				text.WriteString(p.Text)
+			}
+		}
+		size += text.Len()
+		switch {
+		case text.Len() == 0:
+			continue
+		case m.Role == "user":
+			out = append(out, sdk.NewUserTextMessage(text.String()))
+		case m.Role == "assistant":
+			out = append(out, sdk.NewModelTextMessage(text.String()))
+		}
+	}
+	if size > maxText || len(out) == 0 || out[len(out)-1].Role != sdk.RoleUser {
+		return nil, errors.New("invalid conversation")
+	}
+	return out, nil
+}
+
+func (a *Agent) Stream(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	var in agentRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in); err != nil {
+		http.Error(w, "invalid submission", http.StatusBadRequest)
+		return
+	}
+	history, err := in.history(a.Models.config.SystemPrompt)
+	if err != nil {
+		http.Error(w, "invalid submission", http.StatusBadRequest)
+		return
+	}
+	if in.Model == "" {
+		in.Model = a.Models.DefaultModel()
+	}
+	if !a.Models.Allowed(in.Model) {
+		http.Error(w, "model unavailable", http.StatusBadRequest)
+		return
+	}
+	workspace, _, err := a.Access.Resolve(ctx, in.Workspace)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	select {
+	case agentSlots <- struct{}{}:
+		defer func() { <-agentSlots }()
+	default:
+		http.Error(w, "model capacity exhausted", http.StatusTooManyRequests)
+		return
+	}
+	s := ui.Open(w)
+	if err := a.run(Scoped(ctx, workspace.ID), s, in.Model, history); err != nil {
+		a.logger().ErrorContext(ctx, "agent turn failed", "error", err)
+		if e := s.Error(ui.Error{Text: "generation failed"}); e != nil {
+			return
+		}
+	}
+	if err := s.Done(); err != nil {
+		a.logger().WarnContext(ctx, "agent stream closed", "error", err)
+	}
+}
+
+func (a *Agent) logger() *slog.Logger {
+	if a.Log == nil {
+		return slog.Default()
+	}
+	return a.Log
+}
+
+// run executes model steps until the model answers without tools.
+func (a *Agent) run(ctx context.Context, s *ui.Stream, model string, history []*sdk.Message) error {
+	if err := s.Start(ui.Start{MessageID: uuid.NewString()}); err != nil {
+		return err
+	}
+	for range maxSteps {
+		if err := s.StartStep(ui.StartStep{}); err != nil {
+			return err
+		}
+		resp, err := a.step(ctx, s, model, history)
+		if err != nil {
+			return err
+		}
+		history = append(history, resp.Message)
+		calls := resp.ToolRequests()
+		for _, call := range calls {
+			reply, err := a.tool(ctx, s, call)
+			if err != nil {
+				return err
+			}
+			history = append(history, reply)
+		}
+		if err := s.FinishStep(ui.FinishStep{}); err != nil {
+			return err
+		}
+		if len(calls) == 0 {
+			return s.Finish(ui.Finish{Reason: finishReason(resp.FinishReason)})
+		}
+	}
+	return errors.New("agent step limit")
+}
+
+// step streams the text of one provider call.
+func (a *Agent) step(ctx context.Context, s *ui.Stream, model string, history []*sdk.Message) (*sdk.ModelResponse, error) {
+	id, sent := uuid.NewString(), ""
+	emit := func(text string) error {
+		if text == "" {
+			return nil
+		}
+		if sent == "" {
+			if err := s.TextStart(ui.TextStart{ID: id}); err != nil {
+				return err
+			}
+		}
+		sent += text
+		return s.TextDelta(ui.TextDelta{ID: id, Delta: text})
+	}
+	resp, err := a.Models.Generate(ctx, model, history, func(_ context.Context, c *sdk.ModelResponseChunk) error {
+		for _, p := range c.Content {
+			if !p.IsText() || p.IsReasoning() {
+				continue
+			}
+			text := p.Text
+			if c.Aggregated {
+				text = strings.TrimPrefix(text, sent)
+			}
+			if err := emit(text); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.FinishReason == sdk.FinishReasonAborted || resp.FinishReason == sdk.FinishReasonFailed {
+		return nil, errors.New("provider did not complete generation")
+	}
+	if sent == "" {
+		if err := emit(resp.Text()); err != nil {
+			return nil, err
+		}
+	}
+	if sent != "" {
+		if err := s.TextEnd(ui.TextEnd{ID: id}); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
+// tool runs one requested tool. A tool failure is reported to the model and
+// the client; only stream failures end the turn.
+func (a *Agent) tool(ctx context.Context, s *ui.Stream, p *sdk.Part) (*sdk.Message, error) {
+	req, call := p.ToolRequest, uuid.NewString()
+	if err := s.ToolInputAvailable(ui.ToolInputAvailable{Call: call, Name: req.Name, Input: req.Input}); err != nil {
+		return nil, err
+	}
+	out, err := a.Models.RunTool(ctx, req.Name, req.Input)
+	if err != nil {
+		a.logger().WarnContext(ctx, "agent tool failed", "tool", req.Name, "error", err)
+		out = map[string]string{"error": "tool failed"}
+		if e := s.ToolOutputError(ui.ToolOutputError{Call: call, ErrorText: "tool failed"}); e != nil {
+			return nil, e
+		}
+	} else if e := s.ToolOutputAvailable(ui.ToolOutputAvailable{Call: call, Output: out}); e != nil {
+		return nil, e
+	}
+	return sdk.NewMessage(sdk.RoleTool, nil, sdk.NewToolResponsePart(&sdk.ToolResponse{Name: req.Name, Ref: req.Ref, Output: out})), nil
+}
+
+func finishReason(r sdk.FinishReason) string {
+	switch r {
+	case sdk.FinishReasonStop:
+		return "stop"
+	case sdk.FinishReasonLength:
+		return "length"
+	case sdk.FinishReasonBlocked:
+		return "content-filter"
+	case sdk.FinishReasonAborted, sdk.FinishReasonFailed, sdk.FinishReasonInterrupted, sdk.FinishReasonOther, sdk.FinishReasonUnknown:
+		return "other"
+	default:
+		return "other"
+	}
+}

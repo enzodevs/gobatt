@@ -1,14 +1,14 @@
+// Package ai binds Genkit to the configured provider, the deterministic fake
+// model and the tools the application registers at startup.
 package ai
 
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	sdk "github.com/firebase/genkit/go/ai"
 	"github.com/firebase/genkit/go/genkit"
@@ -19,84 +19,33 @@ import (
 
 const Dimensions = @@dimensions@@
 
-type (
-	Models struct {
-		G       *genkit.Genkit
-		config  Config
-		Tools   []sdk.ToolRef
-		actions map[string]Action
-	}
-	ToolInput struct {
-		Text string `json:"text"`
-	}
-	Source struct {
-		ID       string `json:"id"`
-		Title    string `json:"title"`
-		Text     string `json:"text"`
-		Location string `json:"location"`
-	}
-	Scope struct {
-		workspace     uuid.UUID
-		Retrieved     bool
-		Policy        ToolPolicy
-		DisableSearch bool
-		RequireSearch bool
-		PlainAnswer   bool
-		ReadyTitles   []string
-		Search        func(context.Context, uuid.UUID, string) ([]Source, error)
-	}
-	scopeKey struct{}
-)
-
-func Scoped(ctx context.Context, w uuid.UUID, s Scope) context.Context {
-	s.workspace = w
-	return context.WithValue(ctx, scopeKey{}, s)
+// Models owns the Genkit instance and the tools offered to every agent step.
+type Models struct {
+	G      *genkit.Genkit
+	Tools  []sdk.ToolRef
+	config Config
 }
 
-// ForStep freezes the tool policy against the history sent to the provider.
-func ForStep(ctx context.Context, history []*sdk.Message) context.Context {
-	s, _ := ctx.Value(scopeKey{}).(Scope)
-	s.Retrieved = retrievalIndex(history) >= 0
-	s.RequireSearch = s.RequireSearch && !s.DisableSearch && !s.PlainAnswer && !s.Retrieved && len(history) > 0 && history[len(history)-1].Role == sdk.RoleUser
-	return context.WithValue(ctx, scopeKey{}, s)
+type workspaceKey struct{}
+
+// Scoped binds the authorized workspace that scoped tools read. Only the
+// server sets it, after authorization; the model never chooses a workspace.
+func Scoped(ctx context.Context, workspace uuid.UUID) context.Context {
+	return context.WithValue(ctx, workspaceKey{}, workspace)
 }
 
-type ToolPolicy struct {
-	Allow  func(Scope, string) bool
-	Ground func([]*sdk.Message) ([]*sdk.Message, error)
-}
-
-func DefaultChatPolicy() ToolPolicy { return ToolPolicy{Allow: chatAllows, Ground: groundedHistory} }
-
-func StepAllows(ctx context.Context, name string) bool {
-	s, _ := ctx.Value(scopeKey{}).(Scope)
-	if s.PlainAnswer {
-		return false
-	}
-	return s.Policy.Allow == nil || s.Policy.Allow(s, name)
-}
-func chatAllows(s Scope, name string) bool {
-	switch {
-	case s.Retrieved:
-		return IsDisplay(name)
-	case s.RequireSearch:
-		return name == "search_documents"
-	default:
-		return !s.DisableSearch || name != "search_documents"
-	}
-}
-
-func DefineScoped[I, O any](g *genkit.Genkit, name, description string, run func(context.Context, Scope, uuid.UUID, I) (O, error)) sdk.ToolRef {
+// DefineScoped registers a tool that runs only inside an authorized workspace.
+func DefineScoped[I, O any](g *genkit.Genkit, name, description string, run func(context.Context, uuid.UUID, I) (O, error)) sdk.ToolRef {
 	return genkit.DefineTool(g, name, description, func(ctx *sdk.ToolContext, in I) (O, error) {
-		s, ok := ctx.Value(scopeKey{}).(Scope)
-		if !ok || s.workspace == uuid.Nil {
+		w, ok := ctx.Value(workspaceKey{}).(uuid.UUID)
+		if !ok || w == uuid.Nil {
 			var zero O
 			return zero, errors.New("missing authenticated workspace")
 		}
-		return run(ctx, s, s.workspace, in)
+		return run(ctx, w, in)
 	})
 }
-func (m *Models) Approval(name string) (Action, bool) { a, ok := m.actions[name]; return a, ok }
+
 func New(ctx context.Context) (*Models, error) {
 	config, err := Load()
 	if err != nil {
@@ -105,9 +54,7 @@ func New(ctx context.Context) (*Models, error) {
 	return NewModels(ctx, config), nil
 }
 
-func (m *Models) DefaultModel() string { return m.config.Model }
-
-// NewModels binds explicitly configured model and tool implementations.
+// NewModels binds the configured provider, or the local fake model.
 func NewModels(ctx context.Context, c Config) *Models {
 	if c.EmbeddingModel == "" {
 		c.EmbeddingModel = "googleai/gemini-embedding-2"
@@ -120,58 +67,20 @@ func NewModels(ctx context.Context, c Config) *Models {
 	if c.Fake {
 		genkit.DefineModelAction(g, "local/fake", &sdk.ModelOptions{Supports: &sdk.ModelSupports{Multiturn: true, Tools: true}}, fake)
 	}
-	return &Models{G: g, config: c, actions: map[string]Action{}}
+	return &Models{G: g, config: c}
 }
 
-func InstallChatTools(m *Models) {
-	g := m.G
-	echo := genkit.DefineTool(g, "echo", "Echo a short text", func(_ *sdk.ToolContext, in ToolInput) (string, error) { return in.Text, nil })
-	type searchInput struct {
-		Query string `json:"query" jsonschema:"description=Search terms for the workspace documents"`
-	}
-	search := DefineScoped(g, "search_documents", "Find relevant passages in the ready workspace documents using a search query", func(ctx context.Context, s Scope, w uuid.UUID, in searchInput) ([]Source, error) {
-		if s.Search == nil || s.DisableSearch {
-			return nil, errors.New("search unavailable")
-		}
-		if strings.TrimSpace(in.Query) == "" {
-			return nil, errors.New("empty search query")
-		}
-		return s.Search(ctx, w, in.Query)
-	})
-	clock := genkit.DefineTool(g, "current_time", "Return the current UTC time", func(_ *sdk.ToolContext, _ struct{}) (string, error) {
-		return time.Now().UTC().Format(time.RFC3339), nil
-	})
-	refs := append([]sdk.ToolRef{echo, search, clock}, displayTools(g)...)
+func (m *Models) DefaultModel() string     { return m.config.Model }
+func (m *Models) Allowed(name string) bool { return slices.Contains(m.config.Models, name) }
 
-	m.Tools = append(m.Tools, refs...)
-}
-
-// RegisterAction binds an approval-only tool during startup.
-func (m *Models) RegisterAction(a Action) {
-	m.actions[a.Name] = a
-	m.Tools = append(m.Tools, a.define(m.G))
-}
-
+// RunTool executes a registered tool requested by the model.
 func (m *Models) RunTool(ctx context.Context, name string, input any) (any, error) {
-	if _, action := m.Approval(name); action || !StepAllows(ctx, name) || !slices.ContainsFunc(m.Tools, func(ref sdk.ToolRef) bool { return ref.Name() == name }) {
-		return nil, errors.New("tool not enabled for direct execution")
+	if !slices.ContainsFunc(m.Tools, func(ref sdk.ToolRef) bool { return ref.Name() == name }) {
+		return nil, errors.New("tool not enabled")
 	}
 	tool := genkit.LookupTool(m.G, name)
 	if tool == nil {
 		return nil, errors.New("unknown tool")
-	}
-	// Older model requests used "text"; the published search schema uses "query".
-	if args, ok := input.(map[string]any); ok && name == "search_documents" && args["query"] == nil {
-		input = map[string]any{"query": args["text"]}
-	}
-	if IsDisplay(name) {
-		wire, err := json.Marshal(input)
-		if err != nil {
-			return nil, fmt.Errorf("encode display: %w", err)
-		}
-		if len(wire) > 64<<10 {
-			return nil, errors.New("display exceeds size limit")
-		}
 	}
 	out, err := tool.RunRaw(ctx, input)
 	if err != nil {
@@ -179,60 +88,39 @@ func (m *Models) RunTool(ctx context.Context, name string, input any) (any, erro
 	}
 	return out, nil
 }
-func (m *Models) stepTools(ctx context.Context) []sdk.ToolRef {
-	return slices.DeleteFunc(slices.Clone(m.Tools), func(ref sdk.ToolRef) bool { return !StepAllows(ctx, ref.Name()) })
-}
-func (m *Models) Allowed(name string) bool { return slices.Contains(m.config.Models, name) }
 
-// GenerateText submits a tool-free prompt, optionally streaming it to the caller.
+// GenerateText submits a tool-free prompt, optionally streaming it.
 func (m *Models) GenerateText(ctx context.Context, name, prompt string, cb sdk.ModelStreamCallback) (string, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return "", errors.New("empty prompt")
 	}
-	scope, _ := ctx.Value(scopeKey{}).(Scope)
-	scope.PlainAnswer = true
-	resp, err := m.Generate(context.WithValue(ctx, scopeKey{}, scope), name, []*sdk.Message{sdk.NewUserTextMessage(prompt)}, cb)
+	resp, err := m.generate(ctx, name, []*sdk.Message{sdk.NewUserTextMessage(prompt)}, nil, cb)
 	if err != nil {
 		return "", err
 	}
 	return resp.Text(), nil
 }
 
+// Generate runs one model step with every registered tool. Tool requests are
+// returned to the caller, which executes them and decides whether to continue.
 func (m *Models) Generate(ctx context.Context, name string, history []*sdk.Message, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
-	if !slices.Contains(m.config.Models, name) {
+	return m.generate(ctx, name, history, m.Tools, cb)
+}
+
+func (m *Models) generate(ctx context.Context, name string, history []*sdk.Message, tools []sdk.ToolRef, cb sdk.ModelStreamCallback) (*sdk.ModelResponse, error) {
+	if !m.Allowed(name) {
 		return nil, errors.New("model is not allowed")
 	}
-	ctx = ForStep(ctx, history)
-	refs := m.stepTools(ctx)
-	scope, _ := ctx.Value(scopeKey{}).(Scope)
 	if len(history) == 0 {
 		return nil, errors.New("empty model history")
 	}
-	force := scope.RequireSearch
-	// After retrieval keep the same grounded question for every remaining
-	// provider call, including the prose following a display.
-	retrieved := retrievalIndex(history)
-	if retrieved >= 0 && !m.config.Fake && scope.Policy.Ground != nil {
-		grounded, err := scope.Policy.Ground(history[:retrieved+1])
-		if err != nil {
-			return nil, err
-		}
-		history = append(grounded, history[retrieved+1:]...)
-	}
-	opts := []sdk.GenerateOption{sdk.WithMessages(history...), sdk.WithTools(refs...), sdk.WithReturnToolRequests(true), sdk.WithStreaming(cb)}
+	opts := []sdk.GenerateOption{sdk.WithMessages(history...), sdk.WithTools(tools...), sdk.WithReturnToolRequests(true), sdk.WithStreaming(cb)}
 	if m.config.Fake {
 		name = "local/fake"
 	} else {
-		cfg := genai.GenerateContentConfig{MaxOutputTokens: 2048}
-		if force {
-			cfg.ToolConfig = &genai.ToolConfig{FunctionCallingConfig: &genai.FunctionCallingConfig{Mode: genai.FunctionCallingConfigModeAny, AllowedFunctionNames: []string{"search_documents"}}}
-		} else if len(refs) > 0 {
-			cfg.ToolConfig = &genai.ToolConfig{FunctionCallingConfig: &genai.FunctionCallingConfig{Mode: genai.FunctionCallingConfigModeAuto}}
-		}
-		opts = append(opts, sdk.WithConfig(&cfg))
+		opts = append(opts, sdk.WithConfig(&genai.GenerateContentConfig{MaxOutputTokens: 2048}))
 	}
-	opts = append(opts, sdk.WithModelName(name))
-	resp, err := genkit.Generate(ctx, m.G, opts...)
+	resp, err := genkit.Generate(ctx, m.G, append(opts, sdk.WithModelName(name))...)
 	if err != nil {
 		return resp, fmt.Errorf("generate: %w", err)
 	}
@@ -246,6 +134,8 @@ func (m *Models) EmbeddingModel() string {
 	return m.config.EmbeddingModel
 }
 
+// Embed returns one vector of Dimensions per text. The fake model hashes words,
+// so equal texts embed equally and offline tests stay deterministic.
 func (m *Models) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	if m.config.Fake {
 		out := make([][]float32, len(texts))
