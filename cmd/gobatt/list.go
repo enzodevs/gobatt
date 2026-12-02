@@ -64,6 +64,9 @@ func show(b catalog.Battery) (result, error) {
 	}
 	slices.Sort(d.Files)
 	lines := []string{fmt.Sprintf("%s %s · %s · %s · %s", b.Name, b.Version, b.Kind, b.Status, b.License), b.Summary, "requires: " + strings.Join(b.Requires, ", ")}
+	if b.Scaling != "" {
+		lines = append(lines, "scaling: "+b.Scaling)
+	}
 	for _, module := range slices.Sorted(maps.Keys(d.Versions)) {
 		lines = append(lines, module+" "+d.Versions[module])
 	}
