@@ -8,7 +8,6 @@ import (
 	"example.com/stack/internal/jobs"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
 	"io"
 	"log/slog"
 	"net/http"
@@ -46,7 +45,7 @@ func TestSignedDelivery(t *testing.T) {
 	}
 	t.Setenv("WEBHOOK_DELIVERY_URL", dest.URL+"/callback?access=sensitive")
 	t.Setenv("WEBHOOK_DELIVERY_SECRET", key)
-	j, err := jobs.New(database, slog.Default())
+	j, err := jobs.New(t.Context(), database, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +72,7 @@ func TestSignedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker := DeliveryWorker{Service: s}
-	job := &river.Job[DeliveryArgs]{Args: DeliveryArgs{id}}
+	job := DeliveryArgs{id}
 	if worker.Work(ctx, job) == nil {
 		t.Fatal("503 acknowledged")
 	}

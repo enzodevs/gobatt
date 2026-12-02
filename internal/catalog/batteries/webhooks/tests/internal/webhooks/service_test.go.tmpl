@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -41,7 +40,7 @@ func TestSignedInbox(t *testing.T) {
 	key := "whsec_aWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWk="
 	t.Setenv("WEBHOOK_SECRET", key)
 	t.Setenv("WEBHOOK_WORKSPACE_ID", w.ID.String())
-	j, err := jobs.New(database, slog.Default())
+	j, err := jobs.New(t.Context(), database, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +79,7 @@ func TestSignedInbox(t *testing.T) {
 	send(body, 204)
 	send(body, 204)
 	var inbox, queued int
-	if err := database.QueryRow(ctx, "SELECT (SELECT count(*) FROM webhook_events),(SELECT count(*) FROM river_job WHERE kind='webhook_events_process')").Scan(&inbox, &queued); err != nil || inbox != 1 || queued != 1 {
+	if err := database.QueryRow(ctx, "SELECT (SELECT count(*) FROM webhook_events),(SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid LIKE 'webhook-event:%')").Scan(&inbox, &queued); err != nil || inbox != 1 || queued != 1 {
 		t.Fatalf("deduplication: %d %d %v", inbox, queued, err)
 	}
 	handled := 0
@@ -97,7 +96,7 @@ func TestSignedInbox(t *testing.T) {
 		}
 		return nil
 	}}
-	if err := worker.Work(ctx, &river.Job[EventArgs]{Args: EventArgs{w.ID, "evt_test"}}); err == nil {
+	if err := worker.Work(ctx, EventArgs{w.ID, "evt_test"}); err == nil {
 		t.Fatal("handler failure acknowledged")
 	}
 	var rolledBack bool
@@ -105,7 +104,7 @@ func TestSignedInbox(t *testing.T) {
 		t.Fatal("partial commit", err)
 	}
 	for range 2 {
-		if err := worker.Work(ctx, &river.Job[EventArgs]{Args: EventArgs{w.ID, "evt_test"}}); err != nil {
+		if err := worker.Work(ctx, EventArgs{w.ID, "evt_test"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,7 +129,7 @@ func TestConfiguredKeyStrength(t *testing.T) {
 			}
 			for _, size := range []int{1, 31, 32, 33} {
 				t.Setenv(key, "whsec_"+base64.StdEncoding.EncodeToString(make([]byte, size)))
-				j, err := jobs.New(database, slog.Default())
+				j, err := jobs.New(t.Context(), database, slog.Default())
 				if err != nil {
 					t.Fatal(err)
 				}

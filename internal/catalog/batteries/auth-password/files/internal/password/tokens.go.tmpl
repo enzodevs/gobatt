@@ -17,34 +17,35 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
 )
 
-type EmailArgs struct {
-	User    uuid.UUID `json:"user"`
-	Purpose string    `json:"purpose"`
-	Epoch   int64     `json:"epoch"`
-}
+// EmailJob is the jobs name of account email delivery.
+const EmailJob = "account_email"
 
-func (EmailArgs) Kind() string { return "account_email" }
+// EmailArgs carries a time-ordered Delivery ID: a newer request supersedes an older one.
+type EmailArgs struct {
+	User     uuid.UUID `json:"user"`
+	Purpose  string    `json:"purpose"`
+	Epoch    int64     `json:"epoch"`
+	Delivery uuid.UUID `json:"delivery"`
+}
 
 // EmailRenderer supplies the subject and optional plain-text introduction.
 type EmailRenderer func(purpose string) (subject, intro string)
 type EmailWorker struct {
 	Render EmailRenderer
-	river.WorkerDefaults[EmailArgs]
 	Pool   *pgxpool.Pool
 	Mail   *mail.Mailer
 	Origin string
 	Key    []byte
 }
 
-func (w *EmailWorker) Work(ctx context.Context, job *river.Job[EmailArgs]) error {
-	if len(w.Key) != 32 || job.JobRow == nil || job.ID <= 0 {
+func (w *EmailWorker) Work(ctx context.Context, a EmailArgs) error {
+	if len(w.Key) != 32 || a.Delivery.Version() != 7 {
 		return errors.New("invalid email delivery identity or key")
 	}
 	mac := hmac.New(sha256.New, w.Key)
-	if _, err := fmt.Fprintf(mac, "%s/%s/%d/%d", job.Args.User, job.Args.Purpose, job.Args.Epoch, job.ID); err != nil {
+	if _, err := fmt.Fprintf(mac, "%s/%s/%d/%s", a.User, a.Purpose, a.Epoch, a.Delivery); err != nil {
 		return err
 	}
 	token := hex.EncodeToString(mac.Sum(nil))
@@ -52,16 +53,16 @@ func (w *EmailWorker) Work(ctx context.Context, job *river.Job[EmailArgs]) error
 	var email string
 	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
-		u, e := q.LockUser(ctx, job.Args.User)
+		u, e := q.LockUser(ctx, a.User)
 		if e != nil {
 			return e
 		}
-		if u.CredentialEpoch != job.Args.Epoch || (job.Args.Purpose == "verify" && u.VerifiedAt.Valid) {
+		if u.CredentialEpoch != a.Epoch || (a.Purpose == "verify" && u.VerifiedAt.Valid) {
 			return nil
 		}
 		var issued bool
-		e = tx.QueryRow(ctx, `INSERT INTO account_email_deliveries(user_id,purpose,job_id) VALUES($1,$2,$3)
-ON CONFLICT(user_id,purpose) DO UPDATE SET job_id=excluded.job_id WHERE account_email_deliveries.job_id < excluded.job_id RETURNING true`, u.ID, job.Args.Purpose, job.ID).Scan(&issued)
+		e = tx.QueryRow(ctx, `INSERT INTO account_email_deliveries(user_id,purpose,delivery) VALUES($1,$2,$3)
+ON CONFLICT(user_id,purpose) DO UPDATE SET delivery=excluded.delivery WHERE account_email_deliveries.delivery < excluded.delivery RETURNING true`, u.ID, a.Purpose, a.Delivery).Scan(&issued)
 		if errors.Is(e, pgx.ErrNoRows) {
 			var valid bool
 			if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM email_tokens WHERE digest=$1 AND expires_at>now())", digest[:]).Scan(&valid); e != nil {
@@ -76,10 +77,10 @@ ON CONFLICT(user_id,purpose) DO UPDATE SET job_id=excluded.job_id WHERE account_
 			return e
 		}
 		email = u.Email
-		if e := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: u.ID, Purpose: job.Args.Purpose}); e != nil {
+		if e := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: u.ID, Purpose: a.Purpose}); e != nil {
 			return e
 		}
-		return q.IssueToken(ctx, sqlc.IssueTokenParams{Digest: digest[:], UserID: u.ID, Purpose: job.Args.Purpose, ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(20 * time.Minute), Valid: true}})
+		return q.IssueToken(ctx, sqlc.IssueTokenParams{Digest: digest[:], UserID: u.ID, Purpose: a.Purpose, ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(20 * time.Minute), Valid: true}})
 	})
 	if err != nil {
 		return fmt.Errorf("issue token: %w", err)
@@ -87,10 +88,10 @@ ON CONFLICT(user_id,purpose) DO UPDATE SET job_id=excluded.job_id WHERE account_
 	if email == "" {
 		return nil
 	}
-	subject, body := job.Args.Purpose+" your account", w.Origin+"/account/"+job.Args.Purpose+"#"+token
+	subject, body := a.Purpose+" your account", w.Origin+"/account/"+a.Purpose+"#"+token
 	if w.Render != nil {
 		var intro string
-		subject, intro = w.Render(job.Args.Purpose)
+		subject, intro = w.Render(a.Purpose)
 		if intro != "" {
 			body = intro + "\n\n" + body
 		}
@@ -182,8 +183,7 @@ func (s *Service) resendVerification(ctx context.Context, _ *struct{}) (*struct{
 		if tag.RowsAffected() != 1 {
 			return huma.Error429TooManyRequests("verification requested recently")
 		}
-		_, e = s.Jobs.InsertTx(ctx, tx, EmailArgs{User: u.ID, Purpose: "verify", Epoch: u.CredentialEpoch}, nil)
-		return e
+		return s.enqueueEmail(tx, EmailArgs{User: u.ID, Purpose: "verify", Epoch: u.CredentialEpoch})
 	})
 	if status, ok := errors.AsType[huma.StatusError](err); ok {
 		return nil, status
@@ -209,7 +209,9 @@ func (s *Service) tokenRoutes(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("request unavailable")
 		}
-		if _, err := s.Jobs.Insert(ctx, EmailArgs{User: u.ID, Purpose: "reset", Epoch: u.CredentialEpoch}, nil); err != nil {
+		if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			return s.enqueueEmail(tx, EmailArgs{User: u.ID, Purpose: "reset", Epoch: u.CredentialEpoch})
+		}); err != nil {
 			return nil, huma.Error500InternalServerError("request unavailable")
 		}
 		return new(struct{}), nil

@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
 	"github.com/stripe/stripe-go/v87"
 	"github.com/stripe/stripe-go/v87/webhook"
 	"log/slog"
@@ -41,7 +40,7 @@ func TestSignedInbox(t *testing.T) {
 	key := "whsec_dGVzdC1zaWduaW5nLXNlY3JldA=="
 	t.Setenv("STRIPE_WEBHOOK_SECRET", key)
 	t.Setenv("STRIPE_WORKSPACE_ID", w.ID.String())
-	j, err := jobs.New(database, slog.Default())
+	j, err := jobs.New(t.Context(), database, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +80,7 @@ func TestSignedInbox(t *testing.T) {
 	send(body, 204)
 	send(body, 204)
 	var inbox, queued int
-	if err := database.QueryRow(ctx, "SELECT (SELECT count(*) FROM stripe_events),(SELECT count(*) FROM river_job WHERE kind='stripe_events_process')").Scan(&inbox, &queued); err != nil || inbox != 1 || queued != 1 {
+	if err := database.QueryRow(ctx, "SELECT (SELECT count(*) FROM stripe_events),(SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid LIKE 'stripe-event:%')").Scan(&inbox, &queued); err != nil || inbox != 1 || queued != 1 {
 		t.Fatalf("deduplication: %d %d %v", inbox, queued, err)
 	}
 	handled := 0
@@ -98,7 +97,7 @@ func TestSignedInbox(t *testing.T) {
 		}
 		return nil
 	}}
-	if err := worker.Work(ctx, &river.Job[EventArgs]{Args: EventArgs{w.ID, "evt_test"}}); err == nil {
+	if err := worker.Work(ctx, EventArgs{w.ID, "evt_test"}); err == nil {
 		t.Fatal("handler failure acknowledged")
 	}
 	var rolledBack bool
@@ -106,7 +105,7 @@ func TestSignedInbox(t *testing.T) {
 		t.Fatal("partial commit", err)
 	}
 	for range 2 {
-		if err := worker.Work(ctx, &river.Job[EventArgs]{Args: EventArgs{w.ID, "evt_test"}}); err != nil {
+		if err := worker.Work(ctx, EventArgs{w.ID, "evt_test"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -139,7 +138,7 @@ func TestRetryOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jobsService, err := jobs.New(database, slog.Default())
+	jobsService, err := jobs.New(t.Context(), database, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +162,7 @@ func TestRetryOperation(t *testing.T) {
 	stub := new(intentStub)
 	s.intents = stub
 	w := IntentWorker{service: s}
-	job := &river.Job[IntentArgs]{Args: args}
+	job := args
 	if w.Work(ctx, job) == nil {
 		t.Fatal("lost timeout")
 	}

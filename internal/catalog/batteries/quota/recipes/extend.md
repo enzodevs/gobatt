@@ -1,6 +1,6 @@
 # Enforce a shared tenant quota
 
-Create a table keyed by workspace, action, and bucket start. In one transaction use database time and INSERT ON CONFLICT DO UPDATE with a WHERE condition on the count. Deny when RETURNING produces no row. Use River to expire old buckets.
+Create a table keyed by workspace, action, and bucket start. In one transaction use database time and INSERT ON CONFLICT DO UPDATE with a WHERE condition on the count. Deny when RETURNING produces no row. Expire old buckets with a scheduled job (jobs battery, `dbos.CreateSchedule`).
 
 ## Verification
 

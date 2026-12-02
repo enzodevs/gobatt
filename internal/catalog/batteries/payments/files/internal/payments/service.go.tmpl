@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
 	"github.com/stripe/stripe-go/v87"
 	"github.com/stripe/stripe-go/v87/webhook"
 	"io"
@@ -45,18 +44,18 @@ type EventArgs struct {
 	ID        string    `json:"id"`
 }
 
-func (EventArgs) Kind() string { return "stripe_events_process" }
+// EventJob is the jobs name of Stripe event processing.
+const EventJob = "stripe_events_process"
 
 type EventWorker struct {
-	river.WorkerDefaults[EventArgs]
 	pool   *pgxpool.Pool
 	handle EventHandler
 }
 
-func (w *EventWorker) Work(ctx context.Context, j *river.Job[EventArgs]) error {
+func (w *EventWorker) Work(ctx context.Context, a EventArgs) error {
 	return pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
-		event, err := q.LockStripeEvent(ctx, sqlc.LockStripeEventParams{WorkspaceID: j.Args.Workspace, EventID: j.Args.ID})
+		event, err := q.LockStripeEvent(ctx, sqlc.LockStripeEventParams{WorkspaceID: a.Workspace, EventID: a.ID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -93,8 +92,9 @@ func NewWithOptions(pool *pgxpool.Pool, jobService *jobs.Service, options Option
 	if cfg.APIKey != "" {
 		s.intents = stripe.NewClient(cfg.APIKey).V1PaymentIntents
 	}
-	jobs.AddWorker(jobService, &IntentWorker{service: s})
-	jobs.AddWorker(jobService, &EventWorker{pool: pool, handle: options.Handle})
+	if err := errors.Join(jobs.Register(jobService, IntentJob, (&IntentWorker{service: s}).Work), jobs.Register(jobService, EventJob, (&EventWorker{pool: pool, handle: options.Handle}).Work)); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 func (s *Service) verify(body []byte, r *http.Request) (string, string, string, error) {
@@ -152,8 +152,7 @@ func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 		if e != nil || count == 0 {
 			return e
 		}
-		_, e = s.jobs.Client.InsertTx(ctx, tx, EventArgs{workspace, id}, nil)
-		return e
+		return jobs.EnqueueTx(s.jobs, tx, EventJob, EventArgs{workspace, id}, "stripe-event:"+workspace.String()+":"+id)
 	})
 	if err != nil {
 		http.Error(w, "inbox unavailable", http.StatusServiceUnavailable)

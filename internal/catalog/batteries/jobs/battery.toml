@@ -1,15 +1,15 @@
 name = "jobs"
-version = "0.1.0"
+version = "0.2.0"
 kind = "code"
 status = "ADOPT"
-summary = "River v0.51.2 (periodic = best effort)"
-license = "MPL-2.0 (unmodified dep)"
+summary = "DBOS Transact Go v1.10.0: durable jobs and workflows in Postgres, transactional enqueue, retries, global concurrency"
+license = "MIT"
 requires = []
 conflicts = []
 interacts = ["mail"]
-modules = ["github.com/riverqueue/river", "github.com/riverqueue/river/riverdriver/riverpgxv5"]
+modules = ["github.com/dbos-inc/dbos-transact-golang"]
 extensions = []
 compose = ""
 env = ["WORKER_IN_SERVER","JOB_CONCURRENCY"]
 managed_blocks = ["agents", "env", "required"]
-e2e = ["TestWorkerConfiguration"]
+e2e = ["TestWorkerConfiguration", "TestTransactionalEnqueue"]

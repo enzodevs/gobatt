@@ -1,43 +1,127 @@
-package jobs
+package jobs_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"os"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"example.com/stack/internal/jobs"
+	"example.com/stack/internal/testdb"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestWorkerConfiguration(t *testing.T) {
-	pool, err := pgxpool.New(t.Context(), "postgres://localhost/jobs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+var database *pgxpool.Pool
 
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { database = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+func TestWorkerConfiguration(t *testing.T) {
 	t.Setenv("WORKER_IN_SERVER", "false")
-	service, err := New(pool, slog.Default())
+	service, err := jobs.New(t.Context(), database, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if service.Enabled {
-		t.Fatal("WORKER_IN_SERVER=false enabled the worker")
+	if service.Enabled || service.HasWorkers() {
+		t.Fatal("WORKER_IN_SERVER=false enabled the worker, or jobs alone registered one")
 	}
 	for _, tc := range []struct {
 		raw  string
 		want int
-	}{{"4", 4}, {"17", 17}, {"0", 0}, {"-1", 0}, {"10001", 0}, {"bad", 0}} {
+	}{{"4", 4}, {"17", 17}, {"0", 0}, {"-1", 0}, {"1001", 0}, {"bad", 0}} {
 		t.Setenv("JOB_CONCURRENCY", tc.raw)
-		cfg, err := Load()
+		cfg, err := jobs.Load()
 		if (err == nil) != (tc.want > 0) || (err == nil && cfg.Concurrency != tc.want) {
 			t.Fatalf("concurrency %q: %d %v", tc.raw, cfg.Concurrency, err)
 		}
 	}
 	t.Setenv("JOB_CONCURRENCY", "4")
-	if service.HasWorkers() {
-		t.Fatal("jobs alone registered a worker")
-	}
 	t.Setenv("WORKER_IN_SERVER", "invalid")
-	if _, err := New(pool, slog.Default()); err == nil {
+	if _, err := jobs.Load(); err == nil {
 		t.Fatal("invalid worker configuration accepted")
+	}
+}
+
+type note struct {
+	Text string `json:"text"`
+}
+
+func TestTransactionalEnqueue(t *testing.T) {
+	t.Setenv("WORKER_IN_SERVER", "true")
+	s, err := jobs.New(t.Context(), database, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran, failed atomic.Int32
+	done := make(chan string, 4)
+	if err := errors.Join(jobs.Register(s, "note", func(_ context.Context, n note) error {
+		ran.Add(1)
+		done <- n.Text
+		return nil
+	}), jobs.Register(s, "refuse", func(context.Context, note) error {
+		failed.Add(1)
+		return jobs.Permanent(errors.New("bad input"))
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if jobs.Register(s, "note", func(context.Context, note) error { return nil }) == nil {
+		t.Fatal("duplicate job name accepted")
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Stop(5 * time.Second); err != nil {
+			t.Error(err)
+		}
+	})
+	enqueue := func(name, text, id string, commit bool) {
+		t.Helper()
+		tx, err := database.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := jobs.EnqueueTx(s, tx, name, note{text}, id); err != nil {
+			t.Fatal(err)
+		}
+		if commit {
+			err = tx.Commit(t.Context())
+		} else {
+			err = tx.Rollback(t.Context())
+		}
+		if err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Fatal(err)
+		}
+	}
+	enqueue("note", "rolled back", "", false)
+	enqueue("note", "committed", "note-1", true)
+	enqueue("note", "duplicate", "note-1", true)
+	enqueue("refuse", "x", "refuse-1", true)
+	select {
+	case got := <-done:
+		if got != "committed" {
+			t.Fatal("ran", got)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("committed job did not run")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for failed.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(time.Second)
+	if ran.Load() != 1 || failed.Load() != 1 {
+		t.Fatalf("ran %d, permanent failures attempted %d", ran.Load(), failed.Load())
 	}
 }

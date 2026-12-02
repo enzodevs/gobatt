@@ -1,3 +1,3 @@
-passwords,err:=password.New(accounts,jobService.Client);if err!=nil{return err};passwords.Register(api)
+passwords,err:=password.New(accounts,jobService);if err!=nil{return err};passwords.Register(api)
 emailKey,err:=password.DeliveryKey();if err!=nil{return err}
-jobs.AddWorker(jobService,&password.EmailWorker{Pool:pool,Mail:mailer,Origin:cfg.PublicURL,Key:emailKey,Render:options.AccountEmail})
+if err:=jobs.Register(jobService,password.EmailJob,(&password.EmailWorker{Pool:pool,Mail:mailer,Origin:cfg.PublicURL,Key:emailKey,Render:options.AccountEmail}).Work);err!=nil{return err}

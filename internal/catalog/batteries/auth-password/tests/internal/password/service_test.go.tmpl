@@ -29,11 +29,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/google/uuid"
+	"example.com/stack/internal/jobs"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
-	"github.com/riverqueue/river/rivertype"
 )
 
 var pool *pgxpool.Pool
@@ -50,11 +48,11 @@ func TestMain(m *testing.M) {
 func TestAccountLifecycle(t *testing.T) {
 	s := auth.New(pool, false)
 	t.Cleanup(s.Close)
-	jobs, err := river.NewClient(riverpgxv5.New(pool), &river.Config{})
+	queue, err := jobs.New(t.Context(), pool, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := password.New(s, jobs)
+	p, err := password.New(s, queue)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +113,7 @@ func TestAccountLifecycle(t *testing.T) {
 	call("/api/auth/resend-verification", "{}", 204)
 	call("/api/auth/resend-verification", "{}", 429)
 	var verifyJobs int
-	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM river_job WHERE kind='account_email' AND args->>'purpose'='verify' AND args->>'user'=$1", acct.ID.String()).Scan(&verifyJobs); err != nil || verifyJobs != 2 {
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid LIKE 'email:%' AND status='ENQUEUED'").Scan(&verifyJobs); err != nil || verifyJobs != 2 {
 		t.Fatal(verifyJobs, err)
 	}
 	var spaces []tenancy.Workspace
@@ -138,7 +136,11 @@ func TestAccountLifecycle(t *testing.T) {
 	}
 	worker := password.EmailWorker{Pool: pool, Mail: m, Origin: "http://localhost", Key: bytes.Repeat([]byte{3}, 32)}
 	worker.Render = func(purpose string) (string, string) { return "Portal " + purpose, "Use this private link:" }
-	job := &river.Job[password.EmailArgs]{JobRow: &rivertype.JobRow{ID: 1}, Args: password.EmailArgs{User: acct.ID, Purpose: "reset"}}
+	delivery, err := uuid.NewV7()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := password.EmailArgs{User: acct.ID, Purpose: "reset", Delivery: delivery}
 	count := func(want int) {
 		var got int
 		if e := pool.QueryRow(t.Context(), "SELECT count(*) FROM email_tokens WHERE user_id=$1 AND purpose='reset'", acct.ID).Scan(&got); e != nil || got != want {

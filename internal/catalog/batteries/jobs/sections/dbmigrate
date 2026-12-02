@@ -1,7 +1,3 @@
-rm, err := rivermigrate.New(riverpgxv5.New(pool), nil)
-	if err != nil {
-		return fmt.Errorf("river migrator: %w", err)
-	}
-	if _, err = rm.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
-		return fmt.Errorf("river migrations: %w", err)
+if err := jobs.Migrate(ctx, url); err != nil {
+		return fmt.Errorf("job system migrations: %w", err)
 	}

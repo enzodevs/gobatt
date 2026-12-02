@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"example.com/stack/internal/jobs"
 	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
 	"github.com/stripe/stripe-go/v87"
 )
 
@@ -20,7 +20,8 @@ type IntentArgs struct {
 	Operation uuid.UUID `json:"operation"`
 }
 
-func (IntentArgs) Kind() string { return "stripe_intent_create" }
+// IntentJob is the jobs name of Stripe payment intent creation.
+const IntentJob = "stripe_intent_create"
 
 var currencyCode = regexp.MustCompile(`^[a-z]{3}$`)
 
@@ -45,16 +46,14 @@ func (s *Service) QueueIntent(ctx context.Context, tx pgx.Tx, args IntentArgs, a
 		}
 		return nil
 	}
-	_, err = s.jobs.Client.InsertTx(ctx, tx, args, nil)
-	return err
+	return jobs.EnqueueTx(s.jobs, tx, IntentJob, args, "stripe-intent:"+args.Workspace.String()+":"+args.Operation.String())
 }
 
 type IntentWorker struct {
-	river.WorkerDefaults[IntentArgs]
 	service *Service
 }
 
-func (w *IntentWorker) Work(parent context.Context, job *river.Job[IntentArgs]) error {
+func (w *IntentWorker) Work(parent context.Context, a IntentArgs) error {
 	s := w.service
 	if s.intents == nil {
 		return errors.New("payment client unavailable")
@@ -64,7 +63,7 @@ func (w *IntentWorker) Work(parent context.Context, job *river.Job[IntentArgs]) 
 	var amount int64
 	var key, currency string
 	var started time.Time
-	err := s.pool.QueryRow(ctx, "UPDATE stripe_intent_operations SET first_attempt=coalesce(first_attempt,now()) WHERE workspace_id=$1 AND operation_id=$2 AND intent_id IS NULL RETURNING amount,currency,idempotency_key::text,first_attempt", job.Args.Workspace, job.Args.Operation).Scan(&amount, &currency, &key, &started)
+	err := s.pool.QueryRow(ctx, "UPDATE stripe_intent_operations SET first_attempt=coalesce(first_attempt,now()) WHERE workspace_id=$1 AND operation_id=$2 AND intent_id IS NULL RETURNING amount,currency,idempotency_key::text,first_attempt", a.Workspace, a.Operation).Scan(&amount, &currency, &key, &started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -73,7 +72,7 @@ func (w *IntentWorker) Work(parent context.Context, job *river.Job[IntentArgs]) 
 	}
 	// Stripe may prune keys after 24 hours. Reconcile an ambiguous old operation manually.
 	if time.Since(started) >= 23*time.Hour {
-		return river.JobCancel(errors.New("payment operation requires reconciliation"))
+		return jobs.Permanent(errors.New("payment operation requires reconciliation"))
 	}
 	params := &stripe.PaymentIntentCreateParams{Amount: &amount, Currency: &currency}
 	params.SetIdempotencyKey(key)
@@ -81,6 +80,6 @@ func (w *IntentWorker) Work(parent context.Context, job *river.Job[IntentArgs]) 
 	if err != nil || intent == nil || intent.ID == "" {
 		return errors.New("payment provider unavailable")
 	}
-	_, err = s.pool.Exec(ctx, "UPDATE stripe_intent_operations SET intent_id=$3 WHERE workspace_id=$1 AND operation_id=$2", job.Args.Workspace, job.Args.Operation, intent.ID)
+	_, err = s.pool.Exec(ctx, "UPDATE stripe_intent_operations SET intent_id=$3 WHERE workspace_id=$1 AND operation_id=$2", a.Workspace, a.Operation, intent.ID)
 	return err
 }

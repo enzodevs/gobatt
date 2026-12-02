@@ -6,16 +6,17 @@ import (
 	"errors"
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/jobs"
+	"example.com/stack/internal/platform/ids"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
 	"os"
 	"strings"
 )
 
 type Service struct {
 	*auth.Service
-	Jobs *river.Client[pgx.Tx]
+	Jobs *jobs.Service
 }
 
 // DeliveryKey loads a stable secret kept outside the database and job arguments.
@@ -29,11 +30,21 @@ func DeliveryKey() ([]byte, error) {
 
 type Config struct{}
 
-func New(accounts *auth.Service, jobs *river.Client[pgx.Tx]) (*Service, error) {
+func New(accounts *auth.Service, queue *jobs.Service) (*Service, error) {
 	if accounts == nil {
 		return nil, errors.New("password authentication requires accounts")
 	}
-	return &Service{Service: accounts, Jobs: jobs}, nil
+	return &Service{Service: accounts, Jobs: queue}, nil
+}
+
+// enqueueEmail schedules account mail in tx with a fresh time-ordered delivery ID.
+func (s *Service) enqueueEmail(tx pgx.Tx, a EmailArgs) error {
+	id, err := ids.New()
+	if err != nil {
+		return err
+	}
+	a.Delivery = id
+	return jobs.EnqueueTx(s.Jobs, tx, EmailJob, a, "email:"+id.String())
 }
 
 type (
@@ -80,8 +91,7 @@ func (s *Service) register(ctx context.Context, in *Credentials) (*auth.AccountO
 		if e := s.Provision(ctx, tx, u.ID); e != nil {
 			return e
 		}
-		_, e = s.Jobs.InsertTx(ctx, tx, EmailArgs{User: u.ID, Purpose: "verify"}, nil)
-		return e
+		return s.enqueueEmail(tx, EmailArgs{User: u.ID, Purpose: "verify"})
 	})
 	if err != nil {
 		return nil, huma.Error409Conflict("could not create account")

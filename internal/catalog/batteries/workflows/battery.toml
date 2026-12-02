@@ -1,8 +1,0 @@
-name = "workflows"
-version = "0.1.0"
-kind = "recipe-only"
-status = "TRIAL"
-summary = "DBOS Transact Go v1.10.0"
-license = "MIT"
-requires = []
-modules = ["github.com/dbos-inc/dbos-transact-golang"]

@@ -1,16 +1,13 @@
-# Add a transactional River worker
+# Add a durable job
 
-Define job arguments containing stable resource IDs. Implement `Kind()` with a
-unique name and embed `river.WorkerDefaults[Args]` in your worker. Keep the
-worker beside the service it extends. In `cmd/server/app.go`, register it in `registerApp` with `jobs.AddWorker(r.Jobs, worker)`
-before the composition root starts the River client.
+Define a JSON-serializable argument struct with stable resource IDs (no secrets, no message bodies). In `cmd/server/app.go`, inside `registerApp`, bind a handler with `jobs.Register(r.Jobs, "invoice_reminder", func(ctx context.Context, a ReminderArgs) error {...})` and return its error (a duplicate name fails) before the composition root starts the workers.
 
-Use `InsertTx` inside the transaction that records the business event. In
-`Work`, reload the resource and use a unique operation ID to make retries safe.
-Return delivery or database errors so River can retry. Keep credentials and
-message bodies out of persisted job arguments.
+Enqueue with `jobs.EnqueueTx(r.Jobs, tx, "invoice_reminder", args, id)` inside the transaction that records the business event, so the job exists only if the event commits. Pass a stable `id` (for example `"reminder:"+invoiceID`) to make a repeated request enqueue once.
 
-Test a rolled-back submission and two executions of the same operation ID.
-Run `scripts/gen.sh` after changing the SQL and finish with `gobatt check`.
+In the handler, reload the resource and make the effect idempotent: a crash can repeat an attempt. Return an error to retry with backoff (ten attempts, one second up to five minutes); wrap it with `jobs.Permanent` when retrying cannot help.
 
-Set `JOB_CONCURRENCY` to the maximum concurrent jobs in the default queue (1–10000, default 4). A server with an empty registry serves HTTP without starting a worker. Core already prunes sessions.
+Multi-step work that must survive restarts between steps (wait for an approval, sleep for a day, call two providers) is a DBOS workflow: register it with `dbos.RegisterWorkflow(r.Jobs.DBOS, fn)` and use `dbos.RunAsStep`, `dbos.Sleep`, `dbos.Recv` and `dbos.Send` inside. Scheduled work uses `dbos.CreateSchedule`.
+
+Set `JOB_CONCURRENCY` (per process, 1–1000, default 4) and `WORKER_IN_SERVER=false` on web-only processes. With several hosts, give each a stable `DBOS__VMID`; work in flight on a host that is gone for good resumes when a process starts once with that host's ID.
+
+Test a rolled-back transaction (no run), a duplicate id (one run) and a permanent failure (no retry). Finish with `gobatt check`.
