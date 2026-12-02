@@ -1,0 +1,15 @@
+name = "retrieval"
+version = "0.2.0"
+kind = "code"
+status = "ADOPT"
+summary = "One Retrieve gateway over workspace passages: Postgres full-text, pgvector and hybrid RRF strategies, each a Genkit tool"
+license = "—"
+requires = ["ai", "vector"]
+conflicts = []
+interacts = ["extract"]
+modules = []
+extensions = ["vector"]
+compose = ""
+env = ["RETRIEVAL_STRATEGY", "RETRIEVAL_LANGUAGE"]
+managed_blocks = ["agents", "env", "required"]
+e2e = ["TestStrategiesStayInTheirWorkspace"]

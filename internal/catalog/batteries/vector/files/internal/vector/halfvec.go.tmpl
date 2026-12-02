@@ -1,0 +1,32 @@
+// Package vector sends embeddings to pgvector columns without a pgx codec.
+package vector
+
+import (
+	"database/sql/driver"
+	"errors"
+	"math"
+	"strconv"
+)
+
+// HalfVec sends an embedding to a pgvector halfvec parameter in its text
+// form, so no pgx codec has to be registered on the pool.
+type HalfVec []float32
+
+// Value renders [x,y,...]; pgvector refuses NaN and infinities, so they fail here.
+func (v HalfVec) Value() (driver.Value, error) {
+	if len(v) == 0 {
+		return nil, errors.New("empty embedding")
+	}
+	b := make([]byte, 0, len(v)*8+2)
+	b = append(b, '[')
+	for i, x := range v {
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return nil, errors.New("embedding contains a non-finite value")
+		}
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = strconv.AppendFloat(b, float64(x), 'g', -1, 32)
+	}
+	return string(append(b, ']')), nil
+}

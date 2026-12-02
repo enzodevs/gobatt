@@ -1,0 +1,15 @@
+name = "extract"
+version = "0.2.0"
+kind = "code"
+status = "ADOPT"
+summary = "Apache Tika Server 4.2.0 on an internal network + a bounded Go client returning text and citation spans"
+license = "Apache"
+requires = []
+conflicts = []
+interacts = ["retrieval"]
+modules = []
+extensions = []
+compose = "compose.d/extract.yaml"
+env = ["TIKA_PORT", "TIKA_URL"]
+managed_blocks = ["agents", "env", "required"]
+e2e = ["TestStructuredSpans", "TestRealPDF"]

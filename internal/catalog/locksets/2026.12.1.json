@@ -64,78 +64,17 @@
   "matrix": [
     [],
     [
-      "ai"
-    ],
-    [
       "ai",
       "auth-oidc",
       "auth-password",
       "blobs",
-      "chat",
+      "extract",
       "jobs",
       "mail",
       "payments",
-      "rag",
+      "retrieval",
+      "vector",
       "webhooks"
-    ],
-    [
-      "ai",
-      "auth-password",
-      "blobs",
-      "jobs",
-      "mail",
-      "rag"
-    ],
-    [
-      "ai",
-      "blobs",
-      "chat",
-      "jobs",
-      "rag"
-    ],
-    [
-      "ai",
-      "blobs",
-      "jobs"
-    ],
-    [
-      "ai",
-      "blobs",
-      "jobs",
-      "rag"
-    ],
-    [
-      "ai",
-      "chat"
-    ],
-    [
-      "auth-oidc"
-    ],
-    [
-      "auth-password",
-      "jobs",
-      "mail"
-    ],
-    [
-      "blobs"
-    ],
-    [
-      "jobs"
-    ],
-    [
-      "jobs",
-      "mail"
-    ],
-    [
-      "jobs",
-      "payments"
-    ],
-    [
-      "jobs",
-      "webhooks"
-    ],
-    [
-      "mail"
     ]
   ],
   "coreGateSHA256": {

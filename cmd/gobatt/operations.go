@@ -112,7 +112,7 @@ func prefetchSelection(args []string) ([]string, error) {
 		return nil, &project.Error{Code: usage, Err: err}
 	}
 	if flags.NArg() != 0 {
-		return nil, &project.Error{Code: usage, Err: errors.New("usage: gobatt prefetch [--core-only] [--with ai,rag]")}
+		return nil, &project.Error{Code: usage, Err: errors.New("usage: gobatt prefetch [--core-only] [--with ai,retrieval]")}
 	}
 	if len(args) == 0 && !missingProject() {
 		return project.Installed(".")

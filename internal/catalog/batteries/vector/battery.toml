@@ -1,0 +1,15 @@
+name = "vector"
+version = "0.2.0"
+kind = "code"
+status = "ADOPT"
+summary = "pgvector 0.8.7 in the Postgres image + a codec-free HalfVec parameter type"
+license = "PostgreSQL"
+requires = []
+conflicts = []
+interacts = ["retrieval"]
+modules = []
+extensions = ["vector"]
+compose = ""
+env = []
+managed_blocks = ["agents", "required"]
+e2e = ["TestHalfVecParameter"]

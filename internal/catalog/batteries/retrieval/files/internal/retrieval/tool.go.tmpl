@@ -1,0 +1,37 @@
+package retrieval
+
+import (
+	"context"
+	"errors"
+
+	"example.com/stack/internal/ai"
+	"example.com/stack/internal/platform/env"
+	"github.com/google/uuid"
+)
+
+type searchInput struct {
+	Query string `json:"query" jsonschema:"description=What to look for in the workspace sources"`
+}
+
+var errUnknownStrategy = errors.New("RETRIEVAL_STRATEGY must be fulltext, vector or hybrid")
+
+// Load reads RETRIEVAL_STRATEGY and RETRIEVAL_LANGUAGE.
+func Load() (Strategy, string, error) {
+	r := env.New()
+	s := Strategy(r.String("RETRIEVAL_STRATEGY", string(Hybrid)))
+	switch s {
+	case FullText, Vector, Hybrid:
+		return s, r.String("RETRIEVAL_LANGUAGE", "simple"), nil
+	default:
+		return "", "", errUnknownStrategy
+	}
+}
+
+// RegisterTool offers one strategy to every agent step as a Genkit tool,
+// scoped to the workspace the server authorized. Register more than one
+// strategy under different names to let the model choose.
+func (s *Service) RegisterTool(m *ai.Models, name string, strategy Strategy) {
+	m.Tools = append(m.Tools, ai.DefineScoped(m.G, name, "Search the workspace sources and return passages with citations", func(ctx context.Context, w uuid.UUID, in searchInput) ([]Source, error) {
+		return s.Retrieve(ctx, w, in.Query, Options{Strategy: strategy})
+	}))
+}

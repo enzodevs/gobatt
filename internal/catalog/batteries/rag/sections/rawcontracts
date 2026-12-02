@@ -1,4 +1,0 @@
-docScope:=options.access(tenancy.Service{})
-params:=[]*huma.Param{{Name:"title",In:"query",Required:true,Schema:&huma.Schema{Type:"string"}}}
-if !docScope.Implicit {params=append(params,&huma.Param{Name:"workspace",In:"path",Required:true,Schema:&huma.Schema{Type:"string",Format:"uuid"}})}
-api.OpenAPI().AddOperation(&huma.Operation{Method:"POST",Path:docScope.Path("/documents"),OperationID:"upload-document",Parameters:params,RequestBody:&huma.RequestBody{Required:true,Content:map[string]*huma.MediaType{"application/octet-stream":{Schema:&huma.Schema{Type:"string",Format:"binary"}}}},Responses:map[string]*huma.Response{"202":{Description:"Document queued for extraction"}}})

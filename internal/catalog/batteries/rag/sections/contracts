@@ -1,1 +1,0 @@
-(&rag.Service{Access:options.access(tenancy.Service{})}).Register(api)

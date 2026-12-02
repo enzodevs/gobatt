@@ -12,7 +12,7 @@ import (
 
 func newProject(ctx context.Context, args []string) result {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return result{Code: usage, Summary: "usage: gobatt new <target> --module <path> [--core-only] [--with ai,rag]"}
+		return result{Code: usage, Summary: "usage: gobatt new <target> --module <path> [--core-only] [--with ai,retrieval]"}
 	}
 	flags := flag.NewFlagSet("new", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)

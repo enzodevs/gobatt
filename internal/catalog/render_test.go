@@ -32,7 +32,7 @@ func TestAgentOwnsTheStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, names := range [][]string{{"ai"}, {"rag"}} {
+	for _, names := range [][]string{{"ai"}, {"retrieval"}} {
 		order, err := Resolve(entries, names)
 		if err != nil {
 			t.Fatal(err)
@@ -47,8 +47,8 @@ func TestAgentOwnsTheStream(t *testing.T) {
 			}
 		}
 		src := string(files["cmd/server/batteries_gen.go"])
-		tool := strings.Index(src, "docs.RegisterTool(models)")
-		if (names[0] == "rag") != (tool > strings.Index(src, "docs,err:=rag.New")) {
+		tool := strings.Index(src, "sources.RegisterTool(models")
+		if (names[0] == "retrieval") != (tool > strings.Index(src, "models, err = ai.New(ctx)")) {
 			t.Fatalf("%v: document tool wiring", names)
 		}
 	}
@@ -95,7 +95,7 @@ func TestSyntheticSchemaMatchesRelease(t *testing.T) {
 	}
 	for owner, n := range owners {
 		want := 1
-		if path.Base(owner) == "rag" || path.Base(owner) == "webhooks" {
+		if path.Base(owner) == "webhooks" {
 			want = 2
 		}
 		if n != want {
@@ -180,7 +180,7 @@ func TestInstallationVectorWidth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	order, err := Resolve(entries, []string{"rag"})
+	order, err := Resolve(entries, []string{"retrieval"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestInstallationVectorWidth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for p, needle := range map[string]string{"internal/ai/models.go": "Dimensions = 768", "internal/db/migrations/rag/00404_rag.sql": "halfvec(768)", "internal/db/migrations/rag/00405_embedding_width.sql": "halfvec(768)"} {
+	for p, needle := range map[string]string{"internal/ai/models.go": "Dimensions = 768", "internal/db/migrations/retrieval/00801_retrieval.sql": "halfvec(768)"} {
 		if !strings.Contains(string(files[p]), needle) {
 			t.Fatalf("%s missing %s", p, needle)
 		}

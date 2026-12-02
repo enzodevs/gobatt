@@ -1,0 +1,6 @@
+{
+  "path": "internal/retrieval/retrieval.go",
+  "old": "WHERE p.workspace_id=$1 AND p.language=$3::regconfig AND p.tsv @@ q\nORDER BY 6 DESC",
+  "new": "WHERE p.language=$3::regconfig AND p.tsv @@ q\nORDER BY 6 DESC",
+  "test": "TestStrategiesStayInTheirWorkspace"
+}

@@ -1,0 +1,51 @@
+package extract
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func TestStructuredSpans(t *testing.T) {
+	input := `<html><head><title>ignored</title></head><body><div class="page"><h5>Heading</h5><ul><li>List entry</li></ul></div><div class="page"><table><tr><td>` + strings.Repeat("猫", 900) + `</td></tr></table></div></body></html>`
+	text, spans, pages, e := parse(input)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if pages != 2 || len(spans) < 5 || spans[0].Text != "Heading" || spans[1].Text != "List entry" || spans[2].Location != "page 2" || spans[3].Start >= spans[2].End {
+		t.Fatal("structure or overlap lost")
+	}
+	for _, s := range spans {
+		if text[s.Start:s.End] != s.Text || !utf8.ValidString(s.Text) {
+			t.Fatal("invalid byte span")
+		}
+	}
+	if _, _, _, e := parse("<body>" + strings.Repeat("<p>x</p>", 4097) + "</body>"); e == nil {
+		t.Fatal("span count unbounded")
+	}
+}
+
+func TestRealPDF(t *testing.T) {
+	pdf, err := os.Open("testdata/report.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := pdf.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	doc, err := New().Extract(t.Context(), pdf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Pages != 1 || !strings.Contains(doc.Text, "twelve units") || doc.Spans[0].Location != "page 1" {
+		t.Fatalf("%+v", doc)
+	}
+	for _, s := range doc.Spans {
+		if doc.Text[s.Start:s.End] != s.Text {
+			t.Fatal("incorrect citation span")
+		}
+	}
+}

@@ -71,11 +71,11 @@ func TestPrefetchCommandNamesTheSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	order, err := catalog.Resolve(entries, []string{"rag"})
+	order, err := catalog.Resolve(entries, []string{"retrieval"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := prefetchCommand(order); got != "gobatt prefetch --core-only --with ai,blobs,jobs,rag" {
+	if got := prefetchCommand(order); got != "gobatt prefetch --core-only --with ai,retrieval,vector" {
 		t.Fatal(got)
 	}
 	if got := prefetchCommand(nil); got != "gobatt prefetch --core-only" {

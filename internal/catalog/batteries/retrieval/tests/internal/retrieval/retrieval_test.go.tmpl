@@ -1,0 +1,141 @@
+package retrieval
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"example.com/stack/internal/ai"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/testdb"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var database *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { database = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+func workspace(t *testing.T, name string) uuid.UUID {
+	t.Helper()
+	w, err := sqlc.New(database).CreateWorkspace(t.Context(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w.ID
+}
+
+func service(t *testing.T) *Service {
+	t.Helper()
+	return &Service{Pool: database, Embedder: ai.NewModels(t.Context(), ai.Config{Fake: true}), Default: Hybrid}
+}
+
+var manual = []Passage{
+	{Title: "Inventory", Location: "page 1", Body: "The warehouse holds twelve units of the blue pump."},
+	{Title: "Refunds", Location: "page 2", Body: "Refunds above one thousand cents need a second approver."},
+	{Title: "Holidays", Location: "page 3", Body: "The office closes on national holidays."},
+}
+
+func TestStrategiesStayInTheirWorkspace(t *testing.T) {
+	s := service(t)
+	a, b := workspace(t, "a"), workspace(t, "b")
+	if err := s.Index(t.Context(), a, "manual.pdf", manual); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Index(t.Context(), b, "other.pdf", []Passage{{Title: "Inventory", Body: "twelve units of the blue pump in another tenant"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, strategy := range []Strategy{FullText, Vector, Hybrid} {
+		hits, err := s.Retrieve(t.Context(), a, "blue pump units", Options{Strategy: strategy, Limit: 2})
+		if err != nil {
+			t.Fatal(strategy, err)
+		}
+		if len(hits) == 0 || hits[0].Title != "Inventory" || hits[0].Location != "page 1" || hits[0].Source != "manual.pdf" {
+			t.Fatalf("%s: %+v", strategy, hits)
+		}
+		for _, h := range hits {
+			if strings.Contains(h.Text, "another tenant") {
+				t.Fatalf("%s returned another workspace", strategy)
+			}
+		}
+	}
+}
+
+func TestReindexReplacesASource(t *testing.T) {
+	s := service(t)
+	w := workspace(t, "reindex")
+	if err := s.Index(t.Context(), w, "doc", manual); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Index(t.Context(), w, "doc", manual[2:]); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := s.Retrieve(t.Context(), w, "pump", Options{Strategy: FullText}); err != nil || len(hits) != 0 {
+		t.Fatal("stale passage survived", hits, err)
+	}
+	if err := s.Delete(t.Context(), w, "doc"); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := s.Retrieve(t.Context(), w, "holidays", Options{Strategy: Hybrid}); err != nil || len(hits) != 0 {
+		t.Fatal("deleted source returned", hits, err)
+	}
+}
+
+func TestVectorsFromAnotherModelAreIgnored(t *testing.T) {
+	s := service(t)
+	w := workspace(t, "models")
+	if err := s.Index(t.Context(), w, "doc", manual); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(t.Context(), "UPDATE passages SET embedding_model='previous' WHERE workspace_id=$1", w); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := s.Retrieve(t.Context(), w, "blue pump", Options{Strategy: Vector}); err != nil || len(hits) != 0 {
+		t.Fatal("compared vectors across models", hits, err)
+	}
+	if hits, err := s.Retrieve(t.Context(), w, "blue pump", Options{Strategy: Hybrid}); err != nil || len(hits) != 1 {
+		t.Fatal("hybrid lost its full-text list", hits, err)
+	}
+}
+
+func TestInvalidRequests(t *testing.T) {
+	s := service(t)
+	w := workspace(t, "invalid")
+	for _, opts := range []Options{{Limit: 21}, {Strategy: "graph"}} {
+		if _, err := s.Retrieve(t.Context(), w, "x", opts); err == nil {
+			t.Fatal(opts)
+		}
+	}
+	if _, err := s.Retrieve(t.Context(), w, " ", Options{}); err == nil {
+		t.Fatal("blank query")
+	}
+	if _, err := (&Service{Pool: database}).Retrieve(t.Context(), w, "x", Options{Strategy: Vector}); err == nil {
+		t.Fatal("vector without embedder")
+	}
+}
+
+func TestSearchTool(t *testing.T) {
+	m := ai.NewModels(t.Context(), ai.Config{Fake: true})
+	s := service(t)
+	s.Embedder = m
+	w := workspace(t, "tool")
+	if err := s.Index(t.Context(), w, "doc", manual); err != nil {
+		t.Fatal(err)
+	}
+	s.RegisterTool(m, "search_sources", FullText)
+	out, err := m.RunTool(ai.Scoped(t.Context(), w), "search_sources", map[string]any{"query": "refunds approver"})
+	if err != nil || !strings.Contains(fmt.Sprint(out), "second approver") {
+		t.Fatal(out, err)
+	}
+	if _, err := m.RunTool(t.Context(), "search_sources", map[string]any{"query": "refunds"}); err == nil {
+		t.Fatal("unscoped search")
+	}
+}

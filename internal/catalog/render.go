@@ -107,7 +107,7 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 			}
 			sections["includes"] += "  - compose.d/" + b.Name + ".yaml\n"
 		}
-		if b.Name == "rag" {
+		if b.Name == "vector" {
 			sections["postgres"] = lock.Images["pgvector"]
 		}
 	}

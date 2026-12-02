@@ -1,0 +1,6 @@
+{
+  "path": "internal/extract/extract.go",
+  "old": "fmt.Sprintf(\"page %d\", page)",
+  "new": "fmt.Sprintf(\"page %d\", page+1)",
+  "test": "TestStructuredSpans"
+}

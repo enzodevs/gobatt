@@ -1,0 +1,31 @@
+package vector
+
+import (
+	"fmt"
+	"os"
+	"testing"
+
+	"example.com/stack/internal/testdb"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var database *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { database = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+// pgx has no halfvec codec registered: the text form must reach the server intact.
+func TestHalfVecParameter(t *testing.T) {
+	var text string
+	var distance float64
+	err := database.QueryRow(t.Context(), "SELECT $1::halfvec::text, $1::halfvec <=> $2", HalfVec{1, 0, 0.5}, HalfVec{1, 0, 0.5}).Scan(&text, &distance)
+	if err != nil || text != "[1,0,0.5]" || distance != 0 {
+		t.Fatal(text, distance, err)
+	}
+}

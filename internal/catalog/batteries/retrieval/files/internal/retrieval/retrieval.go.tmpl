@@ -1,0 +1,192 @@
+// Package retrieval is one gateway over workspace passages with pluggable
+// strategies: Postgres full-text, vector similarity and hybrid rank fusion.
+package retrieval
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"example.com/stack/internal/platform/ids"
+	"example.com/stack/internal/vector"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Strategy string
+
+const (
+	FullText Strategy = "fulltext"
+	Vector   Strategy = "vector"
+	Hybrid   Strategy = "hybrid"
+)
+
+// Passage is one indexed slice of an application source (a document, a page, a record).
+type Passage struct {
+	Title, Location, Body string
+}
+
+// Source is a retrieved passage with what a citation needs.
+type Source struct {
+	ID       uuid.UUID `json:"id"`
+	Source   string    `json:"source"`
+	Title    string    `json:"title"`
+	Location string    `json:"location"`
+	Text     string    `json:"text"`
+	Score    float64   `json:"score"`
+}
+
+type Options struct {
+	Strategy Strategy // empty uses Service.Default
+	Limit    int      // 1..20, default 5
+}
+
+// Embedder is satisfied by *ai.Models; tests may pass their own.
+type Embedder interface {
+	Embed(context.Context, []string) ([][]float32, error)
+	EmbeddingModel() string
+}
+
+type Service struct {
+	Pool     *pgxpool.Pool
+	Embedder Embedder // nil allows only FullText
+	Default  Strategy
+	Language string // Postgres text search configuration, e.g. "english"; default "simple"
+}
+
+const (
+	maxPassages = 4096
+	candidates  = 50 // per ranked list before fusion
+	rrfK        = 60
+)
+
+func (s *Service) language() string {
+	if s.Language == "" {
+		return "simple"
+	}
+	return s.Language
+}
+
+// Index replaces every passage of one source in a workspace. Embeddings are
+// computed before the transaction so no row lock waits on the model.
+func (s *Service) Index(ctx context.Context, workspace uuid.UUID, source string, passages []Passage) error {
+	if workspace == uuid.Nil || source == "" || len(passages) > maxPassages {
+		return errors.New("invalid passages")
+	}
+	var vectors [][]float32
+	if s.Embedder != nil && len(passages) > 0 {
+		texts := make([]string, len(passages))
+		for i, p := range passages {
+			texts[i] = p.Title + "\n" + p.Body
+		}
+		var err error
+		if vectors, err = s.Embedder.Embed(ctx, texts); err != nil {
+			return fmt.Errorf("embed passages: %w", err)
+		}
+		if len(vectors) != len(passages) {
+			return errors.New("embedding count mismatch")
+		}
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM passages WHERE workspace_id=$1 AND source=$2", workspace, source); err != nil {
+			return fmt.Errorf("clear passages: %w", err)
+		}
+		for i, p := range passages {
+			id, err := ids.New()
+			if err != nil {
+				return err
+			}
+			var embedding, model any
+			if vectors != nil {
+				embedding, model = vector.HalfVec(vectors[i]), s.Embedder.EmbeddingModel()
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO passages(workspace_id,id,source,position,title,location,body,language,embedding,embedding_model) VALUES($1,$2,$3,$4,$5,$6,$7,$8::regconfig,$9,$10)",
+				workspace, id, source, i, p.Title, p.Location, p.Body, s.language(), embedding, model); err != nil {
+				return fmt.Errorf("insert passage %d: %w", i, err)
+			}
+		}
+		return nil
+	})
+}
+
+// Delete removes every passage of one source.
+func (s *Service) Delete(ctx context.Context, workspace uuid.UUID, source string) error {
+	_, err := s.Pool.Exec(ctx, "DELETE FROM passages WHERE workspace_id=$1 AND source=$2", workspace, source)
+	return err
+}
+
+const fullTextSQL = `SELECT p.id,p.source,p.title,p.location,p.body,ts_rank_cd(p.tsv,q)::float8
+FROM passages p, websearch_to_tsquery($3::regconfig,$2) q
+WHERE p.workspace_id=$1 AND p.language=$3::regconfig AND p.tsv @@ q
+ORDER BY 6 DESC, p.id LIMIT $4`
+
+// The workspace is scanned exactly: a filtered HNSW scan can miss rows of a small tenant.
+const vectorSQL = `WITH scoped AS MATERIALIZED (SELECT id,embedding FROM passages WHERE workspace_id=$1 AND embedding_model=$3)
+SELECT p.id,p.source,p.title,p.location,p.body,(1-(s.embedding <=> $2))::float8
+FROM scoped s JOIN passages p ON p.workspace_id=$1 AND p.id=s.id
+ORDER BY s.embedding <=> $2, p.id LIMIT $4`
+
+// Reciprocal rank fusion: score = Σ 1/(k + rank) over the two ranked lists.
+const hybridSQL = `WITH fts AS (
+  SELECT p.id, row_number() OVER (ORDER BY ts_rank_cd(p.tsv,q) DESC, p.id) AS r
+  FROM passages p, websearch_to_tsquery($3::regconfig,$2) q
+  WHERE p.workspace_id=$1 AND p.language=$3::regconfig AND p.tsv @@ q
+  ORDER BY r LIMIT $6),
+scoped AS MATERIALIZED (SELECT id,embedding FROM passages WHERE workspace_id=$1 AND embedding_model=$5),
+vec AS (SELECT id, row_number() OVER (ORDER BY embedding <=> $4, id) AS r FROM scoped ORDER BY r LIMIT $6),
+fused AS (SELECT id, sum(1.0/($7+r))::float8 AS score FROM (SELECT * FROM fts UNION ALL SELECT * FROM vec) u GROUP BY id)
+SELECT p.id,p.source,p.title,p.location,p.body,f.score
+FROM fused f JOIN passages p ON p.workspace_id=$1 AND p.id=f.id
+ORDER BY f.score DESC, p.id LIMIT $8`
+
+// Retrieve returns at most opts.Limit sources from one workspace, best first.
+func (s *Service) Retrieve(ctx context.Context, workspace uuid.UUID, query string, opts Options) ([]Source, error) {
+	query = strings.TrimSpace(query)
+	if workspace == uuid.Nil || query == "" || len(query) > 2048 {
+		return nil, errors.New("invalid query")
+	}
+	limit := opts.Limit
+	if limit == 0 {
+		limit = 5
+	}
+	if limit < 1 || limit > 20 {
+		return nil, errors.New("limit must be between 1 and 20")
+	}
+	strategy := opts.Strategy
+	if strategy == "" {
+		strategy = s.Default
+	}
+	if strategy == "" {
+		strategy = FullText
+	}
+	var rows pgx.Rows
+	var err error
+	switch strategy {
+	case FullText:
+		rows, err = s.Pool.Query(ctx, fullTextSQL, workspace, query, s.language(), limit)
+	case Vector, Hybrid:
+		if s.Embedder == nil {
+			return nil, errors.New("strategy needs an embedder")
+		}
+		v, e := s.Embedder.Embed(ctx, []string{query})
+		if e != nil {
+			return nil, fmt.Errorf("embed query: %w", e)
+		}
+		if len(v) != 1 {
+			return nil, errors.New("embed query: no vector")
+		}
+		if strategy == Vector {
+			rows, err = s.Pool.Query(ctx, vectorSQL, workspace, vector.HalfVec(v[0]), s.Embedder.EmbeddingModel(), limit)
+		} else {
+			rows, err = s.Pool.Query(ctx, hybridSQL, workspace, query, s.language(), vector.HalfVec(v[0]), s.Embedder.EmbeddingModel(), candidates, rrfK, limit)
+		}
+	default:
+		return nil, fmt.Errorf("unknown strategy %q", strategy)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("retrieve: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Source])
+}

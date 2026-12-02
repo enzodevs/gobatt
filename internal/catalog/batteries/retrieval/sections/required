@@ -1,0 +1,4 @@
+internal/retrieval TestStrategiesStayInTheirWorkspace
+internal/retrieval TestReindexReplacesASource
+internal/retrieval TestVectorsFromAnotherModelAreIgnored
+internal/retrieval TestSearchTool

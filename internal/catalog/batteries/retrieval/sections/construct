@@ -1,0 +1,2 @@
+strategy,language,err:=retrieval.Load();if err!=nil{return err}
+sources:=&retrieval.Service{Pool:pool,Embedder:models,Default:strategy,Language:language};sources.RegisterTool(models,"search_sources",strategy)

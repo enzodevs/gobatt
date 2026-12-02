@@ -1,4 +1,0 @@
-embedder:=options.Embedder
-if embedder==nil {embedder=models}
-docs,err:=rag.New(pool,options.access(tenants),embedder,bucket,jobService.Client);if err!=nil{return err};docs.Register(api);mux.HandleFunc("POST "+docs.Access.Path("/documents"),docs.Upload);jobs.AddWorker(jobService,&rag.Worker{Service:docs});jobs.AddWorker(jobService,&rag.CleanupWorker{Service:docs})
-docs.RegisterTool(models)
