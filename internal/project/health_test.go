@@ -1,6 +1,7 @@
 package project
 
 import (
+	"github.com/enzodevs/gobatt/internal/catalog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -63,5 +64,18 @@ func TestDoctorReportsLocalModifications(t *testing.T) {
 	summary, err = Doctor(t.Context(), dir)
 	if err != nil || strings.Count(summary, "local modification: ") != 5 || !strings.Contains(summary, "2 more local modifications") {
 		t.Fatalf("unbounded local modifications: %s, %v", summary, err)
+	}
+}
+
+func TestRefusesProjectsFromAnotherMinorRelease(t *testing.T) {
+	for version, ok := range map[string]bool{"0.1.10": false, catalog.Version: true} {
+		_, err := parseManifest([]byte(`module = "example.test/app"
+app = "app"
+gobatt_version = "` + version + `"
+lockset = "` + catalog.Current + `"
+`))
+		if (err == nil) != ok {
+			t.Fatalf("version %s: %v", version, err)
+		}
 	}
 }
