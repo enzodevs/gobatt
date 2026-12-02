@@ -21,14 +21,15 @@ Generate a backend you own. Give your agent a working example, a place to add pr
 An agent can write Go that compiles and still ship a nil dereference, swallow an error, or return another tenant’s row. A webhook can acknowledge an event before its transaction commits. The compiler sees valid Go in every case. gobatt checks the error paths with analyzers and exercises the service boundaries with real tests.
 
 - **A working backend on the first commit.** gobatt wires Go constructors, PostgreSQL migrations, sqlc queries and HTTP handlers, generates OpenAPI and TypeScript contracts, and runs the full project gate before publishing the scaffold.
-- **Batteries you can read and change.** Add chat, retrieval, payments or jobs as Go source in your repository. The project-local agent skill points to each battery’s extension hooks and tests.
+- **Batteries you can read and change.** Add an AI agent endpoint, retrieval, payments or durable jobs as Go source in your repository. The project-local agent skill points to each battery’s extension hooks and tests.
+- **Authorization you cannot forget.** Every route’s input type declares who may call it. A route without that decision does not compile.
 - **One verdict for the agent and CI.** A failed check names the step and prints a bounded finding. The full log stays on disk. The CLI verifies the gate against the lockset embedded in its binary.
 
 ## 🎬 Demo
 
 <p align="center"><img src="docs/readme/demo.gif" width="100%" alt="A chat and RAG scaffold passes its first gate. A plan lookup returns nil, nil and fails nilnil. Removing the lint rule fails integrity. Returning a missing-plan error passes all 14 steps."></p>
 
-The recording builds gobatt from this checkout and reuses one disposable project. Each verdict comes from the CLI. [Demo source](docs/readme/demo.py)
+Recorded with gobatt 0.1, whose catalog still had `chat` and `rag`. Each verdict comes from the CLI. [Demo source](docs/readme/demo.py)
 
 ## ⚡ Quick start
 
@@ -43,21 +44,21 @@ go install github.com/enzodevs/gobatt/cmd/gobatt@latest
 ```
 
 ```sh
-gobatt new acme --module example.com/acme --with chat,rag
+gobatt new acme --module example.com/acme --with ai,retrieval
 cd acme
 scripts/dev.sh
 ```
 
-The default includes password auth, transactional mail and River jobs. `--core-only` starts with sessions and workspace authorization. Local chat uses a deterministic fake model. Stop the server with Ctrl-C and run `docker compose down` to stop its services.
+The default includes password auth, transactional mail and durable jobs on DBOS. `--core-only` starts with sessions, API tokens and workspace authorization. The local agent endpoint uses a deterministic fake model. Stop the server with Ctrl-C and run `docker compose down` to stop its services.
 
 ## 📊 Does it work?
 
 | What was exercised | What the repository records |
 | --- | --- |
-| Battery combinations | The 0.1.8 lockset carries forward the 0.1.7 matrix of **16 distinct selections**, from core alone to all 10 code batteries together. [Recorded matrix](internal/catalog/locksets/2026.11.9.json) |
-| Planted defects | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. The 0.1.7 release ran this harness. It is heavy, so it runs by hand outside the repository. [Acceptance harness at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/acceptance.py) |
-| Database compatibility | **PostgreSQL 18.7 and 19.0** both passed the River schema, pgvector distance and PostGIS intersection checks on Linux amd64. The current lockset ships 18.7. [Matrix and versions](docs/decisions/0002-postgres.md) |
-| Fresh agent | The project reports a pass after **three rounds**. Using only the generated guidance, the agent had to build workspace-scoped bookmark search, prove isolation for identical titles, and justify an off-catalog phone library. Evaluation combines the gate with a human review of the query and tests. [Task and evaluation at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/validator.md) |
+| Battery combinations | Lockset 2026.12.1 (gobatt 0.2) passed the full gate for **core alone** and for **all 11 code batteries together**. The 0.1.7 matrix covered 16 selections of the 0.1 catalog. [Recorded matrix](internal/catalog/locksets/2026.12.1.json) |
+| Planted defects (0.1) | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. The 0.1.7 release ran this harness. It is heavy, so it runs by hand outside the repository. [Acceptance harness at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/acceptance.py) |
+| Database compatibility (0.1) | **PostgreSQL 18.7 and 19.0** both passed the then job-queue schema, pgvector distance and PostGIS intersection checks on Linux amd64. The current lockset ships 18.7. [Matrix and versions](docs/decisions/0002-postgres.md) |
+| Fresh agent (0.1) | The project reports a pass after **three rounds**. Using only the generated guidance, the agent had to build workspace-scoped bookmark search, prove isolation for identical titles, and justify an off-catalog phone library. Evaluation combines the gate with a human review of the query and tests. [Task and evaluation at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/validator.md) |
 
 ## 🔋 Batteries
 
@@ -66,13 +67,17 @@ The default includes password auth, transactional mail and River jobs. `--core-o
 | Kind | Status | Catalog entries |
 | --- | --- | --- |
 | Code · identity and infrastructure | ADOPT | `auth-password`, `auth-oidc`, `jobs`, `mail`, `blobs` |
-| Code · model and document workflows | ADOPT | `ai`, `chat`, `rag` |
+| Code · models and documents | ADOPT | `ai`, `extract`, `vector`, `retrieval` |
 | Code · external events | ADOPT | `payments`, `webhooks` |
-| Recipe only | ADOPT | `cache`, `flags`, `geo`, `http-client`, `i18n`, `images`, `mcp`, `money`, `otel`, `pdf`, `quota`, `realtime`, `search`, `xlsx` |
-| Recipe only | TRIAL | `sentry`, `test-plus`, `workflows` |
+| Recipe only | ADOPT | `cache`, `chat`, `deploy`, `flags`, `geo`, `http-client`, `i18n`, `images`, `mcp`, `money`, `otel`, `pdf`, `quota`, `realtime`, `search`, `xlsx` |
+| Recipe only | TRIAL | `sentry`, `test-plus` |
 | On hold | HOLD | `search-bm25` |
 
-For example, `chat` requires `ai`. Adding `rag` brings in `ai`, `blobs` and `jobs` for embeddings, document storage and ingestion. Run `gobatt show rag` to see the exact files, recipes and pinned dependencies.
+- `ai`: Genkit provider config, a fake model, workspace-scoped tools and a streaming agent endpoint (`POST /api/agent`, AI SDK `useChat` body).
+- `retrieval`: one `Retrieve` gateway over Postgres with full-text, vector and hybrid strategies, each also a model tool. It requires `ai` and `vector`; `extract` (Apache Tika) turns uploads into text with citation spans.
+- `jobs`: DBOS Transact in your Postgres. Jobs enqueue inside your transaction; durable workflows, approvals and schedules are its `workflow` recipe.
+
+Every code battery states how it behaves with several server instances. Run `gobatt show <battery>` for that, plus the exact files, recipes and pinned dependencies.
 
 ## 🚦 The gate
 
@@ -83,24 +88,24 @@ For example, `chat` requires `ai`. Adding `rag` brings in `ai`, `blobs` and `job
 | Exhaustive enum matches | `gochecksumtype` checks sealed-interface type switches and `exhaustive` checks enum switches. | This applies to types and switches the analyzers recognize. |
 | Ownership, borrowing and data-race freedom in safe Rust | `go test -race` observes concurrent execution. Resource linters catch selected unclosed HTTP bodies and SQL rows. | Go has no compile-time ownership or race check. Unexecuted paths can still race. |
 
-The full **14-step gate** also starts Compose, regenerates contracts to detect drift, checks build inclusion and formatting, audits lint suppressions, enforces coverage floors, runs required HTTP/SSE cases and calls govulncheck. It verifies trusted scripts and config before execution. [Gate steps](internal/catalog/core/scripts/gate-check.sh) · [Lint policy](.golangci.yml)
+A route registered without an authorization decision does not compile, and direct `huma` route registration fails lint. The full **14-step gate** also starts Compose, regenerates contracts to detect drift, checks build inclusion and formatting, audits lint suppressions, enforces coverage floors, runs required HTTP/SSE cases and calls govulncheck. It verifies trusted scripts and config before execution. [Gate steps](internal/catalog/core/scripts/gate-check.sh) · [Lint policy](.golangci.yml)
 
 ## 🧩 How it stays yours
 
-Wire handlers, workers and tools in `cmd/server/app.go`. Put domain code in `internal/<product>/`. Put product queries in `internal/db/queries/app/` and Goose migrations in `internal/db/migrations/app/`, with sequential IDs starting at 1000000. The generated skill and its battery recipes describe the available hooks. [Registration hook](internal/catalog/core/cmd/server/app.go.tmpl) · [Agent guidance](internal/catalog/core/AGENTS.md)
+Wire handlers, jobs and tools in `cmd/server/app.go`, registering routes with `auth.Get`/`Post`/… and an input that embeds `auth.Public`, `auth.SignedIn` or `auth.SessionOnly` or implements `Authorize`. Put domain code in `internal/<product>/`. Put product queries in `internal/db/queries/app/` and Goose migrations in `internal/db/migrations/app/`, with sequential IDs starting at 1000000. The generated skill and its battery recipes describe the available hooks. [Registration hook](internal/catalog/core/cmd/server/app.go.tmpl) · [Agent guidance](internal/catalog/core/AGENTS.md)
 
-`gobatt.toml` records the installed batteries and lockset. `upgrade` performs a three-way merge using the pristine scaffold, your working version and the new template. Resolve conflicts and continue, or abort. `doctor` identifies local scaffold edits and dependency drift. Removing a battery retains its migrations and data.
+`gobatt.toml` records the installed batteries and lockset. `upgrade` performs a three-way merge using the pristine scaffold, your working version and the new template. Resolve conflicts and continue, or abort. `doctor` identifies local scaffold edits and dependency drift. Removing a battery retains its migrations and data. A minor release may break generated projects: gobatt 0.2 refuses projects generated by 0.1.x, which keep the 0.1 binary.
 
 ## 🧰 Commands
 
 | Command | Use it to |
 | --- | --- |
-| `new DIR --module PATH [--with chat,rag]` | Create a gated project in a new or empty directory. |
+| `new DIR --module PATH [--with ai,retrieval]` | Create a gated project in a new or empty directory. |
 | `list` · `show NAME` | Browse the catalog, then inspect one entry’s pins, files, recipes and curation. |
 | `add NAME` · `remove NAME` | Change batteries in a clean project. `remove --drop-data NAME` writes a down migration for review. |
 | `check` · `doctor` | Run the verified gate, or inspect compatibility, local modifications, dependency drift and called vulnerabilities. |
 | `upgrade --check` · `upgrade` | Preview or merge the bundled lockset. Resolve with `--continue` or roll back with `--abort`. |
-| `prefetch [--core-only] [--with ai,rag]` | Warm Go, image, Node and vulnerability caches for one selection before setting `GOBATT_OFFLINE=1`. Without flags it uses the current project’s batteries. |
+| `prefetch [--core-only] [--with ai,retrieval]` | Warm Go, image, Node and vulnerability caches for one selection before setting `GOBATT_OFFLINE=1`. Without flags it uses the current project’s batteries. |
 | `version` | Print the binary version and embedded lockset ID. |
 
 **Agent interface (AXI).** Add `--json` to any command for one result object on stdout. Progress goes to stderr. The object’s `code` matches the process exit status. For a failure, read `summary` for the finding, suggested action and log path when available.
@@ -119,7 +124,7 @@ Each catalog entry explains the dependency’s role, license, maintenance eviden
 
 ## 🧭 Limits
 
-gobatt scaffolds new backends. The lockset records which combinations the release matrix exercised. The shipped tests cover the installed batteries and their contracts. Each product still needs its own authorization tests, migration review and deployment configuration. Local model tests exercise deterministic streams and tool behavior. Live provider behavior and billing need separate validation. An offline vulnerability check uses the database from the last prefetch.
+gobatt scaffolds new backends. The lockset records which combinations the release matrix exercised. The shipped tests cover the installed batteries and their contracts. Each product still needs its own authorization tests, migration review and deployment configuration. Multi-instance behavior is declared per battery but tested by hand. Local model tests exercise deterministic streams and tool behavior. Live provider behavior and billing need separate validation. An offline vulnerability check uses the database from the last prefetch.
 
 ## 🛠 Develop
 
