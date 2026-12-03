@@ -1,0 +1,133 @@
+package tenancy
+
+import (
+	"context"
+	"errors"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// Member administration is for browser sessions only. Owners set roles and
+// remove anyone; admins remove ordinary members; anyone may leave. A
+// workspace never loses its last owner. Adding a member is a product flow
+// (an invitation, a roster import): it calls Queries.AddMember in its own
+// transaction.
+
+type (
+	MemberInfo struct {
+		User  uuid.UUID `json:"user"`
+		Email string    `json:"email"`
+		Role  Role      `json:"role" enum:"owner,admin,member"`
+	}
+	membersIn struct {
+		auth.SessionOnly
+		Workspace uuid.UUID `path:"workspace"`
+	}
+	memberIn struct {
+		auth.SessionOnly
+		Workspace uuid.UUID `path:"workspace"`
+		User      uuid.UUID `path:"user"`
+	}
+	roleIn struct {
+		auth.SessionOnly
+		Workspace uuid.UUID `path:"workspace"`
+		User      uuid.UUID `path:"user"`
+		Body      struct {
+			Role Role `json:"role" enum:"owner,admin,member"`
+		}
+	}
+)
+
+func (s Service) registerMembers(api huma.API) {
+	auth.Get(api, s.Auth, "/api/workspaces/{workspace}/members", func(ctx context.Context, in *membersIn) (*struct{ Body []MemberInfo }, error) {
+		m, err := s.Member(ctx, in.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		if !m.Role.Manages() {
+			return nil, huma.Error403Forbidden("only owners and admins see the member list")
+		}
+		rows, err := s.Q.ListMembers(ctx, m.Workspace.ID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("member lookup failed")
+		}
+		list := make([]MemberInfo, 0, len(rows))
+		for _, r := range rows {
+			list = append(list, MemberInfo{User: r.ID, Email: r.Email, Role: Role(r.Role)})
+		}
+		return &struct{ Body []MemberInfo }{list}, nil
+	})
+	auth.Put(api, s.Auth, "/api/workspaces/{workspace}/members/{user}", func(ctx context.Context, in *roleIn) (*struct{}, error) {
+		return new(struct{}), s.change(ctx, in.Workspace, in.User, in.Body.Role)
+	})
+	auth.Delete(api, s.Auth, "/api/workspaces/{workspace}/members/{user}", func(ctx context.Context, in *memberIn) (*struct{}, error) {
+		return new(struct{}), s.change(ctx, in.Workspace, in.User, "")
+	})
+}
+
+// change sets the target's role, or removes them when next is "". The
+// workspace row is locked, so two requests cannot both remove the last owner.
+func (s Service) change(ctx context.Context, workspace, target uuid.UUID, next Role) error {
+	m, err := s.Member(ctx, workspace)
+	if err != nil {
+		return err
+	}
+	err = pgx.BeginFunc(ctx, s.Auth.Pool, func(tx pgx.Tx) error { return s.changeTx(ctx, s.Q.WithTx(tx), m.User.ID, workspace, target, next) })
+	if _, ok := errors.AsType[huma.StatusError](err); err != nil && !ok {
+		return huma.Error500InternalServerError("member update failed")
+	}
+	return err
+}
+
+func (s Service) changeTx(ctx context.Context, q *sqlc.Queries, self, workspace, target uuid.UUID, next Role) error {
+	if _, err := q.LockWorkspace(ctx, workspace); err != nil {
+		return err
+	}
+	// Roles are read again under the lock: the actor may have been demoted.
+	role, err := q.MemberRole(ctx, sqlc.MemberRoleParams{WorkspaceID: workspace, UserID: self})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return huma.Error404NotFound("workspace not found")
+	}
+	if err != nil {
+		return err
+	}
+	actor := Role(role)
+	role, err = q.MemberRole(ctx, sqlc.MemberRoleParams{WorkspaceID: workspace, UserID: target})
+	if errors.Is(err, pgx.ErrNoRows) && actor.Manages() {
+		return huma.Error404NotFound("member not found")
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	current := Role(role)
+	var allowed bool
+	switch {
+	case current == "": // not a member; an ordinary member learns nothing
+	case next != "":
+		allowed = actor == Owner
+	case target == self:
+		allowed = true // anyone may leave
+	default:
+		allowed = actor == Owner || (actor == Admin && current == Member)
+	}
+	if !allowed {
+		return huma.Error403Forbidden("not allowed to change this member")
+	}
+	if current == Owner && next != Owner {
+		owners, err := q.CountOwners(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		if owners == 1 {
+			return huma.Error409Conflict("a workspace keeps at least one owner")
+		}
+	}
+	if next == "" {
+		return q.RemoveMember(ctx, sqlc.RemoveMemberParams{WorkspaceID: workspace, UserID: target})
+	}
+	return q.SetMemberRole(ctx, sqlc.SetMemberRoleParams{WorkspaceID: workspace, UserID: target, Role: string(next)})
+}

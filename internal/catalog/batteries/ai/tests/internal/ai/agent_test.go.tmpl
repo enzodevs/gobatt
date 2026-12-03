@@ -150,3 +150,43 @@ func TestToolErrorText(t *testing.T) {
 		t.Errorf("schema error: %q", got)
 	}
 }
+
+// At the step limit the turn ends with an answer and runs no further tool,
+// whether the model wraps up or keeps asking for tools.
+func TestStepLimitEndsWithAnAnswer(t *testing.T) {
+	steps, prompt := maxSteps, wrapUp
+	t.Cleanup(func() { maxSteps, wrapUp = steps, prompt })
+	m := NewModels(t.Context(), Config{Fake: true, Model: "fake", Models: []string{"fake"}})
+	RegisterExamples(m)
+	a := &Agent{Models: m}
+	for name, c := range map[string]struct{ wrapUp, want string }{
+		"the model wraps up":         {prompt, prompt},
+		"the model asks for a tool": {"tool:echo again", stopped},
+	} {
+		maxSteps, wrapUp = 2, c.wrapUp
+		rec := httptest.NewRecorder()
+		s := ui.Open(rec)
+		history, err := request("tool:echo hi").history("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.run(Scoped(t.Context(), uuid.New()), s, "fake", history); err != nil {
+			t.Fatal(name, err)
+		}
+		if err := s.Done(); err != nil {
+			t.Fatal(err)
+		}
+		var kinds []string
+		text := ""
+		for _, raw := range reduce(t, rec.Body.String())["parts"].([]any) {
+			p := raw.(map[string]any)
+			kinds = append(kinds, p["type"].(string))
+			if p["type"] == "text" {
+				text, _ = p["text"].(string)
+			}
+		}
+		if strings.Join(kinds, ",") != "step-start,tool-echo,step-start,text" || !strings.Contains(text, c.want) {
+			t.Fatal(name, kinds, text)
+		}
+	}
+}

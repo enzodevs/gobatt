@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+Breaking for API tokens. Upgrading revokes every existing token; mint new ones.
+
+- **API tokens are scoped.** A token is bound to one workspace and an explicit list of scopes (`POST /api/auth/tokens` takes `workspace` and `scopes`; `GET /api/auth/scopes` lists what the app allows). It is refused on every operation that does not name a scope: return `s.Scope(ctx, "reports:read")` from the input's `Authorize`, or call `accounts.Scope` first in a raw handler, and list the scope in `accounts.AllowScopes` at startup. `auth.SignedIn` now means a browser session. A token cannot reach its user's other workspaces, and it dies when the user leaves the workspace. Before, any token could do everything its user could, in every workspace.
+- **Workspaces have roles.** `memberships.role` is `owner`, `admin` or `member`; `tenancy.Scope.Member` returns it. Core serves `GET /api/workspaces/{workspace}/members` (owners and admins), `PUT .../members/{user}` (owners set roles) and `DELETE .../members/{user}` (owners remove anyone, admins remove ordinary members, anyone may leave). A workspace never loses its last owner, also under concurrent requests. Roles govern the workspace itself; product permissions stay in product policies (see the project guide).
+- Migration `core/00004`: the only member of a workspace becomes its owner; workspaces that already have several members keep them as `member` until you name the owner (`UPDATE memberships SET role='owner' WHERE ...`). `AddMember` takes an optional role.
+- The `ai` agent ends a turn that reaches the step limit with an answer instead of an error: on the last step the model is told to stop calling tools and say where it got to. Before, the client saw a failed turn after 24 steps of saved work.
+- The `mcp` recipe uses a scope and the token's workspace instead of a workspace header. The `chat` recipe says the `remember` tool must refuse questions.
+- Lockset 2026.12.11; pins and core gate hashes are unchanged.
+
 ## 0.2.9
 
 - Products can register typed HTTP operations: set `options.Routes` in `configure` (`cmd/server/app.go`). It runs with the live registries when serving and with zero registries when `server openapi` writes the contract, so product routes now reach `api/openapi.json` and the generated TypeScript client. Before, `registerApp` received only the raw mux and product routes were missing from the contract. Existing projects are unaffected until they set the hook.

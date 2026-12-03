@@ -28,9 +28,16 @@ func (s Session) User(ctx context.Context) (sqlc.User, error) {
 }
 
 // ViaToken reports whether the request authenticated with an API token.
-func (s Session) ViaToken(ctx context.Context) bool {
-	_, ok := ctx.Value(tokenUser{}).(sqlc.User)
-	return ok
+func (s Session) ViaToken(ctx context.Context) bool { return tokenFrom(ctx) != nil }
+
+// Scope admits a browser session, or an API token that carries scope:
+//
+//	func (listIn) Authorize(ctx context.Context, s auth.Session) error { return s.Scope(ctx, "reports:read") }
+func (s Session) Scope(ctx context.Context, scope string) error {
+	if s.accounts == nil {
+		return huma.Error401Unauthorized("login required")
+	}
+	return s.accounts.Scope(ctx, scope)
 }
 
 // Public marks a route anyone may call. Embedding it is an explicit decision.
@@ -38,8 +45,9 @@ type Public struct{}
 
 func (Public) Authorize(context.Context, Session) error { return nil }
 
-// SignedIn marks a route that requires a user. Workspace routes still resolve
-// the workspace through tenancy.Scope, which checks membership.
+// SignedIn marks a route that requires a browser session. Workspace routes
+// still resolve the workspace through tenancy.Scope, which checks membership.
+// An API token is refused: a route a token may call names its scope instead.
 type SignedIn struct{}
 
 func (SignedIn) Authorize(ctx context.Context, s Session) error {
@@ -47,7 +55,7 @@ func (SignedIn) Authorize(ctx context.Context, s Session) error {
 	return err
 }
 
-// SessionOnly marks a route a browser session may call but an API token may not.
+// SessionOnly is SignedIn with a clearer refusal for tokens.
 type SessionOnly struct{}
 
 func (SessionOnly) Authorize(ctx context.Context, s Session) error {

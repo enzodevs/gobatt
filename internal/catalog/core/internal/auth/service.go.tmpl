@@ -27,7 +27,7 @@ func PersonalWorkspace(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	return q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: workspace.ID, UserID: user})
+	return q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: workspace.ID, UserID: user, Role: "owner"})
 }
 
 type Service struct {
@@ -37,6 +37,7 @@ type Service struct {
 	Q         *sqlc.Queries
 	// Limits counts sensitive requests across every server instance.
 	Limits ratelimit.Limiter
+	scopes []string
 	stop   func()
 	done   chan struct{}
 }
@@ -63,7 +64,7 @@ func NewConfigured(parent context.Context, p *pgxpool.Pool, secure bool, name st
 		},
 	}
 	ctx, cancel := context.WithCancel(parent)
-	service := &Service{Provision: PersonalWorkspace, Pool: p, Sessions: s, Q: sqlc.New(p), Limits: ratelimit.Limiter{Pool: p}, done: make(chan struct{}), stop: sync.OnceFunc(func() { cancel(); store.StopCleanup() })}
+	service := &Service{Provision: PersonalWorkspace, Pool: p, Sessions: s, Q: sqlc.New(p), Limits: ratelimit.Limiter{Pool: p}, scopes: []string{ScopeWorkspaces}, done: make(chan struct{}), stop: sync.OnceFunc(func() { cancel(); store.StopCleanup() })}
 	go service.cleanup(ctx)
 	return service
 }
@@ -106,8 +107,11 @@ func (s *Service) Close() {
 }
 
 func (s *Service) User(ctx context.Context) (sqlc.User, error) {
-	if u, ok := ctx.Value(tokenUser{}).(sqlc.User); ok {
-		return u, nil
+	if t := tokenFrom(ctx); t != nil {
+		if !t.admitted {
+			return sqlc.User{}, huma.Error403Forbidden("this operation does not accept API tokens")
+		}
+		return t.user, nil
 	}
 	id, err := uuid.Parse(s.Sessions.GetString(ctx, "uid"))
 	if err != nil {
@@ -179,6 +183,17 @@ type (
 	}
 )
 
+// anyCaller admits a session or any valid API token: it only says who it is.
+type anyCaller struct{}
+
+func (anyCaller) Authorize(ctx context.Context, s Session) error {
+	if t := tokenFrom(ctx); t != nil {
+		t.admitted = true
+	}
+	_, err := s.User(ctx)
+	return err
+}
+
 func (s *Service) Register(api huma.API) {
 	s.registerTokens(api)
 	Post(api, s, "/api/auth/logout", func(ctx context.Context, _ *Public) (*struct{}, error) {
@@ -187,7 +202,7 @@ func (s *Service) Register(api huma.API) {
 		}
 		return new(struct{}), nil
 	})
-	Get(api, s, "/api/auth/me", func(ctx context.Context, _ *SignedIn) (*AccountOut, error) {
+	Get(api, s, "/api/auth/me", func(ctx context.Context, _ *anyCaller) (*AccountOut, error) {
 		u, err := s.User(ctx)
 		if err != nil {
 			return nil, err

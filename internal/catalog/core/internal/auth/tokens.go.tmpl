@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,10 +21,62 @@ import (
 
 // API tokens look like tok_<16 hex prefix>_<43 char secret>. Only a SHA-256
 // of the secret is stored; the prefix finds the row without a scan. A token
-// dies with revocation, expiry or a credential change (password reset).
+// dies with revocation, expiry, a credential change (password reset) or the
+// end of its user's membership in its workspace.
+//
+// A token is a ceiling, not a grant: it works in one workspace, only on
+// operations that name one of its scopes (Scope), and only for what its user
+// may do there. An operation that names no scope refuses every token.
 const tokenScheme = "tok_"
 
-type tokenUser struct{}
+// ScopeWorkspaces lets a token read its own workspace's name.
+const ScopeWorkspaces = "workspaces:read"
+
+type tokenKey struct{}
+
+// token is the API token a request authenticated with.
+type token struct {
+	user      sqlc.User
+	workspace uuid.UUID
+	scopes    []string
+	admitted  bool // the operation named a scope this token carries
+}
+
+func tokenFrom(ctx context.Context) *token {
+	t, _ := ctx.Value(tokenKey{}).(*token)
+	return t
+}
+
+// TokenWorkspace returns the one workspace an API token request may touch.
+func TokenWorkspace(ctx context.Context) (uuid.UUID, bool) {
+	if t := tokenFrom(ctx); t != nil {
+		return t.workspace, true
+	}
+	return uuid.Nil, false
+}
+
+// AllowScopes names the scopes a token may be minted with. Call it at startup
+// for every scope a product operation passes to Scope.
+func (s *Service) AllowScopes(names ...string) {
+	for _, n := range names {
+		if !slices.Contains(s.scopes, n) {
+			s.scopes = append(s.scopes, n)
+		}
+	}
+}
+
+// Scope admits a browser session, or an API token that carries scope. Call it
+// from an input's Authorize, or first thing in a raw handler.
+func (s *Service) Scope(ctx context.Context, scope string) error {
+	if t := tokenFrom(ctx); t != nil {
+		if !slices.Contains(t.scopes, scope) {
+			return huma.Error403Forbidden("this API token lacks the scope " + scope)
+		}
+		t.admitted = true
+	}
+	_, err := s.User(ctx)
+	return err
+}
 
 func newToken() (prefix, secret string, hash []byte, err error) {
 	var p [8]byte
@@ -57,46 +110,48 @@ func (s *Service) Bearer(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		u, err := s.tokenUser(r.Context(), raw)
+		t, err := s.token(r.Context(), raw)
 		if err != nil {
 			http.Error(w, "invalid API token", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tokenUser{}, u)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tokenKey{}, t)))
 	})
 }
 
 // Subject identifies the caller for rate limits: the token's user or the
 // session's user, empty when anonymous.
 func (s *Service) Subject(r *http.Request) string {
-	if u, ok := r.Context().Value(tokenUser{}).(sqlc.User); ok {
-		return u.ID.String()
+	if t := tokenFrom(r.Context()); t != nil {
+		return t.user.ID.String()
 	}
 	return s.Sessions.GetString(r.Context(), "uid")
 }
 
-func (s *Service) tokenUser(ctx context.Context, raw string) (sqlc.User, error) {
+func (s *Service) token(ctx context.Context, raw string) (*token, error) {
 	prefix, secret, ok := parseToken(raw)
 	if !ok {
-		return sqlc.User{}, errors.New("malformed token")
+		return nil, errors.New("malformed token")
 	}
 	row, err := s.Q.APITokenUser(ctx, prefix)
 	if err != nil {
-		return sqlc.User{}, errors.New("unknown token")
+		return nil, errors.New("unknown token")
 	}
 	sum := sha256.Sum256([]byte(secret))
 	if subtle.ConstantTimeCompare(sum[:], row.SecretHash) != 1 {
-		return sqlc.User{}, errors.New("unknown token")
+		return nil, errors.New("unknown token")
 	}
-	return row.User, nil
+	return &token{user: row.User, workspace: row.WorkspaceID.Bytes, scopes: row.Scopes}, nil
 }
 
 type (
 	TokenIn struct {
 		SessionOnly
 		Body struct {
-			Name string `json:"name" minLength:"1" maxLength:"80"`
-			Days int    `json:"days" minimum:"1" maximum:"365"`
+			Name      string    `json:"name" minLength:"1" maxLength:"80"`
+			Days      int       `json:"days" minimum:"1" maximum:"365"`
+			Workspace uuid.UUID `json:"workspace" doc:"The one workspace the token works in"`
+			Scopes    []string  `json:"scopes" minItems:"1" maxItems:"32" doc:"What the token may do; see GET /api/auth/scopes"`
 		}
 	}
 	TokenOut struct {
@@ -105,6 +160,7 @@ type (
 			Name    string    `json:"name"`
 			Token   string    `json:"token" doc:"Shown once; store it now"`
 			Expires time.Time `json:"expires"`
+			Scopes  []string  `json:"scopes"`
 		}
 	}
 	TokenList struct {
@@ -114,8 +170,10 @@ type (
 		ID      uuid.UUID `json:"id"`
 		Name    string    `json:"name"`
 		Prefix  string    `json:"prefix"`
-		Created time.Time `json:"created"`
-		Expires time.Time `json:"expires"`
+		Created   time.Time `json:"created"`
+		Expires   time.Time `json:"expires"`
+		Workspace uuid.UUID `json:"workspace"`
+		Scopes    []string  `json:"scopes"`
 	}
 	TokenPath struct {
 		SessionOnly
@@ -126,7 +184,7 @@ type (
 // sessionUser refuses requests authenticated by a token: a token cannot mint
 // or revoke tokens.
 func (s *Service) sessionUser(ctx context.Context) (sqlc.User, error) {
-	if _, ok := ctx.Value(tokenUser{}).(sqlc.User); ok {
+	if tokenFrom(ctx) != nil {
 		return sqlc.User{}, huma.Error403Forbidden("use a browser session to manage API tokens")
 	}
 	return s.User(ctx)
@@ -138,18 +196,30 @@ func (s *Service) registerTokens(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		scopes := slices.Compact(slices.Sorted(slices.Values(in.Body.Scopes)))
+		for _, scope := range scopes {
+			if !slices.Contains(s.scopes, scope) {
+				return nil, huma.Error422UnprocessableEntity("unknown scope " + scope)
+			}
+		}
+		if _, err = s.Q.MemberRole(ctx, sqlc.MemberRoleParams{WorkspaceID: in.Body.Workspace, UserID: u.ID}); err != nil {
+			return nil, huma.Error404NotFound("workspace not found")
+		}
 		prefix, secret, hash, err := newToken()
 		if err != nil {
 			return nil, huma.Error500InternalServerError("token unavailable")
 		}
-		row, err := s.Q.CreateAPIToken(ctx, sqlc.CreateAPITokenParams{UserID: u.ID, Name: in.Body.Name, Prefix: prefix, SecretHash: hash, CredentialEpoch: u.CredentialEpoch, ExpiresAt: pgtype.Timestamptz{Time: time.Now().AddDate(0, 0, in.Body.Days), Valid: true}})
+		row, err := s.Q.CreateAPIToken(ctx, sqlc.CreateAPITokenParams{UserID: u.ID, Name: in.Body.Name, Prefix: prefix, SecretHash: hash, CredentialEpoch: u.CredentialEpoch, ExpiresAt: pgtype.Timestamptz{Time: time.Now().AddDate(0, 0, in.Body.Days), Valid: true}, WorkspaceID: pgtype.UUID{Bytes: in.Body.Workspace, Valid: true}, Scopes: scopes})
 		if err != nil {
 			return nil, huma.Error500InternalServerError("token unavailable")
 		}
 		out := new(TokenOut)
 		out.Body.ID, out.Body.Name, out.Body.Expires = row.ID, row.Name, row.ExpiresAt.Time
-		out.Body.Token = tokenScheme + prefix + "_" + secret
+		out.Body.Token, out.Body.Scopes = tokenScheme+prefix+"_"+secret, scopes
 		return out, nil
+	})
+	Get(api, s, "/api/auth/scopes", func(context.Context, *SessionOnly) (*struct{ Body []string }, error) {
+		return &struct{ Body []string }{slices.Sorted(slices.Values(s.scopes))}, nil
 	})
 	Get(api, s, "/api/auth/tokens", func(ctx context.Context, _ *SessionOnly) (*TokenList, error) {
 		u, err := s.sessionUser(ctx)
@@ -162,7 +232,7 @@ func (s *Service) registerTokens(api huma.API) {
 		}
 		out := &TokenList{Body: make([]TokenInfo, 0, len(rows))}
 		for _, r := range rows {
-			out.Body = append(out.Body, TokenInfo{ID: r.ID, Name: r.Name, Prefix: r.Prefix, Created: r.CreatedAt.Time, Expires: r.ExpiresAt.Time})
+			out.Body = append(out.Body, TokenInfo{ID: r.ID, Name: r.Name, Prefix: r.Prefix, Created: r.CreatedAt.Time, Expires: r.ExpiresAt.Time, Workspace: r.WorkspaceID.Bytes, Scopes: r.Scopes})
 		}
 		return out, nil
 	})

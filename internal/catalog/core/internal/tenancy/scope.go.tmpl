@@ -21,20 +21,26 @@ func FixedWorkspace(service Service, id uuid.UUID) Scope {
 }
 
 func (s Scope) Resolve(ctx context.Context, requested uuid.UUID) (sqlc.Workspace, sqlc.User, error) {
+	m, err := s.Member(ctx, requested)
+	return m.Workspace, m.User, err
+}
+
+// Member is Resolve with the caller's role in the workspace.
+func (s Scope) Member(ctx context.Context, requested uuid.UUID) (Membership, error) {
 	user, err := s.Service.Auth.User(ctx)
 	if err != nil {
-		return sqlc.Workspace{}, sqlc.User{}, err
+		return Membership{}, err
 	}
 	if pathID, ok := ctx.Value(workspaceParam{}).(uuid.UUID); ok {
 		if pathID == uuid.Nil {
-			return sqlc.Workspace{}, sqlc.User{}, huma.Error422UnprocessableEntity("invalid workspace")
+			return Membership{}, huma.Error422UnprocessableEntity("invalid workspace")
 		}
 		requested = pathID
 	}
 	if s.Select != nil {
 		requested, err = s.Select(ctx, user, requested)
 		if err != nil {
-			return sqlc.Workspace{}, sqlc.User{}, err
+			return Membership{}, err
 		}
 	}
 	return s.Service.member(ctx, requested, user)

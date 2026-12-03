@@ -2,6 +2,7 @@ package tenancy
 
 import (
 	"context"
+	"encoding/json"
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/testdb"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -86,4 +88,169 @@ func TestWorkspaceIsolation(t *testing.T) {
 		t.Fatal(rec.Code)
 	}
 	request("/api/auth/me", 401)
+}
+
+// actor is a signed-in member used to drive the member routes.
+func actor(t *testing.T, a *auth.Service, mux http.Handler, workspace uuid.UUID, email, role string) (uuid.UUID, func(method, path, body string) *httptest.ResponseRecorder) {
+	t.Helper()
+	ctx, err := a.Sessions.Load(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := a.Q.CreateUser(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Q.AddMember(ctx, sqlc.AddMemberParams{UserID: u.ID, WorkspaceID: workspace, Role: role}); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Establish(ctx, u.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	return u.ID, func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+}
+
+func TestRolesGovernMembers(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	mux := http.NewServeMux()
+	Service{Auth: a, Q: a.Q}.Register(humago.New(mux, huma.DefaultConfig("test", "1")))
+	w, err := a.Q.CreateWorkspace(t.Context(), "roles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := a.Q.CreateWorkspace(t.Context(), "elsewhere")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID, owner := actor(t, a, mux, w.ID, "owner@roles.test", "owner")
+	adminID, admin := actor(t, a, mux, w.ID, "admin@roles.test", "admin")
+	memberID, member := actor(t, a, mux, w.ID, "member@roles.test", "")
+	peerID, _ := actor(t, a, mux, w.ID, "peer@roles.test", "")
+	_, outsider := actor(t, a, mux, other.ID, "owner@elsewhere.test", "owner")
+	path := func(user uuid.UUID) string { return "/api/workspaces/" + w.ID.String() + "/members/" + user.String() }
+	list := "/api/workspaces/" + w.ID.String() + "/members"
+	role := func(user uuid.UUID) string {
+		t.Helper()
+		var r string
+		if err := pool.QueryRow(t.Context(), "SELECT COALESCE((SELECT role FROM memberships WHERE workspace_id=$1 AND user_id=$2),'')", w.ID, user).Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	steps := []struct {
+		name         string
+		call         func(method, path, body string) *httptest.ResponseRecorder
+		method, path string
+		body         string
+		want         int
+		user         uuid.UUID
+		role         string
+	}{
+		{"a member cannot list members", member, http.MethodGet, list, "", 403, memberID, "member"},
+		{"an admin lists members", admin, http.MethodGet, list, "", 200, adminID, "admin"},
+		{"another workspace's owner sees nothing", outsider, http.MethodGet, list, "", 404, ownerID, "owner"},
+		{"another workspace's owner changes nothing", outsider, http.MethodPut, path(memberID), `{"role":"admin"}`, 404, memberID, "member"},
+		{"a member cannot promote themself", member, http.MethodPut, path(memberID), `{"role":"owner"}`, 403, memberID, "member"},
+		{"an admin cannot change roles", admin, http.MethodPut, path(memberID), `{"role":"admin"}`, 403, memberID, "member"},
+		{"an admin cannot remove the owner", admin, http.MethodDelete, path(ownerID), "", 403, ownerID, "owner"},
+		{"a member cannot remove a peer", member, http.MethodDelete, path(peerID), "", 403, peerID, "member"},
+		{"an unknown role is refused", owner, http.MethodPut, path(memberID), `{"role":"root"}`, 422, memberID, "member"},
+		{"the last owner cannot step down", owner, http.MethodPut, path(ownerID), `{"role":"member"}`, 409, ownerID, "owner"},
+		{"the last owner cannot leave", owner, http.MethodDelete, path(ownerID), "", 409, ownerID, "owner"},
+		{"an admin removes an ordinary member", admin, http.MethodDelete, path(peerID), "", 204, peerID, ""},
+		{"an owner promotes", owner, http.MethodPut, path(memberID), `{"role":"owner"}`, 204, memberID, "owner"},
+		{"with two owners one may step down", owner, http.MethodPut, path(ownerID), `{"role":"member"}`, 204, ownerID, "member"},
+		{"a demotion applies to the next request", owner, http.MethodPut, path(adminID), `{"role":"member"}`, 403, adminID, "admin"},
+		{"anyone may leave", owner, http.MethodDelete, path(ownerID), "", 204, ownerID, ""},
+	}
+	for _, s := range steps {
+		if got := s.call(s.method, s.path, s.body).Code; got != s.want {
+			t.Fatalf("%s: %d, want %d", s.name, got, s.want)
+		}
+		if got := role(s.user); got != s.role {
+			t.Fatalf("%s: role %q, want %q", s.name, got, s.role)
+		}
+	}
+}
+
+func TestConcurrentOwnersCannotBothLeave(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	mux := http.NewServeMux()
+	Service{Auth: a, Q: a.Q}.Register(humago.New(mux, huma.DefaultConfig("test", "1")))
+	w, err := a.Q.CreateWorkspace(t.Context(), "race")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstID, first := actor(t, a, mux, w.ID, "first@race.test", "owner")
+	secondID, second := actor(t, a, mux, w.ID, "second@race.test", "owner")
+	codes := make(chan int, 2)
+	for id, call := range map[uuid.UUID]func(string, string, string) *httptest.ResponseRecorder{firstID: first, secondID: second} {
+		go func() { codes <- call(http.MethodDelete, "/api/workspaces/"+w.ID.String()+"/members/"+id.String(), "").Code }()
+	}
+	if a, b := <-codes, <-codes; a+b != 204+409 {
+		t.Fatalf("got %d and %d; exactly one owner may leave", a, b)
+	}
+	owners, err := a.Q.CountOwners(t.Context(), w.ID)
+	if err != nil || owners != 1 {
+		t.Fatal(owners, err)
+	}
+}
+
+func TestTokenStaysInItsWorkspace(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("test", "1"))
+	Service{Auth: a, Q: a.Q}.Register(api)
+	a.Register(api)
+	handler := a.Sessions.LoadAndSave(a.Bearer(mux))
+	home, err := a.Q.CreateWorkspace(t.Context(), "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := a.Q.CreateWorkspace(t.Context(), "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userID, session := actor(t, a, handler, home.ID, "token@scope.test", "owner")
+	if err = a.Q.AddMember(t.Context(), sqlc.AddMemberParams{UserID: userID, WorkspaceID: second.ID}); err != nil {
+		t.Fatal(err)
+	}
+	minted := session(http.MethodPost, "/api/auth/tokens", `{"name":"ci","days":1,"workspace":"`+home.ID.String()+`","scopes":["workspaces:read"]}`)
+	var created struct {
+		Token string `json:"token"`
+	}
+	if minted.Code != 200 || json.Unmarshal(minted.Body.Bytes(), &created) != nil {
+		t.Fatal(minted.Code, minted.Body)
+	}
+	token := created.Token
+	get := func(path, bearer string) (int, string) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := get("/api/workspaces", token); code != 200 || !strings.Contains(body, home.ID.String()) || strings.Contains(body, second.ID.String()) {
+		t.Fatal("the token lists a workspace it is not bound to", code, body)
+	}
+	if code, _ := get("/api/workspaces/"+home.ID.String(), token); code != 200 {
+		t.Fatal(code)
+	}
+	if code, _ := get("/api/workspaces/"+second.ID.String(), token); code != 404 {
+		t.Fatal("the token reached its user's other workspace", code)
+	}
+	if code, _ := get("/api/workspaces/"+home.ID.String()+"/members", token); code != 403 {
+		t.Fatal("a token administered members", code)
+	}
 }

@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,15 +10,27 @@ import (
 	"testing"
 
 	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 )
 
+type readReports struct{}
+
+func (readReports) Authorize(ctx context.Context, s auth.Session) error {
+	return s.Scope(ctx, "reports:read")
+}
+
 func TestAPITokenLifecycle(t *testing.T) {
 	a := auth.New(pool, false)
 	t.Cleanup(a.Close)
+	a.AllowScopes("reports:read", "reports:write")
 	mux := http.NewServeMux()
-	a.Register(humago.New(mux, huma.DefaultConfig("tokens", "1.0.0")))
+	api := humago.New(mux, huma.DefaultConfig("tokens", "1.0.0"))
+	a.Register(api)
+	ok := func(context.Context, *struct{}) (*struct{}, error) { return new(struct{}), nil }
+	auth.Get(api, a, "/reports", func(ctx context.Context, _ *readReports) (*struct{}, error) { return ok(ctx, nil) })
+	auth.Get(api, a, "/settings", func(ctx context.Context, _ *auth.SignedIn) (*struct{}, error) { return ok(ctx, nil) })
 	srv := httptest.NewServer(a.Sessions.LoadAndSave(a.Bearer(mux)))
 	t.Cleanup(srv.Close)
 
@@ -30,6 +43,17 @@ func TestAPITokenLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = a.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
+		t.Fatal(err)
+	}
+	w, err := a.Q.CreateWorkspace(ctx, "tokens")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := a.Q.CreateWorkspace(ctx, "foreign")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Q.AddMember(ctx, sqlc.AddMemberParams{WorkspaceID: w.ID, UserID: u.ID}); err != nil {
 		t.Fatal(err)
 	}
 	cookie, _, err := a.Sessions.Commit(ctx)
@@ -59,7 +83,21 @@ func TestAPITokenLifecycle(t *testing.T) {
 		return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }
 	}
 
-	code, body := call(http.MethodPost, "/api/auth/tokens", `{"name":"ci","days":30}`, session)
+	mint := func(workspace, scopes string) string {
+		return `{"name":"ci","days":30,"workspace":"` + workspace + `","scopes":` + scopes + `}`
+	}
+	// A token needs a workspace its user belongs to and scopes the app knows.
+	for body, want := range map[string]int{
+		`{"name":"ci","days":30}`:                      http.StatusUnprocessableEntity,
+		mint(w.ID.String(), `[]`):                      http.StatusUnprocessableEntity,
+		mint(w.ID.String(), `["reports:read","*"]`):    http.StatusUnprocessableEntity,
+		mint(foreign.ID.String(), `["reports:read"]`): http.StatusNotFound,
+	} {
+		if code, out := call(http.MethodPost, "/api/auth/tokens", body, session); code != want {
+			t.Fatal(body, code, out)
+		}
+	}
+	code, body := call(http.MethodPost, "/api/auth/tokens", mint(w.ID.String(), `["reports:read"]`), session)
 	var created struct {
 		ID    string `json:"id"`
 		Token string `json:"token"`
@@ -73,8 +111,39 @@ func TestAPITokenLifecycle(t *testing.T) {
 	if code, _ = call(http.MethodGet, "/api/auth/tokens", "", session); code != http.StatusOK {
 		t.Fatal(code)
 	}
-	if code, _ = call(http.MethodPost, "/api/auth/tokens", `{"name":"x","days":1}`, bearer(created.Token)); code != http.StatusForbidden {
+	if code, _ = call(http.MethodPost, "/api/auth/tokens", mint(w.ID.String(), `["reports:write"]`), bearer(created.Token)); code != http.StatusForbidden {
 		t.Fatal("a token minted a token", code)
+	}
+	// The token opens the operation that names its scope and nothing else:
+	// not an operation with another scope, not one that names none.
+	if code, _ = call(http.MethodGet, "/reports", "", bearer(created.Token)); code != http.StatusNoContent {
+		t.Fatal("scoped operation refused its token", code)
+	}
+	if code, _ = call(http.MethodGet, "/settings", "", bearer(created.Token)); code != http.StatusForbidden {
+		t.Fatal("an operation without a scope accepted a token", code)
+	}
+	if code, _ = call(http.MethodGet, "/settings", "", session); code != http.StatusNoContent {
+		t.Fatal(code)
+	}
+	code, body = call(http.MethodPost, "/api/auth/tokens", mint(w.ID.String(), `["reports:write"]`), session)
+	var writer struct {
+		Token string `json:"token"`
+	}
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &writer) != nil {
+		t.Fatal(code, body)
+	}
+	if code, _ = call(http.MethodGet, "/reports", "", bearer(writer.Token)); code != http.StatusForbidden {
+		t.Fatal("a token reached an operation outside its scopes", code)
+	}
+	// Leaving the workspace ends the token at once.
+	if _, err = pool.Exec(t.Context(), "DELETE FROM memberships WHERE workspace_id=$1 AND user_id=$2", w.ID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ = call(http.MethodGet, "/reports", "", bearer(created.Token)); code != http.StatusUnauthorized {
+		t.Fatal("token survived the end of its membership", code)
+	}
+	if err = a.Q.AddMember(t.Context(), sqlc.AddMemberParams{WorkspaceID: w.ID, UserID: u.ID}); err != nil {
+		t.Fatal(err)
 	}
 	tampered := created.Token[:len(created.Token)-1] + "A"
 	if tampered == created.Token {

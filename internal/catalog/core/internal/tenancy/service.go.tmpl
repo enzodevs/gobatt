@@ -16,23 +16,55 @@ type Service struct {
 	Q    *sqlc.Queries
 }
 
+// Role is what a member may do to the workspace itself: its members and
+// settings. What a member may do in the product (a teacher grades, a student
+// submits) is a product policy, not a role here.
+type Role string
+
+const (
+	Owner  Role = "owner"  // everything, including roles and other owners
+	Admin  Role = "admin"  // removes ordinary members
+	Member Role = "member" // uses the workspace
+)
+
+// Manages reports whether the role administers the workspace.
+func (r Role) Manages() bool { return r == Owner || r == Admin }
+
+// Membership is a user's place in a workspace, read from the database on
+// every request: a demotion or removal applies to the next one.
+type Membership struct {
+	Workspace sqlc.Workspace
+	User      sqlc.User
+	Role      Role
+}
+
 func (s Service) Resolve(ctx context.Context, id uuid.UUID) (workspace sqlc.Workspace, user sqlc.User, err error) {
+	m, err := s.Member(ctx, id)
+	return m.Workspace, m.User, err
+}
+
+// Member is Resolve with the caller's role.
+func (s Service) Member(ctx context.Context, id uuid.UUID) (Membership, error) {
 	u, err := s.Auth.User(ctx)
 	if err != nil {
-		return workspace, user, err
+		return Membership{}, err
 	}
 	return s.member(ctx, id, u)
 }
 
-func (s Service) member(ctx context.Context, id uuid.UUID, u sqlc.User) (workspace sqlc.Workspace, user sqlc.User, err error) {
-	w, e := s.Q.ResolveWorkspace(ctx, sqlc.ResolveWorkspaceParams{WorkspaceID: id, UserID: u.ID})
+func (s Service) member(ctx context.Context, id uuid.UUID, u sqlc.User) (Membership, error) {
+	// An API token works in one workspace; any other looks absent.
+	if bound, ok := auth.TokenWorkspace(ctx); ok && bound != id {
+		return Membership{}, huma.Error404NotFound("workspace not found")
+	}
+	row, e := s.Q.ResolveWorkspace(ctx, sqlc.ResolveWorkspaceParams{WorkspaceID: id, UserID: u.ID})
 	if errors.Is(e, pgx.ErrNoRows) {
-		return workspace, user, huma.Error404NotFound("workspace not found")
+		return Membership{}, huma.Error404NotFound("workspace not found")
 	}
 	if e != nil {
-		return workspace, user, huma.Error500InternalServerError("workspace lookup failed")
+		return Membership{}, huma.Error500InternalServerError("workspace lookup failed")
 	}
-	return w, u, nil
+	return Membership{Workspace: row.Workspace, User: u, Role: Role(row.Role)}, nil
 }
 
 type Workspace struct {
@@ -40,14 +72,21 @@ type Workspace struct {
 	Name string    `json:"name"`
 }
 
+type readWorkspaces struct{}
+
+func (readWorkspaces) Authorize(ctx context.Context, s auth.Session) error {
+	return s.Scope(ctx, auth.ScopeWorkspaces)
+}
+
 // WorkspacePath addresses one workspace; Resolve checks membership.
 type WorkspacePath struct {
-	auth.SignedIn
+	readWorkspaces
 	Workspace uuid.UUID `path:"workspace"`
 }
 
 func (s Service) Register(api huma.API) {
-	auth.Get(api, s.Auth, "/api/workspaces", func(ctx context.Context, _ *auth.SignedIn) (*struct{ Body []Workspace }, error) {
+	s.registerMembers(api)
+	auth.Get(api, s.Auth, "/api/workspaces", func(ctx context.Context, _ *readWorkspaces) (*struct{ Body []Workspace }, error) {
 		u, err := s.Auth.User(ctx)
 		if err != nil {
 			return nil, err
@@ -56,9 +95,12 @@ func (s Service) Register(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("workspace lookup failed")
 		}
+		bound, token := auth.TokenWorkspace(ctx)
 		list := make([]Workspace, 0, len(rows))
 		for _, w := range rows {
-			list = append(list, Workspace{ID: w.ID, Name: w.Name})
+			if !token || w.ID == bound {
+				list = append(list, Workspace{ID: w.ID, Name: w.Name})
+			}
 		}
 		return &struct{ Body []Workspace }{list}, nil
 	})

@@ -94,7 +94,7 @@ func TestSyntheticSchemaMatchesRelease(t *testing.T) {
 		}
 	}
 	for owner, n := range owners {
-		want := map[string]int{"webhooks": 2, "core": 3}[path.Base(owner)]
+		want := map[string]int{"webhooks": 2, "core": 4}[path.Base(owner)]
 		if want == 0 {
 			want = 1
 		}

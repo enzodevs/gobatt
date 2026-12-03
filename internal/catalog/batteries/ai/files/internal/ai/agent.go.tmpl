@@ -41,10 +41,17 @@ type (
 	}
 )
 
+// maxSteps bounds one turn, not the agent's judgment: high enough for an
+// agent that reads, writes and checks its work in a single turn. The last
+// step is an answer, never a failure: the model is told to stop calling tools
+// and say where it got to, so the user can send "continue".
+var (
+	maxSteps = 24
+	wrapUp   = "[Step limit for this reply] Do not call tools now. Tell the user what you have done, what is left and your next question. They can send \"continue\"."
+)
+
 const (
-	// maxSteps bounds one turn, not the agent's judgment: high enough for an
-	// agent that reads, writes and checks its work in a single turn.
-	maxSteps    = 24
+	stopped     = "I stopped here because this reply reached its step limit. What I did is saved; send \"continue\" and I will carry on."
 	turnTimeout = 5 * time.Minute
 	maxMessages = 64
 	maxText     = 32 << 10
@@ -153,7 +160,11 @@ func (a *Agent) run(ctx context.Context, s *ui.Stream, model string, history []*
 	if err := s.Start(ui.Start{MessageID: uuid.NewString()}); err != nil {
 		return err
 	}
-	for range maxSteps {
+	for i := range maxSteps {
+		last := i == maxSteps-1
+		if last {
+			history = append(history, sdk.NewUserTextMessage(wrapUp))
+		}
 		if err := s.StartStep(ui.StartStep{}); err != nil {
 			return err
 		}
@@ -163,6 +174,15 @@ func (a *Agent) run(ctx context.Context, s *ui.Stream, model string, history []*
 		}
 		history = append(history, resp.Message)
 		calls := resp.ToolRequests()
+		if last {
+			calls = nil // a tool requested after the limit does not run
+			if strings.TrimSpace(resp.Text()) == "" {
+				id := uuid.NewString()
+				if err := errors.Join(s.TextStart(ui.TextStart{ID: id}), s.TextDelta(ui.TextDelta{ID: id, Delta: stopped}), s.TextEnd(ui.TextEnd{ID: id})); err != nil {
+					return err
+				}
+			}
+		}
 		for _, call := range calls {
 			reply, err := a.tool(ctx, s, call)
 			if err != nil {
@@ -177,7 +197,7 @@ func (a *Agent) run(ctx context.Context, s *ui.Stream, model string, history []*
 			return s.Finish(ui.Finish{Reason: finishReason(resp.FinishReason)})
 		}
 	}
-	return errors.New("agent step limit")
+	return nil // unreachable: the last step has no calls
 }
 
 // step streams the text of one provider call.
