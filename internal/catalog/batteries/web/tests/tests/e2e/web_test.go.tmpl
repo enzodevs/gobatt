@@ -1,0 +1,105 @@
+package e2e
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// checkWeb starts the built server again with WEB_DIR and checks the full
+// mux: the app owns navigations, while the API, readiness and missing assets
+// keep their own answers.
+func checkWeb(ctx context.Context, t *testing.T, client *http.Client, bin string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "assets"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"index.html": "<!doctype html><div id=root></div>", "assets/index-1a2b.js": "export{}"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bounded, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	empty := exec.CommandContext(bounded, bin)
+	empty.Env = append(os.Environ(), "DATABASE_URL="+databaseURL, "HTTP_ADDR=127.0.0.1:0", "AI_FAKE=1", "WEB_DIR="+t.TempDir())
+	if out, err := empty.CombinedOutput(); err == nil || !strings.Contains(string(out), "index.html") {
+		t.Fatalf("a WEB_DIR without index.html must stop startup: %v %s", err, out)
+	}
+
+	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err = ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	cmd := exec.CommandContext(ctx, bin)
+	cmd.Env = append(os.Environ(), "DATABASE_URL="+databaseURL, "HTTP_ADDR="+addr, "AI_FAKE=1", "WEB_DIR="+dir)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		if err := cmd.Wait(); err != nil {
+			if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+				t.Error(err)
+			}
+		}
+	}()
+	for _, tc := range []struct {
+		method, path string
+		code         int
+		kind         string
+	}{
+		{http.MethodGet, "/ready", 204, ""},
+		{http.MethodGet, "/workspaces/deep/link", 200, "text/html"},
+		{http.MethodHead, "/workspaces/deep/link", 200, "text/html"},
+		{http.MethodGet, "/assets/index-1a2b.js", 200, "text/javascript"},
+		{http.MethodGet, "/assets/index-gone.js", 404, "text/plain"},
+		{http.MethodGet, "/api/health", 200, "application/json"},
+		{http.MethodGet, "/api/auth/me", 401, "application/problem+json"},
+		{http.MethodGet, "/api/nope", 404, "application/problem+json"},
+		{http.MethodPost, "/api/nope", 404, "application/problem+json"},
+	} {
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			req, err := http.NewRequestWithContext(ctx, tc.method, "http://"+addr+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := client.Do(req)
+			if err != nil {
+				if time.Now().After(deadline) {
+					t.Fatal(err)
+				}
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			body, err := io.ReadAll(r.Body)
+			if e := r.Body.Close(); err == nil {
+				err = e
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			shell := strings.Contains(string(body), "<!doctype html>")
+			if r.StatusCode != tc.code || !strings.HasPrefix(r.Header.Get("Content-Type"), tc.kind) || shell != (tc.kind == "text/html" && tc.method == http.MethodGet) {
+				t.Fatalf("%s %s: %d %q %q", tc.method, tc.path, r.StatusCode, r.Header.Get("Content-Type"), body)
+			}
+			break
+		}
+	}
+}

@@ -455,12 +455,7 @@ func setupTest(ctx context.Context, dir string) error {
 	if _, err := command(ctx, dir, "pnpm", "--dir", "tools/schema", "install", "--frozen-lockfile"); err != nil {
 		return err
 	}
-	if _, err := fs.Stat(os.DirFS(dir), "tools/reducer/package.json"); err == nil {
-		if _, err := command(ctx, dir, "pnpm", "--dir", "tools/reducer", "install", "--frozen-lockfile"); err != nil {
-			return err
-		}
-	}
-	return nil
+	return installBatteryPackages(ctx, dir)
 }
 
 func Change(ctx context.Context, dir, name string, adding, force, drop bool) (summary string, err error) {

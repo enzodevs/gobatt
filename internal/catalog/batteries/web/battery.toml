@@ -1,0 +1,16 @@
+name = "web"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "Vite + React + TypeScript app served by the Go binary on the API origin, typed from the OpenAPI contract with openapi-fetch"
+scaling = "Stateless: every instance serves the same built files from WEB_DIR inside the image. Add instances freely."
+license = "MIT"
+requires = []
+conflicts = []
+interacts = ["ai"]
+modules = []
+extensions = []
+compose = ""
+env = ["WEB_DIR"]
+managed_blocks = ["agents", "env", "dockerfile", "required"]
+e2e = ["TestBuiltApp"]

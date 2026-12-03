@@ -1,0 +1,137 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+const immutable = "public, max-age=31536000, immutable"
+
+func TestHandler(t *testing.T) {
+	h := Handler(fstest.MapFS{
+		"index.html":           {Data: []byte("<!doctype html>app")},
+		"favicon.svg":          {Data: []byte("<svg/>")},
+		"assets/index-1a2b.js": {Data: []byte("export{}")},
+	})
+	for _, c := range []struct {
+		method, path      string
+		code              int
+		body, cache, kind string
+	}{
+		{"GET", "/", 200, "<!doctype html>app", "no-cache", "text/html"},
+		{"GET", "/workspaces/7/settings", 200, "<!doctype html>app", "no-cache", "text/html"},
+		{"HEAD", "/workspaces/7", 200, "", "no-cache", "text/html"},
+		{"GET", "/assets/index-1a2b.js", 200, "export{}", immutable, "text/javascript"},
+		{"GET", "/favicon.svg", 200, "<svg/>", "no-cache", "image/svg+xml"},
+		{"GET", "/assets/index-gone.js", 404, "404 page not found\n", "", "text/plain"},
+		{"GET", "/robots.txt", 404, "404 page not found\n", "", "text/plain"},
+		{"GET", "/assets", 200, "<!doctype html>app", "no-cache", "text/html"}, // no directory listing
+		{"GET", "/../index.html", 200, "<!doctype html>app", "no-cache", "text/html"},
+		{"POST", "/workspaces", 405, "method not allowed\n", "", "text/plain"},
+		{"DELETE", "/", 405, "method not allowed\n", "", "text/plain"},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), c.method, c.path, nil))
+		got := w.Header()
+		if w.Code != c.code || w.Body.String() != c.body || got.Get("Cache-Control") != c.cache || !strings.HasPrefix(got.Get("Content-Type"), c.kind) {
+			t.Errorf("%s %s: %d %q cache=%q type=%q", c.method, c.path, w.Code, w.Body.String(), got.Get("Cache-Control"), got.Get("Content-Type"))
+		}
+		if c.code == 405 && got.Get("Allow") != "GET, HEAD" {
+			t.Errorf("%s %s: Allow %q", c.method, c.path, got.Get("Allow"))
+		}
+	}
+}
+
+func TestAPINeverGetsTheShell(t *testing.T) {
+	h := Handler(fstest.MapFS{"index.html": {Data: []byte("app")}})
+	for _, c := range []struct{ method, path string }{{"GET", "/api"}, {"GET", "/api/nope"}, {"POST", "/api/nope/deeper"}, {"GET", "/x/../api/nope"}} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), c.method, c.path, nil))
+		var problem struct {
+			Status int `json:"status"`
+		}
+		if w.Code != 404 || w.Header().Get("Content-Type") != "application/problem+json" || json.Unmarshal(w.Body.Bytes(), &problem) != nil || problem.Status != 404 {
+			t.Errorf("%s %s: %d %q %q", c.method, c.path, w.Code, w.Header().Get("Content-Type"), w.Body.String())
+		}
+	}
+}
+
+func TestOpen(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "dist")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Fatal("a directory without index.html must stop startup")
+	}
+	if _, err := Open(filepath.Join(parent, "missing")); err == nil {
+		t.Fatal("a missing WEB_DIR must stop startup")
+	}
+	for name, data := range map[string]string{"dist/index.html": "app", "secret.txt": "private"} {
+		if err := os.WriteFile(filepath.Join(parent, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../secret.txt", filepath.Join(dir, "leak.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "assets"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	h, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/assets", nil))
+	if w.Code != 200 || w.Body.String() != "app" {
+		t.Errorf("a directory is a navigation, never a listing: %d %q", w.Code, w.Body.String())
+	}
+	for _, p := range []string{"/leak.txt", "/../secret.txt", "/%2e%2e/secret.txt"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, p, nil))
+		if w.Code != 404 || strings.Contains(w.Body.String(), "private") {
+			t.Errorf("%s escaped the web root: %d %q", p, w.Code, w.Body.String())
+		}
+	}
+}
+
+// TestBuiltApp typechecks, unit-tests and builds web/ against the generated API contract,
+// then serves the real output: the entry chunk is cached for good and the
+// index revalidates. A renamed API field fails here, not in the browser.
+func TestBuiltApp(t *testing.T) {
+	out := t.TempDir()
+	for _, args := range [][]string{{"exec", "tsc", "-b"}, {"run", "test"}, {"exec", "vite", "build", "--logLevel", "warn", "--outDir", out, "--emptyOutDir"}} {
+		cmd := exec.CommandContext(t.Context(), "pnpm", append([]string{"--dir", "../../web"}, args...)...)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("pnpm %v: %v\n%s", args, err, b)
+		}
+	}
+	h, err := Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(p string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, p, nil))
+		return w
+	}
+	index := get("/workspaces/deep/link")
+	entry := regexp.MustCompile(`src="(/assets/[^"]+\.js)"`).FindStringSubmatch(index.Body.String())
+	if index.Code != 200 || index.Header().Get("Cache-Control") != "no-cache" || entry == nil {
+		t.Fatalf("index: %d %q\n%s", index.Code, index.Header().Get("Cache-Control"), index.Body.String())
+	}
+	js := get(entry[1])
+	if js.Code != 200 || js.Header().Get("Cache-Control") != immutable || !strings.HasPrefix(js.Header().Get("Content-Type"), "text/javascript") {
+		t.Fatalf("%s: %d %q %q", entry[1], js.Code, js.Header().Get("Cache-Control"), js.Header().Get("Content-Type"))
+	}
+}

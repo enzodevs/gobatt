@@ -1,0 +1,4 @@
+internal/web TestHandler
+internal/web TestAPINeverGetsTheShell
+internal/web TestOpen
+internal/web TestBuiltApp

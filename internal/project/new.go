@@ -141,17 +141,30 @@ func saveManifest(dir string, m Manifest) error {
 }
 
 func generate(ctx context.Context, dir string, formatPaths ...string) error {
-	if _, err := fs.Stat(os.DirFS(dir), "tools/reducer/package.json"); err == nil {
-		if _, e := command(ctx, dir, "pnpm", "--dir", "tools/reducer", "install", "--frozen-lockfile"); e != nil {
-			return e
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	if err := installBatteryPackages(ctx, dir); err != nil {
 		return err
 	}
 
 	format := append([]string{"golangci-lint", "fmt"}, formatPaths...)
 	for _, args := range [][]string{{"sqlc", "generate"}, {"go", "mod", "tidy"}, {"pnpm", "--dir", "tools/schema", "install", "--frozen-lockfile"}, {"scripts/gen.sh"}, format, format} {
 		if _, err := command(ctx, dir, args[0], args[1:]...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// batteryPackages are the pnpm projects a battery may install; their tests run them.
+var batteryPackages = []string{"tools/reducer", "web"}
+
+func installBatteryPackages(ctx context.Context, dir string) error {
+	for _, p := range batteryPackages {
+		if _, err := fs.Stat(os.DirFS(dir), p+"/package.json"); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if _, err := command(ctx, dir, "pnpm", "--dir", p, "install", "--frozen-lockfile"); err != nil {
 			return err
 		}
 	}

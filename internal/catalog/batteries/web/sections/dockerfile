@@ -1,0 +1,2 @@
+COPY --from=web /src/web/dist /srv/web
+ENV WEB_DIR=/srv/web

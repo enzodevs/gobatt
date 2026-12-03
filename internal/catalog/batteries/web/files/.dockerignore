@@ -1,0 +1,4 @@
+# Keep host installs, builds and secrets out of the image build context.
+**/node_modules
+web/dist
+.env
