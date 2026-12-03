@@ -47,8 +47,11 @@ func TestSignedInbox(t *testing.T) {
 	calls := 0
 	s, err := NewWithOptions(database, j, Options{Workspace: func(_ context.Context, account string) (uuid.UUID, error) {
 		calls++
+		if account == "acct_transient" {
+			return uuid.Nil, errors.New("lookup failed")
+		}
 		if account != "acct_product" {
-			return uuid.Nil, errors.New("unknown account")
+			return uuid.Nil, pgx.ErrNoRows
 		}
 		return w.ID, nil
 	}})
@@ -77,14 +80,21 @@ func TestSignedInbox(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("mapped unverified payment event")
 	}
+	unknown := bytes.Replace(body, []byte("acct_product"), []byte("acct_unknown"), 1)
+	h.Set("Stripe-Signature", webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: unknown, Secret: key}).Header)
+	send(unknown, 204)
+	transient := bytes.Replace(body, []byte("acct_product"), []byte("acct_transient"), 1)
+	h.Set("Stripe-Signature", webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: transient, Secret: key}).Header)
+	send(transient, 503)
+	h.Set("Stripe-Signature", sig.Header)
 	send(body, 204)
 	send(body, 204)
 	var inbox, queued int
-	if err := database.QueryRow(ctx, "SELECT (SELECT count(*) FROM stripe_events),(SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid LIKE 'stripe-event:%')").Scan(&inbox, &queued); err != nil || inbox != 1 || queued != 1 {
+	if err := database.QueryRow(ctx, "SELECT (SELECT count(*) FROM stripe_events WHERE event_id='evt_test'),(SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid LIKE 'stripe-event:%:evt_test')").Scan(&inbox, &queued); err != nil || inbox != 1 || queued != 1 {
 		t.Fatalf("deduplication: %d %d %v", inbox, queued, err)
 	}
 	handled := 0
-	worker := EventWorker{pool: database, handle: func(ctx context.Context, tx pgx.Tx, event sqlc.StripeEvent) error {
+	s.options.Handle = func(ctx context.Context, tx pgx.Tx, event sqlc.StripeEvent) error {
 		handled++
 		if event.WorkspaceID != w.ID || event.Kind != "invoice.created" || !bytes.Equal(event.Payload, body) {
 			return errors.New("wrong locked event")
@@ -96,8 +106,8 @@ func TestSignedInbox(t *testing.T) {
 			return errors.New("retry event")
 		}
 		return nil
-	}}
-	if err := worker.Work(ctx, EventArgs{w.ID, "evt_test"}); err == nil {
+	}
+	if err := s.ProcessEvent(ctx, EventArgs{w.ID, "evt_test"}); err == nil {
 		t.Fatal("handler failure acknowledged")
 	}
 	var rolledBack bool
@@ -105,7 +115,7 @@ func TestSignedInbox(t *testing.T) {
 		t.Fatal("partial commit", err)
 	}
 	for range 2 {
-		if err := worker.Work(ctx, EventArgs{w.ID, "evt_test"}); err != nil {
+		if err := s.ProcessEvent(ctx, EventArgs{w.ID, "evt_test"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -161,13 +171,12 @@ func TestRetryOperation(t *testing.T) {
 	}
 	stub := new(intentStub)
 	s.intents = stub
-	w := IntentWorker{service: s}
 	job := args
-	if w.Work(ctx, job) == nil {
+	if s.CreateIntent(ctx, job) == nil {
 		t.Fatal("lost timeout")
 	}
 	for range 2 {
-		if err := w.Work(ctx, job); err != nil {
+		if err := s.CreateIntent(ctx, job); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -32,6 +32,7 @@ type Destination struct {
 type EventHandler func(context.Context, pgx.Tx, sqlc.WebhookEvent) error
 
 type Options struct {
+	Transport   http.RoundTripper
 	Handle      EventHandler
 	Endpoint    func(context.Context, string) (Endpoint, error)
 	Destination func(context.Context, uuid.UUID, string) (Destination, error)
@@ -62,13 +63,8 @@ type EventArgs struct {
 // EventJob is the jobs name of inbound webhook event processing.
 const EventJob = "webhook_events_process"
 
-type EventWorker struct {
-	pool   *pgxpool.Pool
-	handle EventHandler
-}
-
-func (w *EventWorker) Work(ctx context.Context, a EventArgs) error {
-	return pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
+func (s *Service) ProcessEvent(ctx context.Context, a EventArgs) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		event, err := q.LockWebhookEvent(ctx, sqlc.LockWebhookEventParams{WorkspaceID: a.Workspace, EventID: a.ID})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -77,8 +73,8 @@ func (w *EventWorker) Work(ctx context.Context, a EventArgs) error {
 		if err != nil {
 			return err
 		}
-		if w.handle != nil {
-			if err := w.handle(ctx, tx, event); err != nil {
+		if s.options.Handle != nil {
+			if err := s.options.Handle(ctx, tx, event); err != nil {
 				return err
 			}
 		}
@@ -104,7 +100,7 @@ func NewWithOptions(pool *pgxpool.Pool, jobService *jobs.Service, options Option
 		s.workspace = id
 	}
 	if cfg.Secret != "" {
-		v, err := signingKey(cfg.Secret)
+		v, err := NewSigner(cfg.Secret)
 		if err != nil {
 			return nil, errors.New("invalid webhook signing secret")
 		}
@@ -113,7 +109,7 @@ func NewWithOptions(pool *pgxpool.Pool, jobService *jobs.Service, options Option
 	if err := s.configureDelivery(); err != nil {
 		return nil, err
 	}
-	if err := errors.Join(jobs.Register(jobService, DeliveryJob, (&DeliveryWorker{Service: s}).Work), jobs.Register(jobService, EventJob, (&EventWorker{pool: pool, handle: options.Handle}).Work)); err != nil {
+	if err := errors.Join(jobs.Register(jobService, DeliveryJob, (&DeliveryWorker{Service: s}).Work), jobs.Register(jobService, EventJob, s.ProcessEvent)); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -139,7 +135,7 @@ func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		workspace = endpoint.Workspace
-		verifier, e = signingKey(endpoint.Secret)
+		verifier, e = NewSigner(endpoint.Secret)
 		if e != nil {
 			http.Error(w, "integration unavailable", http.StatusServiceUnavailable)
 			return

@@ -55,7 +55,7 @@ func TestSignedInbox(t *testing.T) {
 	}
 	body := []byte(`{"type":"invoice.created","data":{}}`)
 	h := http.Header{}
-	v, err := signingKey(key)
+	v, err := NewSigner(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestSignedInbox(t *testing.T) {
 		t.Fatalf("deduplication: %d %d %v", inbox, queued, err)
 	}
 	handled := 0
-	worker := EventWorker{pool: database, handle: func(ctx context.Context, tx pgx.Tx, event sqlc.WebhookEvent) error {
+	s.options.Handle = func(ctx context.Context, tx pgx.Tx, event sqlc.WebhookEvent) error {
 		handled++
 		if event.WorkspaceID != w.ID || event.Kind != "invoice.created" || !bytes.Equal(event.Payload, body) {
 			return errors.New("wrong locked event")
@@ -95,8 +95,8 @@ func TestSignedInbox(t *testing.T) {
 			return errors.New("retry event")
 		}
 		return nil
-	}}
-	if err := worker.Work(ctx, EventArgs{w.ID, "evt_test"}); err == nil {
+	}
+	if err := s.ProcessEvent(ctx, EventArgs{w.ID, "evt_test"}); err == nil {
 		t.Fatal("handler failure acknowledged")
 	}
 	var rolledBack bool
@@ -104,7 +104,7 @@ func TestSignedInbox(t *testing.T) {
 		t.Fatal("partial commit", err)
 	}
 	for range 2 {
-		if err := worker.Work(ctx, EventArgs{w.ID, "evt_test"}); err != nil {
+		if err := s.ProcessEvent(ctx, EventArgs{w.ID, "evt_test"}); err != nil {
 			t.Fatal(err)
 		}
 	}

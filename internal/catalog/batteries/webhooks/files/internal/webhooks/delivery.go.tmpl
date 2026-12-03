@@ -5,8 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"example.com/stack/internal/jobs"
+	"fmt"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"net/http"
@@ -27,7 +27,7 @@ type DeliveryWorker struct {
 }
 
 func (s *Service) configureDelivery() error {
-	s.client = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	s.client = &http.Client{Transport: s.options.Transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if s.cfg.DeliveryURL == "" && s.cfg.DeliverySecret == "" {
 		s.outbound = nil
 		return nil
@@ -44,7 +44,7 @@ func validateDestination(d Destination) (*Signer, error) {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 		return nil, errors.New("webhook delivery requires an authorized HTTPS destination")
 	}
-	return signingKey(d.Secret)
+	return NewSigner(d.Secret)
 }
 func (s *Service) destination(ctx context.Context, workspace uuid.UUID, id string) (string, *Signer, error) {
 	if s.options.Destination != nil {
@@ -63,11 +63,11 @@ func (s *Service) destination(ctx context.Context, workspace uuid.UUID, id strin
 
 // QueueDelivery records the message and its delivery job in the caller's transaction.
 // Callers must resolve the authorized workspace before supplying its ID.
-func (s *Service) QueueDelivery(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, body []byte) (uuid.UUID, error) {
-	return s.QueueTo(ctx, tx, workspace, "default", body)
+func (s *Service) QueueDelivery(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, key string, body []byte) (uuid.UUID, error) {
+	return s.QueueTo(ctx, tx, workspace, "default", key, body)
 }
-func (s *Service) QueueTo(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, destinationID string, body []byte) (uuid.UUID, error) {
-	if destinationID == "" || len(destinationID) > 255 || workspace == uuid.Nil || len(body) == 0 || len(body) > 1<<20 {
+func (s *Service) QueueTo(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, destinationID, key string, body []byte) (uuid.UUID, error) {
+	if key == "" || len(key) > 255 || destinationID == "" || len(destinationID) > 255 || workspace == uuid.Nil || len(body) == 0 || len(body) > 1<<20 {
 		return uuid.Nil, errors.New("invalid or disabled delivery")
 	}
 	endpoint, _, err := s.destination(ctx, workspace, destinationID)
@@ -76,7 +76,10 @@ func (s *Service) QueueTo(ctx context.Context, tx pgx.Tx, workspace uuid.UUID, d
 	}
 	dest := sha256.Sum256([]byte(endpoint))
 	var id uuid.UUID
-	if err := tx.QueryRow(ctx, "INSERT INTO webhook_deliveries(workspace_id,payload,destination_id,destination_key) VALUES($1,$2,$3,$4) RETURNING id", workspace, body, dest[:], destinationID).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, "INSERT INTO webhook_deliveries(workspace_id,payload,destination_id,occurrence_key,destination_key) VALUES($1,$2,$3,$4,$5) ON CONFLICT(workspace_id,occurrence_key) DO NOTHING RETURNING id", workspace, body, dest[:], key, destinationID).Scan(&id); errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, "SELECT id FROM webhook_deliveries WHERE workspace_id=$1 AND occurrence_key=$2 AND destination_key=$3 AND destination_id=$4 AND payload=$5", workspace, key, destinationID, dest[:], body).Scan(&id)
+		return id, err
+	} else if err != nil {
 		return uuid.Nil, err
 	}
 	return id, jobs.EnqueueTx(s.jobs, tx, DeliveryJob, DeliveryArgs{id}, "webhook-delivery:"+id.String())

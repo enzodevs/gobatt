@@ -24,8 +24,8 @@ const tolerance = 5 * time.Minute
 // Signer signs and verifies v1 HMAC-SHA256 webhook signatures.
 type Signer struct{ key []byte }
 
-// signingKey decodes a whsec_ secret; shorter keys are refused.
-func signingKey(encoded string) (*Signer, error) {
+// NewSigner decodes a whsec_ secret; shorter keys are refused.
+func NewSigner(encoded string) (*Signer, error) {
 	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(encoded, "whsec_"))
 	if err != nil || len(key) < 32 {
 		return nil, errors.New("webhook key must contain at least 32 decoded bytes")

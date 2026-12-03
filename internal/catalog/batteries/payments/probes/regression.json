@@ -1,6 +1,6 @@
 {
-  "path": "internal/payments/service.go",
-  "old": "w.WriteHeader(http.StatusNoContent)",
-  "new": "w.WriteHeader(http.StatusAccepted)",
-  "test": "TestSignedInbox"
+  "path": "internal/payments/intent.go",
+  "old": "params.SetStripeAccount(account)",
+  "new": "params.SetStripeAccount(\"\")",
+  "test": "TestIntentRouting"
 }

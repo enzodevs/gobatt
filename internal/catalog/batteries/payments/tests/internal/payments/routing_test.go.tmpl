@@ -1,0 +1,108 @@
+package payments
+
+import (
+	"bytes"
+	"context"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/jobs"
+	"fmt"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stripe/stripe-go/v87"
+	"github.com/stripe/stripe-go/v87/webhook"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type intentTransport func(*http.Request) (*http.Response, error)
+
+func (f intentTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestIntentRouting(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("STRIPE_API_KEY", "sk_test_fixture")
+	t.Setenv("STRIPE_WEBHOOK_SECRET", "platform_fixture")
+	t.Setenv("STRIPE_CONNECT_WEBHOOK_SECRET", "connect_fixture")
+	t.Setenv("STRIPE_WORKSPACE_ID", "")
+	j, err := jobs.New(ctx, database, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var account, intent string
+	var connected uuid.UUID
+	s, err := NewWithOptions(database, j, Options{HTTPClient: &http.Client{Transport: intentTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Stripe-Account") != account || r.Method != http.MethodPost || r.URL.Path != "/v1/payment_intents" {
+			t.Errorf("wrong provider request: %s %s %q", r.Method, r.URL.Path, r.Header.Get("Stripe-Account"))
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"id":%q,"object":"payment_intent"}`, intent)))}, nil
+	})}, Workspace: func(_ context.Context, id string) (uuid.UUID, error) {
+		if id != "acct_school" {
+			return uuid.Nil, pgx.ErrNoRows
+		}
+		return connected, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, acct := range []string{"", "", "acct_school"} {
+		account = acct
+		intent = fmt.Sprintf("pi_route%d", i)
+		w, err := sqlc.New(database).CreateWorkspace(ctx, intent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connected = w.ID
+		a := IntentArgs{Workspace: w.ID, Operation: uuid.New(), Account: account}
+		if err := pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error { return s.QueueIntent(ctx, tx, a, 100, "usd") }); err != nil {
+			t.Fatal(err)
+		}
+		field := ""
+		secret := "platform_fixture"
+		if account != "" {
+			field = fmt.Sprintf(`"account":%q,`, account)
+			secret = "connect_fixture"
+		}
+		id := fmt.Sprintf("evt_route%d", i)
+		send := func(amount, received int, currency string, want int) {
+			t.Helper()
+			body := []byte(fmt.Sprintf(`{"id":%q,"object":"event",%s"api_version":%q,"type":"payment_intent.succeeded","data":{"object":{"id":%q,"object":"payment_intent","status":"succeeded","amount":%d,"amount_received":%d,"currency":%q}}}`, id, field, stripe.APIVersion, intent, amount, received, currency))
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", bytes.NewReader(body))
+			req.Header.Set("Stripe-Signature", webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: secret}).Header)
+			rec := httptest.NewRecorder()
+			s.Receive(rec, req)
+			if rec.Code != want {
+				t.Fatalf("account %q: got %d, want %d", account, rec.Code, want)
+			}
+		}
+		correctSecret := secret
+		if account == "" {
+			secret = "connect_fixture"
+		} else {
+			secret = "platform_fixture"
+		}
+		send(100, 100, "usd", 400)
+		secret = correctSecret
+		send(100, 100, "usd", 503)
+		a.Account = "acct_untrusted_job"
+		if err := s.CreateIntent(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		send(101, 100, "usd", 400)
+		send(100, 99, "usd", 400)
+		send(100, 100, "eur", 400)
+		if acct != "" {
+			connected = uuid.New()
+			send(100, 100, "usd", 400)
+			connected = w.ID
+		}
+		send(100, 100, "usd", 204)
+		var routed uuid.UUID
+		if err := database.QueryRow(ctx, "SELECT workspace_id FROM stripe_events WHERE event_id=$1", id).Scan(&routed); err != nil || routed != w.ID {
+			t.Fatalf("intent routed to %v: %v", routed, err)
+		}
+	}
+}

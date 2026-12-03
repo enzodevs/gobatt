@@ -19,7 +19,7 @@ import (
 
 func TestSignedDelivery(t *testing.T) {
 	const key = "whsec_ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQ="
-	signer, err := signingKey(key)
+	signer, err := NewSigner(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestSignedDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(database, j)
+	s, err := NewWithOptions(database, j, Options{Transport: dest.Client().Transport})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,22 +59,34 @@ func TestSignedDelivery(t *testing.T) {
 		}
 		return Destination{URL: s.cfg.DeliveryURL, Secret: key}, nil
 	}
-	s.client.Transport = dest.Client().Transport
 	var id uuid.UUID
 	if err := pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error {
 		var e error
-		if _, e := s.QueueTo(ctx, tx, uuid.New(), "billing", []byte("private")); e == nil {
+		if _, e := s.QueueTo(ctx, tx, uuid.New(), "billing", "decision:billing", []byte("private")); e == nil {
 			return errors.New("foreign workspace queued delivery")
 		}
-		id, e = s.QueueTo(ctx, tx, w.ID, "billing", []byte(`{"event":"ok"}`))
-		return e
+		id, e = s.QueueTo(ctx, tx, w.ID, "billing", "decision:billing", []byte(`{"event":"ok"}`))
+		if e != nil {
+			return e
+		}
+		replay, e := s.QueueTo(ctx, tx, w.ID, "billing", "decision:billing", []byte(`{"event":"ok"}`))
+		if id != replay {
+			return errors.New("duplicate occurrence")
+		}
+		if e != nil {
+			return e
+		}
+		if _, e = s.QueueTo(ctx, tx, w.ID, "billing", "decision:billing", []byte("changed")); e == nil {
+			return errors.New("accepted changed occurrence")
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	worker := DeliveryWorker{Service: s}
 	job := DeliveryArgs{id}
-	if worker.Work(ctx, job) == nil {
-		t.Fatal("503 acknowledged")
+	if worker.Work(ctx, job) == nil || len(ids) != 1 {
+		t.Fatal("expected 503 from configured TLS receiver")
 	}
 	// A replacement endpoint must never receive this queued payload.
 	replacementCalls := 0

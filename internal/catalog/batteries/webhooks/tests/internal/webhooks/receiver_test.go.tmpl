@@ -1,0 +1,22 @@
+package webhooks_test
+
+import (
+	"example.com/stack/internal/webhooks"
+	"net/http"
+	"testing"
+	"time"
+)
+
+func TestReceiverVerifiesWireSignature(t *testing.T) {
+	signer, err := webhooks.NewSigner("whsec_ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQ=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := make(http.Header)
+	h.Set(webhooks.HeaderID, "evt_1")
+	h.Set(webhooks.HeaderTimestamp, "1800000000")
+	h.Set(webhooks.HeaderSignature, "v1,SKzrqE20uUUYwWuegutqdmnQEdBgBxkrbnGW6fZB4dA=")
+	if err := signer.Verify([]byte(`{"type":"a"}`), h, time.Unix(1800000000, 0)); err != nil {
+		t.Fatal(err)
+	}
+}
