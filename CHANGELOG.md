@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.4.0
+
+Fixes from building a real product (two tenants by host, paid credits, private files, notifications, webhooks, web app) on 0.3.3. Breaking where noted; `gobatt upgrade` accepts 0.2 and 0.3 projects.
+
+Core
+- `appOptions.Middleware` wraps the mux inside the production handler chain, so a product can select the workspace from the request (its host) for every route, battery routes included. The `verified-host` recipe shows the wiring.
+- `registries` exposes what batteries already build: `Mail`, `Bucket` and `SignedLinks`. Remove product code that built a second mailer or bucket.
+- **Breaking:** `configure(*appOptions)` returns an error; add `return nil`.
+- `accounts.Handler` and `testdb.SignIn` give product tests the production handler chain and a real session cookie.
+- List responses are non-null arrays in the contract; TypeScript mocks can no longer pass `null` for them.
+
+Payments
+- **Fixed: a multi-workspace app refused every real payment event.** Events are routed to the workspace through the intent the battery persisted, and must match its account, amount and currency. One platform account can sell to many workspaces; with connected accounts the intent is created on that account. Platform and Connect destinations can share one URL (`STRIPE_CONNECT_WEBHOOK_SECRET`). Connect events no longer fall back to `STRIPE_WORKSPACE_ID`.
+- An event for an unmapped account is acknowledged and logged instead of answering 503 for days.
+- `payments.Options.HTTPClient` isolates the Stripe transport; `Service.CreateIntent` and `Service.ProcessEvent` run the real handlers directly in tests. **Breaking:** they replace `EventWorker`/`IntentWorker`; apply migration 00503.
+
+Webhooks
+- **Breaking:** `QueueTo` and `QueueDelivery` take a stable occurrence key before the body: a replayed command delivers once. Apply migration 00602.
+- `webhooks.Options.Transport` for tests and local sinks, `webhooks.NewSigner` for receivers, `Service.ProcessEvent` for tests (replaces `EventWorker`). The recipe says where a tenant's signing secret lives.
+
+Other batteries
+- `blobs`: the default local `BLOB_URL` stages writes beside the destination; before, every write failed where `/tmp` is another filesystem. Add `no_tmp_dir=true` to an explicit local override.
+- `notifications`: unread count, and an optional `resource_id` per row (migration 00902).
+- `auth-password`: `password.Encode` for seeds and provisioning.
+- `web`: `gobatt doctor` and `gobatt upgrade` treat edited or deleted starter pages under `web/src` as the product's.
+
+CLI and gate
+- A failed acceptance case is reported as failed, with its first error line, not as missing. `gobatt doctor` names the untested battery pairs. `gobatt list` and `show` include the core recipes.
+- Lockset 2026.12.15: new trusted hashes for `scripts/gate-env.py` and `scripts/test-policy.py`; pins are unchanged.
+
 ## 0.3.3
 
 - The `web` battery uses TanStack Router with file-based routes instead of React Router: a link to a route that does not exist, a missing path parameter or one of the wrong type fails `tsc`, as a wrong API path already did. A page is a file under `web/src/routes`; the route tree is generated and committed, and the gate fails when it is stale. Projects that installed `web` in 0.3.2 must move their pages to route files.
