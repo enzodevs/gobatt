@@ -1,11 +1,13 @@
-import { Link, useParams } from "react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { ErrorState, Loading, Notice } from "../components";
 import { isStatus } from "../lib/api";
 import { useAccount, useMembers, useWorkspace } from "../lib/session";
 
-export function WorkspacePage() {
+export const Route = createFileRoute("/workspaces/$workspace")({ component: WorkspacePage });
+
+function WorkspacePage() {
   const account = useAccount();
-  const id = useParams().workspace ?? "";
+  const id = Route.useParams().workspace;
   const workspace = useWorkspace(account.id, id);
 
   if (workspace.isPending) return <Loading label="Loading workspace" />;

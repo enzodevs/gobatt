@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3
+
+- The `web` battery uses TanStack Router with file-based routes instead of React Router: a link to a route that does not exist, a missing path parameter or one of the wrong type fails `tsc`, as a wrong API path already did. A page is a file under `web/src/routes`; the route tree is generated and committed, and the gate fails when it is stale. Projects that installed `web` in 0.3.2 must move their pages to route files.
+- New core recipe `secrets`: settings are declared in `.env.example` with synthetic values, real values live outside the checkout and reach only the deployed process, and the agent verifies by status, never by reading a value.
+- Lockset 2026.12.14; pins and core gate hashes are unchanged.
+
 ## 0.3.2
 
 - New battery `web`: the app frontend, served by the Go binary from the API origin. It generates `web/` (Vite, React, TypeScript, Tailwind, TanStack Query, React Router) with an API client typed from the project's OpenAPI contract, and `internal/web`, which serves the build from `WEB_DIR`: client routes survive a reload, hashed assets are cached, and a missing chunk or an unknown `/api` path never gets the app shell. The Dockerfile builds the app in a Node stage and ships only `dist`; the gate type-checks, tests and builds the app and serves the real build. Recipes cover pages and data fetching, and streamed AI chat when `ai` is installed. Projects without `web` need no Node step beyond what they had.

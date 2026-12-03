@@ -1,11 +1,11 @@
 import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createRouter, RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router";
-import { App } from "./app";
 import { isStatus } from "./lib/api";
 import { shouldRetry } from "./lib/problem";
 import { keys } from "./lib/session";
+import { routeTree } from "./routeTree.gen";
 import "./index.css";
 
 const queryClient: QueryClient = new QueryClient({
@@ -21,15 +21,24 @@ const queryClient: QueryClient = new QueryClient({
   defaultOptions: { queries: { retry: shouldRetry, refetchOnWindowFocus: false } },
 });
 
+// The route tree is generated from src/routes (pnpm routes): a file there is a route.
+const router = createRouter({ routeTree });
+
+// Registering the router types every Link, navigate and redirect: a path,
+// param or search value no route accepts fails `pnpm typecheck`.
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+}
+
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");
 
 createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <App />
-      </BrowserRouter>
+      <RouterProvider router={router} />
     </QueryClientProvider>
   </StrictMode>,
 );

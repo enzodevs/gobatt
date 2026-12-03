@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
+import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
@@ -24,7 +25,8 @@ function apiTarget(): string {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  // The router plugin regenerates src/routeTree.gen.ts from src/routes; it must run before react().
+  plugins: [tanstackRouter({ target: "react" }), react(), tailwindcss()],
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
   // Same origin in development too: keep the browser's Host so session
   // cookies and cross-origin protection behave as in production.

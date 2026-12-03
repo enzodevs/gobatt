@@ -1,24 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { createRootRoute, Link, Outlet } from "@tanstack/react-router";
 import { useEffect } from "react";
-import { Link, Outlet, Route, Routes } from "react-router";
-import { ErrorState, Loading } from "./components";
-import { NotFound } from "./pages/not-found";
-import { SignedOut } from "./pages/signed-out";
-import { WorkspacePage } from "./pages/workspace";
-import { Workspaces } from "./pages/workspaces";
-import { keys, useMe, useSignOut } from "./lib/session";
+import { ErrorState, Loading } from "../components";
+import { keys, useMe, useSignOut } from "../lib/session";
+import { NotFound } from "../pages/not-found";
+import { SignedOut } from "../pages/signed-out";
 
-export function App() {
-  return (
-    <Routes>
-      <Route element={<Shell />}>
-        <Route index element={<Workspaces />} />
-        <Route path="workspaces/:workspace" element={<WorkspacePage />} />
-        <Route path="*" element={<NotFound />} />
-      </Route>
-    </Routes>
-  );
-}
+export const Route = createRootRoute({ component: Shell, notFoundComponent: NotFound });
 
 function Shell() {
   const me = useMe();
@@ -59,7 +47,7 @@ function Shell() {
         )}
       </header>
       <main className="mx-auto max-w-4xl px-4 py-8">
-        <Outlet context={account} />
+        <Outlet />
       </main>
     </div>
   );

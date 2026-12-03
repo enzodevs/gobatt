@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -109,6 +110,7 @@ func TestOpen(t *testing.T) {
 // then serves the real output: the entry chunk is cached for good and the
 // index revalidates. A renamed API field fails here, not in the browser.
 func TestBuiltApp(t *testing.T) {
+	checkRouteTree(t)
 	out := t.TempDir()
 	for _, args := range [][]string{{"exec", "tsc", "-b"}, {"run", "test"}, {"exec", "vite", "build", "--logLevel", "warn", "--outDir", out, "--emptyOutDir"}} {
 		cmd := exec.CommandContext(t.Context(), "pnpm", append([]string{"--dir", "../../web"}, args...)...)
@@ -133,5 +135,36 @@ func TestBuiltApp(t *testing.T) {
 	js := get(entry[1])
 	if js.Code != 200 || js.Header().Get("Cache-Control") != immutable || !strings.HasPrefix(js.Header().Get("Content-Type"), "text/javascript") {
 		t.Fatalf("%s: %d %q %q", entry[1], js.Code, js.Header().Get("Cache-Control"), js.Header().Get("Content-Type"))
+	}
+}
+
+// checkRouteTree regenerates the route tree from a copy of web/src/routes and
+// compares it with the committed one: links are typed from that file, so a
+// stale copy would check them against routes that no longer exist.
+func checkRouteTree(t *testing.T) {
+	t.Helper()
+	tmp := t.TempDir()
+	if err := os.CopyFS(filepath.Join(tmp, "src", "routes"), os.DirFS("../../web/src/routes")); err != nil {
+		t.Fatal(err)
+	}
+	tsr, err := filepath.Abs("../../web/node_modules/.bin/tsr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), tsr, "generate")
+	cmd.Dir = tmp
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("tsr generate: %v\n%s", err, b)
+	}
+	want, err := os.ReadFile(filepath.Join(tmp, "src", "routeTree.gen.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile("../../web/src/routeTree.gen.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("web/src/routeTree.gen.ts does not match web/src/routes: run pnpm --dir web routes and commit it")
 	}
 }

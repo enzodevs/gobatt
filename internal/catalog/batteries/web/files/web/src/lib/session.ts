@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useOutletContext } from "react-router";
 import { api, isStatus, unwrap } from "@/lib/api";
 
 // Private data is keyed under the account, so signing out or switching account
@@ -30,8 +29,12 @@ export function useMe() {
 
 export type Account = NonNullable<ReturnType<typeof useMe>["data"]>;
 
-/** The signed-in account, for pages rendered inside the app shell. */
-export const useAccount = () => useOutletContext<Account>();
+/** The signed-in account, for pages rendered inside the app shell (it renders them only then). */
+export function useAccount(): Account {
+  const account = useMe().data;
+  if (!account) throw new Error("useAccount is for pages inside the signed-in shell");
+  return account;
+}
 
 export function useWorkspaces(account: string) {
   return useQuery({

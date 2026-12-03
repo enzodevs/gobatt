@@ -1,8 +1,10 @@
-import { Link } from "react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { ErrorState, Loading, Notice } from "../components";
 import { useAccount, useWorkspaces } from "../lib/session";
 
-export function Workspaces() {
+export const Route = createFileRoute("/")({ component: Workspaces });
+
+function Workspaces() {
   const account = useAccount();
   const workspaces = useWorkspaces(account.id);
   return (
@@ -21,7 +23,11 @@ export function Workspaces() {
           <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
             {workspaces.data.map((w) => (
               <li key={w.id}>
-                <Link to={`/workspaces/${w.id}`} className="flex min-h-12 items-center px-4 py-3 font-medium hover:bg-canvas">
+                <Link
+                  to="/workspaces/$workspace"
+                  params={{ workspace: w.id }}
+                  className="flex min-h-12 items-center px-4 py-3 font-medium hover:bg-canvas"
+                >
                   <span className="truncate">{w.name}</span>
                 </Link>
               </li>
