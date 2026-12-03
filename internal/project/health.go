@@ -215,6 +215,9 @@ func fileModifications(dir string, files map[string][]byte) ([]string, error) {
 	root := os.DirFS(dir)
 	var changes []string
 	for _, p := range slices.Sorted(maps.Keys(files)) {
+		if productSource(p) {
+			continue
+		}
 		local, err := fs.ReadFile(root, p)
 		if err != nil {
 			return nil, fmt.Errorf("manifest file missing: %s: %w", p, err)
@@ -304,15 +307,31 @@ func Doctor(ctx context.Context, dir string) (string, error) {
 	summary := fmt.Sprintf("go%s · lockset %s (%d days from release month) · gate integrity verified · no called vulnerabilities", l.Go, m.Lockset, int(time.Since(date).Hours()/24))
 	names := slices.Clone(m.Installed)
 	slices.Sort(names)
-	label := "combination outside the published acceptance matrix"
-	for _, row := range l.Matrix {
-		if slices.Equal(row, names) {
-			label = "combination verified by the published acceptance matrix"
-			break
-		}
-	}
+	label := matrixCoverage(names, l.Matrix)
 	lines := append([]string{summary, label}, boundedFindings(diffs, "untested dependencies")...)
 	return strings.Join(append(lines, boundedFindings(changes, "local modifications")...), "\n"), nil
+}
+
+// Matrix entries certify whole installations, not arbitrary subsets.
+func matrixCoverage(names []string, rows [][]string) string {
+	for _, row := range rows {
+		if slices.Equal(names, row) {
+			return "combination verified by the published acceptance matrix"
+		}
+	}
+	var absent []string
+	for i, a := range names {
+		for _, b := range names[i+1:] {
+			if !slices.ContainsFunc(rows, func(row []string) bool { return slices.Contains(row, a) && slices.Contains(row, b) }) {
+				absent = append(absent, a+" + "+b)
+			}
+		}
+	}
+	label := "combination outside the published acceptance matrix: " + strings.Join(names, ", ")
+	if len(absent) > 0 {
+		label += "; pairs absent from published rows: " + strings.Join(boundedFindings(absent, "pairs"), ", ")
+	}
+	return label + "; run `gobatt check` on this project"
 }
 
 func CheckCommand(ctx context.Context, dir string) error {

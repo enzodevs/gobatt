@@ -28,6 +28,16 @@ type detail struct {
 
 func show(b catalog.Battery) (result, error) {
 	d := detail{Battery: b, Versions: map[string]string{}, Files: []string{}, Recipes: []string{}}
+	if b.Name == "core" {
+		paths, err := fs.Glob(catalog.Files, "core/.agents/skills/gobatt/recipes/core/*.md")
+		if err != nil {
+			return result{}, err
+		}
+		for _, p := range paths {
+			d.Recipes = append(d.Recipes, strings.TrimPrefix(p, "core/"))
+		}
+		return result{Battery: &d, Summary: b.Summary + "\n" + strings.Join(d.Recipes, "\n")}, nil
+	}
 	lock, err := catalog.Lock(catalog.Current)
 	if err != nil {
 		return result{}, err
@@ -92,6 +102,8 @@ func browse(args []string) result {
 	for i := range entries {
 		entries[i].Installation = states[entries[i].Name]
 	}
+	// Core is always present, not a battery that can be added or removed.
+	entries = append(entries, catalog.Battery{Name: "core", Version: catalog.Version, Kind: "recipe-only", Status: "always installed", Summary: "Core recipes (always installed)", Requires: []string{}})
 	if len(args) > 1 {
 		return result{Code: usage, Summary: "list accepts at most one battery"}
 	}

@@ -17,22 +17,40 @@ def verify(profile, log):
             code = '\n'.join(line for line in gofiles[0].read_text().splitlines() if not line.lstrip().startswith('//'))
             if re.fullmatch(r'\s*package \w+\s+import "embed"\s+var \w+ embed\.FS\s*', code):
                 packages.discard(module + '/' + directory)
+    required = [(f'{module}/{pkg}', name) for pkg, name in (
+        line.split() for line in Path('.guardrails/e2e-required.txt').read_text().splitlines()
+        if line and not line.startswith('#'))]
+    cases = set(required)
+    failed, first, diagnostic = set(), {}, {}
     passed = set()
     for line in Path(log).read_text().splitlines():
         event = json.loads(line)
+        test = event.get('Test', '')
+        case = (event.get('Package'), test.partition('/')[0])
+        if case in cases and event['Action'] == 'output':
+            for msg in event['Output'].splitlines():
+                msg = msg.strip()
+                if msg and not msg.startswith(('===', '---')):
+                    first.setdefault(case, msg)
+                    if re.search(r'\b(error|panic|fatal)\b', msg, re.I):
+                        diagnostic.setdefault(case, msg)
+        if case in cases and event['Action'] == 'fail':
+            failed.add(case)
         if event.get('Test') and event['Action'] == 'skip':
             raise ValueError('skipped test: ' + event['Test'])
         if event.get('Test') and event['Action'] == 'pass':
             passed.add((event['Package'], event['Test']))
+    for pkg, name in required:
+        case = (pkg, name)
+        if case in failed:
+            reason = diagnostic.get(case) or first.get(case, 'no test output')
+            raise ValueError(f'acceptance case failed: {pkg.removeprefix(module + "/")}/{name}: {reason}')
     missing = packages - {p for p, _ in passed}
     if missing:
         raise ValueError('logic packages without passing tests: ' + ', '.join(sorted(missing)))
-    for line in Path('.guardrails/e2e-required.txt').read_text().splitlines():
-        if not line or line.startswith('#'):
-            continue
-        pkg, name = line.split()
-        if (f'{module}/{pkg}', name) not in passed:
-            raise ValueError(f'missing acceptance case: {pkg}/{name}')
+    for pkg, name in required:
+        if (pkg, name) not in passed:
+            raise ValueError(f'missing acceptance case: {pkg.removeprefix(module + "/")}/{name}')
     blocks = {}
     for line in Path(profile).read_text().splitlines()[1:]:
         key, statements, count = line.split()

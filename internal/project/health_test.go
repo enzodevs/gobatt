@@ -68,6 +68,18 @@ func TestDoctorReportsLocalModifications(t *testing.T) {
 	}
 }
 
+func TestDoctorNamesUntestedCombination(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/matrix", []string{"jobs", "web"}); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := Doctor(t.Context(), dir)
+	if err != nil || !strings.Contains(summary, "jobs + web") || !strings.Contains(summary, "gobatt check") {
+		t.Fatal(summary, err)
+	}
+}
+
 func TestRefusesProjectsBelowTheUpgradeFloor(t *testing.T) {
 	for version, ok := range map[string]bool{"0.1.10": false, "0.2.9": true, catalog.Version: true} {
 		_, err := parseManifest([]byte(`module = "example.test/app"

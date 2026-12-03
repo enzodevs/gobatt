@@ -20,7 +20,7 @@ func exerciseUpgrade(t *testing.T, interrupt bool) {
 	t.Helper()
 	stubCommands(t)
 	dir := filepath.Join(t.TempDir(), "app")
-	if _, err := New(t.Context(), dir, "example.test/upgrade", []string{"auth-password"}); err != nil {
+	if _, err := New(t.Context(), dir, "example.test/upgrade", []string{"auth-password", "web"}); err != nil {
 		t.Fatal(err)
 	}
 	m, err := load(dir)
@@ -43,6 +43,22 @@ func exerciseUpgrade(t *testing.T, interrupt bool) {
 		if err := write(dir, ".gobatt/base/"+path, data); err != nil {
 			t.Fatal(err)
 		}
+	}
+	const route = "web/src/routes/workspaces.$workspace.tsx"
+	const guard = "web/src/lib/route-guard.ts"
+	for _, p := range []string{route, guard} {
+		if err := write(dir, ".gobatt/base/"+p, []byte("older starter")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeFile(dir, route); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, guard, []byte("product guard")); err != nil {
+		t.Fatal(err)
+	}
+	if summary, err := Doctor(t.Context(), dir); err != nil || strings.Contains(summary, guard) {
+		t.Fatal(summary, err)
 	}
 	const owned = "internal/password/password.go"
 	original := string(files[owned])
@@ -70,6 +86,10 @@ func exerciseUpgrade(t *testing.T, interrupt bool) {
 	for _, abort := range []bool{true, false} {
 		if _, err := Upgrade(t.Context(), dir, ""); Code(err) != 4 {
 			t.Fatalf("expected conflict: %v", err)
+		}
+		state, err := pending(t.Context(), dir)
+		if err != nil || !reflect.DeepEqual(state.Conflicts, []string{owned}) {
+			t.Fatalf("unexpected upgrade conflicts: %v (%v)", state.Conflicts, err)
 		}
 		if _, err := Upgrade(t.Context(), dir, "--continue"); Code(err) != 4 {
 			t.Fatal(err)
@@ -116,6 +136,12 @@ func exerciseUpgrade(t *testing.T, interrupt bool) {
 		}
 		if _, err := pending(t.Context(), dir); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, route)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal("deleted route restored", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, guard)); err != nil || string(got) != "product guard" {
+			t.Fatal("product guard overwritten", err)
 		}
 		got, err := os.ReadFile(filepath.Join(dir, owned))
 		if err != nil || string(got) != local {

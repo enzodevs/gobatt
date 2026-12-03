@@ -176,6 +176,9 @@ func reconcile(ctx context.Context, dir string, next map[string][]byte) ([]strin
 	return reconcileFiles(ctx, dir, next, true)
 }
 
+// The web source tree is starter code, including the route tree derived from product routes.
+func productSource(p string) bool { return strings.HasPrefix(p, "web/src/") }
+
 func reconcileFiles(ctx context.Context, dir string, next map[string][]byte, retainMigrations bool) ([]string, error) {
 	base, err := snapshot(dir)
 	if err != nil {
@@ -193,7 +196,9 @@ func reconcileFiles(ctx context.Context, dir string, next map[string][]byte, ret
 			case e != nil:
 				return nil, e
 			case !bytes.Equal(local, base[p]):
-				conflicts = append(conflicts, p)
+				if !productSource(p) {
+					conflicts = append(conflicts, p)
+				}
 			default:
 				if err := removeFile(dir, p); err != nil {
 					return nil, err
@@ -219,6 +224,13 @@ func reconcileFiles(ctx context.Context, dir string, next map[string][]byte, ret
 			continue
 		}
 		prior, owned := base[p]
+		if owned && productSource(p) && (err != nil || !bytes.Equal(local, prior)) {
+			// Advance the installation snapshot without reviving or merging a customized starter.
+			if err := write(dir, ".gobatt/base/"+p, incoming); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if !owned && err == nil && !bytes.Equal(local, incoming) {
 			return nil, pre(fmt.Errorf("existing file would be overwritten: %s", p))
 		}

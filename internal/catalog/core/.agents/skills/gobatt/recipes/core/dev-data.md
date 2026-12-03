@@ -8,4 +8,4 @@ For tests, let `testdb.Run` migrate the package's disposable database. Small hel
 
 ## Verification
 
-Seed twice and compare IDs and row counts. Prove an unmarked target receives no writes even with the dev flag set. Force a late identity conflict and assert rollback. Run parallel factories and verify distinct users, isolated memberships and explicit overrides.
+Seed twice and compare IDs and row counts. Prove an unmarked target receives no writes even with the dev flag set. Force a late identity conflict and assert rollback. The gate requires `internal/testkit` to have its own passing test: run parallel factories there and verify distinct users, isolated memberships and explicit overrides.
