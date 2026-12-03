@@ -1,0 +1,109 @@
+// Package signedlink issues reusable, short-lived read capabilities, not sessions.
+package signedlink
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"os"
+	"strings"
+	"time"
+)
+
+const MaxTTL = 15 * time.Minute
+const payload = 82 // version, key ID, SHA256(purpose), two UUIDs, two big-endian Unix seconds
+var ErrInvalid = errors.New("invalid signed link")
+var errRing = errors.New("invalid signed link key ring")
+var encoding = base64.RawURLEncoding.Strict()
+
+type Ring struct {
+	primary byte
+	keys    map[byte][]byte
+}
+type Resource struct{ Workspace, ID [16]byte }
+
+// Load reads a mounted secret. Each line is: primary|verify, two hex ID digits, 32 hex-encoded random bytes.
+func Load(path string) (*Ring, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // The operator supplies a mounted secret path, never a request parameter.
+	if err != nil {
+		return nil, err
+	}
+	r := &Ring{keys: make(map[byte][]byte)}
+	primary := false
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			return nil, errRing
+		}
+		id, e := hex.DecodeString(f[1])
+		key, k := hex.DecodeString(f[2])
+		if e != nil || k != nil || len(id) != 1 || len(key) != 32 || r.keys[id[0]] != nil {
+			return nil, errRing
+		}
+		r.keys[id[0]] = key
+		switch f[0] {
+		case "primary":
+			if primary {
+				return nil, errRing
+			}
+			primary = true
+			r.primary = id[0]
+		case "verify":
+		default:
+			return nil, errRing
+		}
+	}
+	if !primary {
+		return nil, errRing
+	}
+	return r, nil
+}
+
+func mac(key, b []byte) []byte { h := hmac.New(sha256.New, key); h.Write(b); return h.Sum(nil) }
+func (r *Ring) Issue(purpose string, res Resource, now time.Time, ttl time.Duration) (string, error) {
+	iat, exp := now.Unix(), now.Add(ttl).Unix()
+	if iat < 0 || exp < 0 {
+		return "", ErrInvalid
+	}
+	if purpose == "" || ttl < time.Second || ttl > MaxTTL || len(r.keys[r.primary]) != 32 {
+		return "", ErrInvalid
+	}
+	var b [payload]byte
+	b[0] = 1
+	b[1] = r.primary
+	p := sha256.Sum256([]byte(purpose))
+	copy(b[2:34], p[:])
+	copy(b[34:50], res.Workspace[:])
+	copy(b[50:66], res.ID[:])
+	binary.BigEndian.PutUint64(b[66:74], uint64(iat))
+	binary.BigEndian.PutUint64(b[74:], uint64(exp))
+	return encoding.EncodeToString(append(b[:], mac(r.keys[r.primary], b[:])...)), nil
+}
+func (r *Ring) Verify(token, purpose string, now time.Time) (Resource, error) {
+	seconds := now.Unix()
+	if seconds < 0 {
+		return Resource{}, ErrInvalid
+	}
+	if len(token) != encoding.EncodedLen(payload+sha256.Size) || purpose == "" {
+		return Resource{}, ErrInvalid
+	}
+	b, err := encoding.DecodeString(token)
+	if err != nil || len(b) != payload+sha256.Size || encoding.EncodeToString(b) != token || b[0] != 1 {
+		return Resource{}, ErrInvalid
+	}
+	key := r.keys[b[1]]
+	p := sha256.Sum256([]byte(purpose))
+	if key == nil || !hmac.Equal(mac(key, b[:payload]), b[payload:]) || !hmac.Equal(p[:], b[2:34]) {
+		return Resource{}, ErrInvalid
+	}
+	iat := binary.BigEndian.Uint64(b[66:74])
+	exp := binary.BigEndian.Uint64(b[74:82])
+	n := uint64(seconds)
+	if iat > n+30 || exp <= iat || exp-iat > uint64(MaxTTL/time.Second) || n >= exp {
+		return Resource{}, ErrInvalid
+	}
+	return Resource{Workspace: [16]byte(b[34:50]), ID: [16]byte(b[50:66])}, nil
+}

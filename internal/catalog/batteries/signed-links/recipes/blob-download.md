@@ -1,0 +1,3 @@
+# Share a blob download
+
+Authorize the member to share the resource in its resolved workspace. Select the object key from that row, never from the URL. With the blobs battery call Bucket.SignedURL(ctx, key, &blob.SignedURLOptions{Method: http.MethodGet, Expiry: 5*time.Minute}). No application MAC around the provider URL. Treat the resulting capability as secret and replayable: no logs, no-store, no-referrer. If the driver cannot sign, fail closed or stream from a separately authorized application endpoint; never publish a local path. Test GET before and after expiry with the production driver.

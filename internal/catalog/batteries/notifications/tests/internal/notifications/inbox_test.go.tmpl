@@ -1,0 +1,153 @@
+package notifications
+
+import (
+	"context"
+	"encoding/json"
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/tenancy"
+	"example.com/stack/internal/testdb"
+	"fmt"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"testing"
+)
+
+var pool *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { pool = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+func TestInboxIsolation(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	ctx := t.Context()
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("test", "1"))
+	Register(api, tenancy.Scope{Service: tenancy.Service{Auth: a, Q: a.Q}})
+	op := "/api/workspaces/{workspace}/notifications"
+	if api.OpenAPI().Paths[op].Get == nil || api.OpenAPI().Paths[op+"/{id}/read"].Patch == nil {
+		t.Fatal("missing inbox contract")
+	}
+	workspace := func(name string) uuid.UUID {
+		t.Helper()
+		w, e := a.Q.CreateWorkspace(ctx, name)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return w.ID
+	}
+	home, away := workspace("home"), workspace("away")
+	actor := func(email string) (context.Context, uuid.UUID) {
+		t.Helper()
+		c, e := a.Sessions.Load(ctx, "")
+		if e != nil {
+			t.Fatal(e)
+		}
+		u, e := a.Q.CreateUser(c, email)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, w := range []uuid.UUID{home, away} {
+			if e = a.Q.AddMember(c, sqlc.AddMemberParams{UserID: u.ID, WorkspaceID: w}); e != nil {
+				t.Fatal(e)
+			}
+		}
+		if e = a.Establish(c, u.ID, 0); e != nil {
+			t.Fatal(e)
+		}
+		return c, u.ID
+	}
+	owner, uid := actor("recipient@inbox.test")
+	peer, _ := actor("peer@inbox.test")
+	path := func(w uuid.UUID) string { return "/api/workspaces/" + w.String() + "/notifications" }
+	call := func(c context.Context, method, path string, status int, data any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequestWithContext(c, method, path, nil))
+		if rec.Code != status {
+			t.Fatalf("%s %s: %d", method, path, rec.Code)
+		}
+		if data != nil {
+			if e := json.Unmarshal(rec.Body.Bytes(), data); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	list := func(c context.Context, path string) listOut {
+		t.Helper()
+		var o listOut
+		call(c, http.MethodGet, path, 200, &o.Body)
+		return o
+	}
+	arg := sqlc.InsertNotificationParams{WorkspaceID: home, UserID: uid, EventID: uuid.New(), Kind: "approval", Summary: "Review approval"}
+	insert := func(commit bool) {
+		t.Helper()
+		tx, e := pool.Begin(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = Insert(ctx, a.Q.WithTx(tx), arg); e != nil {
+			t.Fatal(e)
+		}
+		if commit {
+			e = tx.Commit(ctx)
+		} else {
+			e = tx.Rollback(ctx)
+		}
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	insert(false)
+	if len(list(owner, path(home)).Body.Items) != 0 {
+		t.Fatal("rollback leaked")
+	}
+	insert(true)
+	insert(true)
+	out := list(owner, path(home))
+	if len(out.Body.Items) != 1 || out.Body.Items[0].ReadAt != nil {
+		t.Fatal("expected one unread occurrence")
+	}
+	suffix := "/" + out.Body.Items[0].ID.String() + "/read"
+	denied := func(c context.Context, w uuid.UUID) {
+		t.Helper()
+		if len(list(c, path(w)).Body.Items) != 0 {
+			t.Fatal("foreign inbox visible")
+		}
+		call(c, http.MethodPatch, path(w)+suffix, 404, nil)
+	}
+	denied(peer, home)
+	denied(owner, away)
+	if list(owner, path(home)).Body.Items[0].ReadAt != nil {
+		t.Fatal("foreign mark changed row")
+	}
+	var first, second readOut
+	call(owner, http.MethodPatch, path(home)+suffix, 200, &first.Body)
+	call(owner, http.MethodPatch, path(home)+suffix, 200, &second.Body)
+	stamp := list(owner, path(home)).Body.Items[0].ReadAt
+	if first.Body.ReadAt.IsZero() || !first.Body.ReadAt.Equal(second.Body.ReadAt) || stamp == nil || !stamp.Equal(first.Body.ReadAt) {
+		t.Fatal("read time changed")
+	}
+	arg.EventID = uuid.New()
+	insert(true)
+	page := list(owner, path(home)+"?limit=1")
+	if len(page.Body.Items) != 1 || page.Body.Next == "" {
+		t.Fatal("missing cursor")
+	}
+	last := list(owner, path(home)+"?limit=1&cursor="+url.QueryEscape(page.Body.Next))
+	if len(last.Body.Items) != 1 || last.Body.Items[0].ID == page.Body.Items[0].ID || last.Body.Next != "" {
+		t.Fatal("wrong second page")
+	}
+}

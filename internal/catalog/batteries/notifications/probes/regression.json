@@ -1,0 +1,6 @@
+{
+  "path": "internal/db/queries/notifications/inbox.sql",
+  "old": "read_at=coalesce(read_at,now())",
+  "new": "read_at=now()",
+  "test": "TestInboxIsolation"
+}

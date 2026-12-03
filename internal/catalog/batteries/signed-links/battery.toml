@@ -1,0 +1,12 @@
+name = "signed-links"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "Expiring first-party HMAC read capabilities"
+scaling = "All issuers and verifiers share a dedicated key ring."
+license = "MIT-0"
+requires = []
+modules = []
+env = ["SIGNED_LINK_KEYS_FILE"]
+managed_blocks = ["agents","env","required"]
+e2e = ["TestSignedCapability"]

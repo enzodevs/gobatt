@@ -1,0 +1,12 @@
+name = "notifications"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "Transactional workspace and user inbox"
+scaling = "Postgres shares read state and deduplicates inserts across instances."
+license = "MIT-0"
+requires = []
+modules = []
+env = []
+managed_blocks = ["agents","required"]
+e2e = ["TestInboxIsolation"]

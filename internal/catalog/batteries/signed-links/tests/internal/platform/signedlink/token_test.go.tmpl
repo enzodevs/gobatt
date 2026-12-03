@@ -1,0 +1,91 @@
+package signedlink
+
+import (
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSignedCapability(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ring")
+	load := func(data string) *Ring {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	old := "07 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	next := "08 " + strings.Repeat("42", 32)
+	r := load("primary " + old)
+	res := Resource{Workspace: [16]byte{1}, ID: [16]byte{2}}
+	now := time.Unix(100, 0)
+	const purpose = "prod:GET:invoice"
+	tok, err := r.Issue(purpose, res, now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := encoding.DecodeString(tok)
+	if err != nil || hex.EncodeToString(b[payload:]) != "ed92648c404276d8f1d7c01facf5069250028062555850f99b7ea63cbec759ad" {
+		t.Fatal("v1 vector mismatch")
+	}
+	check := func(r *Ring, s, p string, n int64, ok bool) {
+		t.Helper()
+		got, e := r.Verify(s, p, time.Unix(n, 0))
+		if (e == nil) != ok || ok && got != res {
+			t.Fatalf("verification: want success %t, got %v", ok, e)
+		}
+	}
+	check(r, tok, purpose, 159, true)
+	check(r, tok, purpose, 160, false)
+	check(r, tok, purpose, 69, false)
+	check(r, tok, "prod:POST:invoice", 101, false)
+	for _, offset := range []int{0, 1, 34, 50, 74, payload} {
+		b[offset] ^= 1
+		check(r, encoding.EncodeToString(b), purpose, 101, false)
+		b[offset] ^= 1
+	}
+	for _, s := range []string{tok + "=", tok[:4] + "\n" + tok[5:], strings.Repeat("x", 1024)} {
+		check(r, s, purpose, 101, false)
+	}
+	rotated := load("verify " + old + "\nprimary " + next)
+	check(rotated, tok, purpose, 101, true)
+	fresh, e := rotated.Issue(purpose, res, now, time.Minute)
+	if e != nil {
+		t.Fatal(e)
+	}
+	retired := load("primary " + next)
+	check(retired, fresh, purpose, 101, true)
+	check(retired, tok, purpose, 101, false)
+	check(load("primary 07 "+strings.Repeat("42", 32)), tok, purpose, 101, false)
+	for _, data := range []string{"verify " + old, "primary " + old + "\nprimary " + next, "primary " + old + "\nverify " + old, "primary 01 00"} {
+		if e := os.WriteFile(path, []byte(data), 0600); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := Load(path); e == nil {
+			t.Fatal("accepted invalid ring")
+		}
+	}
+}
+func FuzzVerify(f *testing.F) {
+	r := Ring{primary: 1, keys: map[byte][]byte{1: make([]byte, 32)}}
+	now := time.Unix(100, 0)
+	valid, e := r.Issue("GET:file", Resource{}, now, time.Minute)
+	if e != nil {
+		f.Fatal(e)
+	}
+	f.Add(valid)
+	f.Add("")
+	f.Fuzz(func(t *testing.T, s string) {
+		if _, err := r.Verify(s, "GET:file", now); err == nil && s != valid {
+			t.Fatal("unexpected authenticated input")
+		}
+	})
+}

@@ -1,0 +1,7 @@
+# Web Push — TRIAL, opt-in only
+
+The product supplies a service worker, permission prompt and authenticated subscribe/unsubscribe routes. Resolve tenancy.Scope and bind subscriptions to (workspace, user) membership with cascade; unsubscribe must constrain both. Keep endpoint, p256dh and auth keys private. Do not put capabilities into URLs, logs or jobs. Accept only approved HTTPS push-service hostnames (no userinfo or arbitrary ports); reject before dialing. Disable redirects and enforce outbound network policy including DNS resolution.
+
+Use [webpush-go v1.4.0](https://github.com/SherClockHolmes/webpush-go/tree/v1.4.0) only after reviewing the dependency. Configure VAPID contact and a separate secret private key; give browsers the public key. On delivery reload membership, consent and the workspace/user subscription. Call SendNotificationWithContext with a bounded context, short TTL, VAPID settings and a restricted HTTPClient. Close the response body. Send only an inbox-change hint; fetch sensitive content from the authenticated inbox.
+
+Delete the matching subscription on 404/410 (check its current endpoint/version so you don't delete a replacement). Back off on 429/5xx, bound attempts and never treat provider acceptance as proof of reading. One job per subscription; do not retry other devices. Before promotion test a consenting real browser, expired endpoint cleanup and unauthorized endpoint rejection before any network call. No browser interoperability claim or generated push dependency.

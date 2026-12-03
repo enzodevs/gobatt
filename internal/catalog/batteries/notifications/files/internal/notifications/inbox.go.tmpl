@@ -1,0 +1,105 @@
+package notifications
+
+import (
+	"context"
+	"errors"
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/tenancy"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"strings"
+	"time"
+)
+
+// Insert runs on the command's tx-bound queries (q.WithTx(tx)). Supply a stable occurrence ID and a safe summary.
+func Insert(ctx context.Context, txq *sqlc.Queries, in sqlc.InsertNotificationParams) error {
+	return txq.InsertNotification(ctx, in)
+}
+
+type listIn struct {
+	auth.SessionOnly
+	Limit  int32  `query:"limit" default:"30" minimum:"1" maximum:"100"`
+	Cursor string `query:"cursor" maxLength:"80"`
+}
+type item struct {
+	ID        uuid.UUID  `json:"id"`
+	Kind      string     `json:"kind"`
+	Summary   string     `json:"summary"`
+	CreatedAt time.Time  `json:"created_at"`
+	ReadAt    *time.Time `json:"read_at,omitempty"`
+}
+type listOut struct {
+	Body struct {
+		Items []item `json:"items"`
+		Next  string `json:"next,omitempty"`
+	}
+}
+type readIn struct {
+	auth.SessionOnly
+	ID uuid.UUID `path:"id"`
+}
+type readOut struct {
+	Body struct {
+		ReadAt time.Time `json:"read_at"`
+	}
+}
+
+func Register(api huma.API, scope tenancy.Scope) {
+	routes := scope.Routes(api)
+	path := scope.Path("/notifications")
+	auth.Get(routes, scope.Service.Auth, path, func(ctx context.Context, in *listIn) (*listOut, error) {
+		w, u, err := scope.Resolve(ctx, uuid.Nil)
+		if err != nil {
+			return nil, err
+		}
+		q := sqlc.ListNotificationsParams{WorkspaceID: w.ID, UserID: u.ID, PageSize: in.Limit + 1, FirstPage: in.Cursor == ""}
+		if !q.FirstPage {
+			stamp, id, _ := strings.Cut(in.Cursor, "/")
+			t, e := time.Parse(time.RFC3339Nano, stamp)
+			uid, k := uuid.Parse(id)
+			if e != nil || k != nil {
+				return nil, huma.Error422UnprocessableEntity("invalid cursor")
+			}
+			q.BeforeTime = pgtype.Timestamptz{Time: t, Valid: true}
+			q.BeforeID = uid
+		}
+		rows, err := scope.Service.Q.ListNotifications(ctx, q)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("inbox lookup failed")
+		}
+		out := &listOut{}
+		out.Body.Items = make([]item, 0, len(rows))
+		for i, row := range rows {
+			if i == int(in.Limit) {
+				last := rows[i-1]
+				out.Body.Next = last.CreatedAt.Time.UTC().Format(time.RFC3339Nano) + "/" + last.ID.String()
+				break
+			}
+			v := item{ID: row.ID, Kind: row.Kind, Summary: row.Summary, CreatedAt: row.CreatedAt.Time}
+			if row.ReadAt.Valid {
+				v.ReadAt = &row.ReadAt.Time
+			}
+			out.Body.Items = append(out.Body.Items, v)
+		}
+		return out, nil
+	})
+	auth.Patch(routes, scope.Service.Auth, path+"/{id}/read", func(ctx context.Context, in *readIn) (*readOut, error) {
+		w, u, err := scope.Resolve(ctx, uuid.Nil)
+		if err != nil {
+			return nil, err
+		}
+		stamp, err := scope.Service.Q.ReadNotification(ctx, sqlc.ReadNotificationParams{WorkspaceID: w.ID, UserID: u.ID, ID: in.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, huma.Error404NotFound("notification not found")
+		}
+		if err != nil {
+			return nil, huma.Error500InternalServerError("inbox update failed")
+		}
+		out := &readOut{}
+		out.Body.ReadAt = stamp.Time
+		return out, nil
+	})
+}
