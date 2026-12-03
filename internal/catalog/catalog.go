@@ -16,10 +16,10 @@ import (
 
 const (
 	Module  = "github.com/enzodevs/gobatt"
-	Version = "0.3.0"
+	Version = "0.3.1"
 	// UpgradeFloor is the oldest minor release `gobatt upgrade` accepts.
 	UpgradeFloor = "0.2"
-	Current      = "2026.12.11"
+	Current      = "2026.12.12"
 )
 
 type Battery struct {
@@ -69,7 +69,7 @@ func Lock(id string) (Lockset, error) {
 
 func releaseFiles(id string) (fs.FS, error) {
 	switch id {
-	case "2026.11.1", "2026.11.2", "2026.11.3", "2026.11.4", "2026.11.5", "2026.11.6", "2026.11.7", "2026.11.8", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.4", "2026.12.5", "2026.12.6", "2026.12.7", "2026.12.8", "2026.12.9", "2026.12.10":
+	case "2026.11.1", "2026.11.2", "2026.11.3", "2026.11.4", "2026.11.5", "2026.11.6", "2026.11.7", "2026.11.8", "2026.12.1", "2026.12.2", "2026.12.3", "2026.12.4", "2026.12.5", "2026.12.6", "2026.12.7", "2026.12.8", "2026.12.9", "2026.12.10", "2026.12.11":
 	default:
 		return Files, nil
 	}
