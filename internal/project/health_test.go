@@ -68,8 +68,8 @@ func TestDoctorReportsLocalModifications(t *testing.T) {
 	}
 }
 
-func TestRefusesProjectsFromAnotherMinorRelease(t *testing.T) {
-	for version, ok := range map[string]bool{"0.1.10": false, catalog.Version: true} {
+func TestRefusesProjectsBelowTheUpgradeFloor(t *testing.T) {
+	for version, ok := range map[string]bool{"0.1.10": false, "0.2.9": true, catalog.Version: true} {
 		_, err := parseManifest([]byte(`module = "example.test/app"
 app = "app"
 gobatt_version = "` + version + `"

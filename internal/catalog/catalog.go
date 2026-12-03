@@ -17,7 +17,9 @@ import (
 const (
 	Module  = "github.com/enzodevs/gobatt"
 	Version = "0.3.0"
-	Current = "2026.12.11"
+	// UpgradeFloor is the oldest minor release `gobatt upgrade` accepts.
+	UpgradeFloor = "0.2"
+	Current      = "2026.12.11"
 )
 
 type Battery struct {
