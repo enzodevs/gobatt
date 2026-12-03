@@ -165,7 +165,7 @@ func TestCoreProductRecipes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"console", "dev-data", "pagination", "product-policy", "verified-host"} {
+	for _, name := range []string{"console", "dev-data", "pagination", "product-policy", "secrets", "verified-host"} {
 		p := ".agents/skills/gobatt/recipes/core/" + name + ".md"
 		_, checks, ok := strings.Cut(string(files[p]), "\n## Verification\n")
 		if !ok || strings.TrimSpace(checks) == "" || strings.Contains(checks, "\n## ") {
