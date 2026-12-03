@@ -3,7 +3,7 @@ package main
 // configure selects product dependencies before battery construction. Set
 // options.Routes to register typed HTTP operations that also appear in the
 // generated OpenAPI contract.
-func configure(_ *appOptions) {}
+func configure(_ *appOptions) error { return nil }
 
 // registerApp registers product handlers, workers and tools before the server starts.
 func registerApp(_ registries) error { return nil }

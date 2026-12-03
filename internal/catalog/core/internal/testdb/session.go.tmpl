@@ -1,0 +1,32 @@
+package testdb
+
+import (
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// SignIn persists a real grant and session for requests to Service.Handler.
+func SignIn(t *testing.T, s *auth.Service, user sqlc.User) *http.Cookie {
+	t.Helper()
+	ctx, err := s.Sessions.Load(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Establish(ctx, user.ID, user.CredentialEpoch); err != nil {
+		t.Fatal(err)
+	}
+	token, expiry, err := s.Sessions.Commit(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.Sessions.WriteSessionCookie(ctx, rec, token, expiry)
+	cookies := (&http.Response{Header: rec.Header()}).Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("session cookie not issued")
+	}
+	return cookies[0]
+}

@@ -31,6 +31,9 @@ func DeliveryKey() ([]byte, error) {
 
 type Config struct{}
 
+// Encode validates and encodes a provisioned password using the login policy.
+func Encode(password string) (string, error) { return hash(password, current) }
+
 func New(accounts *auth.Service, queue *jobs.Service) (*Service, error) {
 	if accounts == nil {
 		return nil, errors.New("password authentication requires accounts")
@@ -75,7 +78,7 @@ func (s *Service) register(ctx context.Context, in *Credentials) (*auth.AccountO
 		return nil, e
 	}
 	defer release()
-	encoded, err := hash(in.Body.Password, current)
+	encoded, err := Encode(in.Body.Password)
 	if err != nil {
 		return nil, huma.Error400BadRequest("invalid password length")
 	}
@@ -127,7 +130,7 @@ func (s *Service) login(ctx context.Context, in *Credentials) (*auth.AccountOut,
 		return nil, huma.Error401Unauthorized("invalid credentials")
 	}
 	if rehash {
-		encoded, e := hash(in.Body.Password, current)
+		encoded, e := Encode(in.Body.Password)
 		if e != nil {
 			return nil, huma.Error500InternalServerError("credential upgrade failed")
 		}

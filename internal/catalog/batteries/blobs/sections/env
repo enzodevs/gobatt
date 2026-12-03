@@ -1,1 +1,1 @@
-BLOB_URL='file://./.var/blobs?create_dir=true&dir_file_mode=0700'
+BLOB_URL='file://./.var/blobs?create_dir=true&dir_file_mode=0700&no_tmp_dir=true'

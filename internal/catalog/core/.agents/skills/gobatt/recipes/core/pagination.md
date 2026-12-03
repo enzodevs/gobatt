@@ -1,6 +1,6 @@
 # List the next page with Huma and sqlc
 
-Register a typed list on `scope.Routes(api)` with `auth.Get`. Resolve membership on every request. Declare a limit (default 50, min 1, max 100) and optional cursor (max 512 characters) on the Huma input. Return an items array (empty is []) and omit next_cursor on exhaustion.
+Register a typed list on `scope.Routes(api)` with `auth.Get`. Resolve membership on every request. Declare a limit (default 50, min 1, max 100) and optional cursor (max 512 characters) on the Huma input. Return an items array (tag the slice `nullable:"false"` and initialize it so empty is `[]`) and omit next_cursor on exhaustion.
 
 Use two sqlc queries with the same workspace and visibility filters. Order both by immutable, non-null `created_at DESC, id DESC`. Index `(workspace_id, created_at DESC, id DESC)` in an app migration. The continuation query adds `(created_at, id) < ($time, $id)`; no OFFSET or lookup of the boundary row. Fetch limit+1 and, only if there is an extra row, encode the **last returned** row, not the extra one.
 

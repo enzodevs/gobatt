@@ -1,5 +1,7 @@
 # Deliver outside the inbox
 
+An inbox item can carry an optional resource UUID. Use kind to choose the product route; reauthorize the resource on open. The scoped `/notifications/unread` returns `{count}` for the current recipient.
+
 External channels are off by default. Enable each deliberately and enqueue its own jobs listener in the command transaction (jobs/recipes/domain-event.md). Resolve destination by workspace and stable recipient/route ID in the handler. Recheck membership, access and current consent; on removal, opt-out or disabled configuration finish without sending. Keep credentials, addresses, bodies and capability URLs out of job arguments and logs.
 
 - **Mail:** reuse the mail battery's Mailer.Send(ctx, to, subject, body) and SMTP settings. Resolve the current verified address and preferences; use the local development mailbox for tests.

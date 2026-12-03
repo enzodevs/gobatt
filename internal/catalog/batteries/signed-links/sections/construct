@@ -1,0 +1,2 @@
+var ring *signedlink.Ring
+if path:=env.New().String("SIGNED_LINK_KEYS_FILE","");path!=""{ring,err=signedlink.Load(path);if err!=nil{return err}}

@@ -14,6 +14,9 @@ func TestCoreTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.Contains(files["cmd/server/batteries_gen.go"], []byte("Handler: accounts.Handler(mux, options.Middleware, log)")) {
+		t.Fatal("server bypasses the shared handler chain or product middleware")
+	}
 	for _, path := range trustedPaths {
 		sum := fmt.Sprintf("%x  %s", sha256.Sum256(files[path]), path)
 		if !bytes.Contains(files[".guardrails/SHA256SUMS"], []byte(sum)) {
@@ -23,6 +26,26 @@ func TestCoreTemplate(t *testing.T) {
 	for p, data := range files {
 		if bytes.Contains(data, []byte("example.com/stack")) || bytes.Contains(data, []byte("@@")) {
 			t.Fatal(p)
+		}
+	}
+}
+
+func TestProductRegistries(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, field, value string }{{"mail", "Mail", "mailer"}, {"blobs", "Bucket", "bucket"}, {"signed-links", "SignedLinks", "ring"}} {
+		order, err := Resolve(entries, []string{tc.name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := Render("example.test/app", "app", Current, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(files["cmd/server/batteries_gen.go"]), tc.field+": "+tc.value+",") {
+			t.Errorf("%s not wired to constructed service", tc.name)
 		}
 	}
 }
@@ -94,7 +117,7 @@ func TestSyntheticSchemaMatchesRelease(t *testing.T) {
 		}
 	}
 	for owner, n := range owners {
-		want := map[string]int{"webhooks": 3, "payments": 2, "core": 4}[path.Base(owner)]
+		want := map[string]int{"webhooks": 3, "payments": 2, "notifications": 2, "core": 4}[path.Base(owner)]
 		if want == 0 {
 			want = 1
 		}

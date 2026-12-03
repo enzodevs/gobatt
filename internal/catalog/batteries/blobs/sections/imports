@@ -1,2 +1,3 @@
 "example.com/stack/internal/platform/blob"
 "errors"
+cloudblob "gocloud.dev/blob"

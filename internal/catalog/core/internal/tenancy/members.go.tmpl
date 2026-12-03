@@ -42,8 +42,12 @@ type (
 	}
 )
 
+type memberList struct {
+	Body []MemberInfo `nullable:"false"`
+}
+
 func (s Service) registerMembers(api huma.API) {
-	auth.Get(api, s.Auth, "/api/workspaces/{workspace}/members", func(ctx context.Context, in *membersIn) (*struct{ Body []MemberInfo }, error) {
+	auth.Get(api, s.Auth, "/api/workspaces/{workspace}/members", func(ctx context.Context, in *membersIn) (*memberList, error) {
 		m, err := s.Member(ctx, in.Workspace)
 		if err != nil {
 			return nil, err
@@ -59,7 +63,7 @@ func (s Service) registerMembers(api huma.API) {
 		for _, r := range rows {
 			list = append(list, MemberInfo{User: r.ID, Email: r.Email, Role: Role(r.Role)})
 		}
-		return &struct{ Body []MemberInfo }{list}, nil
+		return &memberList{list}, nil
 	})
 	auth.Put(api, s.Auth, "/api/workspaces/{workspace}/members/{user}", func(ctx context.Context, in *roleIn) (*struct{}, error) {
 		return new(struct{}), s.change(ctx, in.Workspace, in.User, in.Body.Role)

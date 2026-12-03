@@ -27,6 +27,10 @@ const (
 	Member Role = "member" // uses the workspace
 )
 
+type workspaceList struct {
+	Body []Workspace `nullable:"false"`
+}
+
 // Manages reports whether the role administers the workspace.
 func (r Role) Manages() bool { return r == Owner || r == Admin }
 
@@ -86,7 +90,7 @@ type WorkspacePath struct {
 
 func (s Service) Register(api huma.API) {
 	s.registerMembers(api)
-	auth.Get(api, s.Auth, "/api/workspaces", func(ctx context.Context, _ *readWorkspaces) (*struct{ Body []Workspace }, error) {
+	auth.Get(api, s.Auth, "/api/workspaces", func(ctx context.Context, _ *readWorkspaces) (*workspaceList, error) {
 		u, err := s.Auth.User(ctx)
 		if err != nil {
 			return nil, err
@@ -102,7 +106,7 @@ func (s Service) Register(api huma.API) {
 				list = append(list, Workspace{ID: w.ID, Name: w.Name})
 			}
 		}
-		return &struct{ Body []Workspace }{list}, nil
+		return &workspaceList{list}, nil
 	})
 	auth.Get(api, s.Auth, "/api/workspaces/{workspace}", func(ctx context.Context, in *WorkspacePath) (*struct{ Body Workspace }, error) {
 		w, _, err := s.Resolve(ctx, in.Workspace)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/tenancy"
 	"log/slog"
@@ -29,8 +30,15 @@ func TestHealthContract(t *testing.T) {
 func TestUnknownCommand(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://localhost/app")
 	t.Setenv("AI_FAKE", "1")
-	if err := run(t.Context(), slog.Default(), []string{"invalid"}); err == nil {
+	if err := run(t.Context(), slog.Default(), []string{"invalid"}, configure); err == nil {
 		t.Fatal("unknown command succeeded")
+	}
+}
+
+func TestConfigureError(t *testing.T) {
+	want := errors.New("product configuration refused")
+	if got := run(t.Context(), slog.Default(), []string{"invalid"}, func(*appOptions) error { return want }); !errors.Is(got, want) {
+		t.Fatalf("configuration error lost: %v", got)
 	}
 }
 

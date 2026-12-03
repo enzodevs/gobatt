@@ -1,0 +1,16 @@
+package auth
+
+import (
+	"log/slog"
+	"net/http"
+
+	"example.com/stack/internal/platform/httpx"
+)
+
+// Handler builds the server chain for a mux, including product middleware for every route.
+func (s *Service) Handler(next http.Handler, middleware func(http.Handler) http.Handler, log *slog.Logger) http.Handler {
+	if middleware != nil {
+		next = middleware(next)
+	}
+	return httpx.Wrap(s.Sessions.LoadAndSave(s.Bearer(httpx.LimitAPI(next, s.Subject))), log)
+}

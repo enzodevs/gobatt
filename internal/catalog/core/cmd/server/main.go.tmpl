@@ -28,7 +28,7 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	err := run(ctx, log, os.Args[1:])
+	err := run(ctx, log, os.Args[1:], configure)
 	stop()
 	if err != nil {
 		log.Error("server failed", "error", err)
@@ -59,11 +59,13 @@ func registerCore(api huma.API, accounts *auth.Service, tenants tenancy.Service,
 	}
 }
 
-func run(ctx context.Context, log *slog.Logger, args []string) (err error) {
+func run(ctx context.Context, log *slog.Logger, args []string, configureProduct func(*appOptions) error) (err error) {
 	mux := http.NewServeMux()
 	api := register(mux)
 	options := appOptions{}
-	configure(&options)
+	if err := configureProduct(&options); err != nil {
+		return err
+	}
 	if err := rawContracts(api, options); err != nil {
 		return err
 	}

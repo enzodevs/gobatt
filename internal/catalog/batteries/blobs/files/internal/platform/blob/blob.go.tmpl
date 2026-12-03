@@ -20,7 +20,7 @@ func Open(ctx context.Context, url string) (*blob.Bucket, error) {
 }
 
 // DefaultURL keeps local blobs in the project, private to the developer.
-const DefaultURL = "file://./.var/blobs?create_dir=true&dir_file_mode=0700"
+const DefaultURL = "file://./.var/blobs?create_dir=true&dir_file_mode=0700&no_tmp_dir=true"
 
 func New(ctx context.Context) (*blob.Bucket, error) {
 	return Open(ctx, env.New().String("BLOB_URL", DefaultURL))

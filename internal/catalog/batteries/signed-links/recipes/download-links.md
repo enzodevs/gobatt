@@ -1,6 +1,6 @@
 # Share an application download
 
-In configure, register the issuer and fixed public GET through options.Routes. Load signedlink.Load from SIGNED_LINK_KEYS_FILE once before serving; fail startup on error. Mount a private file, one line per key: primary or verify, a two-digit hex ID, then 64 hex digits from 32 random bytes. Use a separate ring per deployment. Stage verify keys everywhere before switching primary; retire after the last old issuance plus 15 minutes and 30 seconds skew. Drop compromised keys immediately.
+In configure, register the issuer and fixed public GET through options.Routes. Use r.SignedLinks inside handlers; require it in registerApp if links are enabled. Startup loads SIGNED_LINK_KEYS_FILE when set. Mount a private file, one line per key: primary or verify, a two-digit hex ID, then 64 hex digits from 32 random bytes. Use a separate ring per deployment. Stage verify keys everywhere before switching primary; retire after the last old issuance plus 15 minutes and 30 seconds skew. Drop compromised keys immediately.
 
 Resolve the issuing member through tenancy.Scope and check the product permission to **share**, not merely view. Issue for the trusted workspace and resource ID, a constant deployment/verb/handler purpose and a short TTL. Build a URL from configured HTTPS origin, never Host. The link is forwardable and replayable until expiry.
 

@@ -6,6 +6,33 @@ Use the same normalizer for registration and requests: accept DNS hostnames in A
 
 Resolve once into request context. Before login, expose only a dedicated public projection (e.g. display name and public logo); no membership list, settings or private assets. Fail closed on unknown/inactive domains. For private routes, use `tenancy.Scope.Select` to return the registered workspace; if requested path UUID is nonzero and disagrees, return 404, even for a dual member. Call Scope.Member afterward through the normal route flow: selection is not authorization. Scope every resource query. Never route payment webhooks by browser host.
 
+Wire the mux in `configure`, not Huma middleware in `Routes`. `lookupVerified` is product-owned: normalize and query using `r.Queries` saved in `registerApp`, before serving. Return uuid.Nil on refusal; public tenant handlers must refuse that value too.
+
+```go
+type hostKey struct{} // product-private context key
+
+func configure(o *appOptions) error {
+    o.HideWorkspaceRoutes = true
+    o.Middleware = func(next http.Handler) http.Handler {
+        return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+            id := lookupVerified(r.Context(), r.Host)
+            ctx := context.WithValue(r.Context(), hostKey{}, id)
+            next.ServeHTTP(w, r.WithContext(ctx))
+        })
+    }
+    o.WorkspaceScope = func(t tenancy.Service) tenancy.Scope {
+        return tenancy.Scope{Service: t, Implicit: true, Select: func(ctx context.Context, _ sqlc.User, requested uuid.UUID) (uuid.UUID, error) {
+            id, _ := ctx.Value(hostKey{}).(uuid.UUID)
+            if id == uuid.Nil || (requested != uuid.Nil && requested != id) {
+                return uuid.Nil, huma.Error404NotFound("workspace not found")
+            }
+            return id, nil
+        }}
+    }
+    return nil
+}
+```
+
 ## Verification
 
 Test equivalent case/port/dot forms, unregistered aliases, inactive mappings, malformed hosts and the public response fields before login. Test spoofed forwarded host from a direct client versus the trusted ingress. With two registered hosts, deny anonymous and nonmember access, mismatched paths for a dual member, and foreign resource IDs.

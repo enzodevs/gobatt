@@ -144,7 +144,7 @@ func (s *Service) consume(ctx context.Context, token, purpose, password string) 
 		if purpose == "verify" {
 			return q.VerifyUser(ctx, id)
 		}
-		encoded, e := hash(password, current)
+		encoded, e := Encode(password)
 		if e != nil {
 			return e
 		}

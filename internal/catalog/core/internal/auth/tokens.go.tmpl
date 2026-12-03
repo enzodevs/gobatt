@@ -42,6 +42,10 @@ type token struct {
 	admitted  bool // the operation named a scope this token carries
 }
 
+type scopeList struct {
+	Body []string `nullable:"false"`
+}
+
 func tokenFrom(ctx context.Context) *token {
 	t, _ := ctx.Value(tokenKey{}).(*token)
 	return t
@@ -160,20 +164,20 @@ type (
 			Name    string    `json:"name"`
 			Token   string    `json:"token" doc:"Shown once; store it now"`
 			Expires time.Time `json:"expires"`
-			Scopes  []string  `json:"scopes"`
+			Scopes  []string  `json:"scopes" nullable:"false"`
 		}
 	}
 	TokenList struct {
-		Body []TokenInfo
+		Body []TokenInfo `nullable:"false"`
 	}
 	TokenInfo struct {
-		ID      uuid.UUID `json:"id"`
-		Name    string    `json:"name"`
-		Prefix  string    `json:"prefix"`
+		ID        uuid.UUID `json:"id"`
+		Name      string    `json:"name"`
+		Prefix    string    `json:"prefix"`
 		Created   time.Time `json:"created"`
 		Expires   time.Time `json:"expires"`
 		Workspace uuid.UUID `json:"workspace"`
-		Scopes    []string  `json:"scopes"`
+		Scopes    []string  `json:"scopes" nullable:"false"`
 	}
 	TokenPath struct {
 		SessionOnly
@@ -218,8 +222,8 @@ func (s *Service) registerTokens(api huma.API) {
 		out.Body.Token, out.Body.Scopes = tokenScheme+prefix+"_"+secret, scopes
 		return out, nil
 	})
-	Get(api, s, "/api/auth/scopes", func(context.Context, *SessionOnly) (*struct{ Body []string }, error) {
-		return &struct{ Body []string }{slices.Sorted(slices.Values(s.scopes))}, nil
+	Get(api, s, "/api/auth/scopes", func(context.Context, *SessionOnly) (*scopeList, error) {
+		return &scopeList{slices.Sorted(slices.Values(s.scopes))}, nil
 	})
 	Get(api, s, "/api/auth/tokens", func(ctx context.Context, _ *SessionOnly) (*TokenList, error) {
 		u, err := s.sessionUser(ctx)
