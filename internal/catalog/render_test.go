@@ -160,6 +160,20 @@ func TestAgentContextBudget(t *testing.T) {
 	}
 }
 
+func TestCoreProductRecipes(t *testing.T) {
+	files, err := Render("example.test/app", "app", Current, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"console", "dev-data", "pagination", "product-policy", "verified-host"} {
+		p := ".agents/skills/gobatt/recipes/core/" + name + ".md"
+		_, checks, ok := strings.Cut(string(files[p]), "\n## Verification\n")
+		if !ok || strings.TrimSpace(checks) == "" || strings.Contains(checks, "\n## ") {
+			t.Fatalf("%s: missing final Verification section", p)
+		}
+	}
+}
+
 func TestPreviousBatteryRelease(t *testing.T) {
 	const previous = "2026.11.3"
 	prior, err := Render("example.test/app", "app", previous, nil)
