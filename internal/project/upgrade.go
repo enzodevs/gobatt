@@ -215,11 +215,60 @@ func Upgrade(ctx context.Context, dir, mode string) (summary string, err error) 
 			return err
 		}
 		if len(conflicts) > 0 {
-			return exposeConflicts(ctx, dir, stage, conflicts)
+			return exposeConflicts(ctx, dir, stage, conflicts, nil)
 		}
-		return finishUpgrade(ctx, stage)
+		// A release may change an API the product calls. The merged project is
+		// then left in the working copy for the owner to fix, like a conflict.
+		if err := finishUpgrade(ctx, stage); err != nil {
+			return exposeConflicts(ctx, dir, stage, nil, err)
+		}
+		return nil
 	})
-	return "Upgraded to " + catalog.Current, err
+	if err != nil {
+		return "", err
+	}
+	return "Upgraded to " + catalog.Current + staleSettings(ctx, dir, head), nil
+}
+
+// staleSettings names the variables whose default changed in .env.example
+// since revision while .env still sets them: the old value keeps overriding
+// the new default. Names only; values never leave the files.
+func staleSettings(ctx context.Context, dir, revision string) string {
+	settings := func(text string) map[string]string {
+		out := map[string]string{}
+		for line := range strings.SplitSeq(text, "\n") {
+			if key, value, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(key, "#") {
+				out[strings.TrimSpace(key)] = value
+			}
+		}
+		return out
+	}
+	before, err := command(ctx, dir, "git", "show", revision+":.env.example")
+	if err != nil {
+		return ""
+	}
+	after, err := fs.ReadFile(os.DirFS(dir), ".env.example")
+	if err != nil {
+		return ""
+	}
+	local, err := fs.ReadFile(os.DirFS(dir), ".env")
+	if err != nil {
+		return ""
+	}
+	old, mine := settings(before), settings(string(local))
+	var stale []string
+	for key, value := range settings(string(after)) {
+		if was, existed := old[key]; existed && was != value {
+			if _, set := mine[key]; set {
+				stale = append(stale, key)
+			}
+		}
+	}
+	if len(stale) == 0 {
+		return ""
+	}
+	slices.Sort(stale)
+	return "\n.env still sets " + strings.Join(stale, ", ") + ": the default changed in this release; remove the line from .env to use it"
 }
 
 func finishUpgrade(ctx context.Context, dir string) error {
@@ -248,7 +297,10 @@ func finishUpgrade(ctx context.Context, dir string) error {
 	return gitCommit(ctx, dir, "Upgrade to lockset "+catalog.Current)
 }
 
-func exposeConflicts(ctx context.Context, dir, stage string, conflicts []string) error {
+// exposeConflicts leaves the merged project in the working copy as a pending
+// upgrade: because files conflict, or because cause failed regeneration or the
+// gate on the merged project.
+func exposeConflicts(ctx context.Context, dir, stage string, conflicts []string, cause error) error {
 	if _, err := command(ctx, stage, "git", "add", "-A"); err != nil {
 		return err
 	}
@@ -287,6 +339,9 @@ func exposeConflicts(ctx context.Context, dir, stage string, conflicts []string)
 	}
 	if err := exposePending(ctx, dir, &state); err != nil {
 		return err
+	}
+	if cause != nil {
+		return &Error{Code: 4, Err: fmt.Errorf("the upgraded project does not pass yet: %w\nIt is in the working copy. Fix the product code (see the changelog for breaking changes), then run `gobatt upgrade --continue`, which runs the gate again; or `gobatt upgrade --abort`", cause)}
 	}
 	return &Error{Code: 4, Err: fmt.Errorf("resolve %s using the working copy or incoming .gobatt/base/ file, or remove the path; run `gobatt upgrade --continue` or `gobatt upgrade --abort`", strings.Join(conflicts, ", "))}
 }
@@ -339,14 +394,38 @@ func publishPending(ctx context.Context, dir string, state upgradeState) (string
 	if _, err := command(ctx, dir, "git", "merge", "--ff-only", state.Verified); err != nil {
 		return "", err
 	}
-	return "Upgraded to " + catalog.Current, clearPending(ctx, dir, state)
+	return "Upgraded to " + catalog.Current + staleSettings(ctx, dir, state.Head), clearPending(ctx, dir, state)
 }
 
-// Use a private index to capture resolved paths, including a file the owner
-// restored after deleting it locally. Leave unrelated staged changes alone.
-func resolutionPatch(ctx context.Context, dir, temp, output string, state upgradeState) error {
+// Use a private index to capture the resolution: the upgrade's own paths,
+// including a file the owner restored after deleting it locally, and every
+// other change in the working copy, since a breaking release is resolved in
+// product files. The owner's real index is left alone. It returns the paths
+// the resolution changes.
+func resolutionPatch(ctx context.Context, dir, temp, output string, state upgradeState) ([]string, error) {
+	paths, err := resolutionPaths(ctx, dir, temp, output, state)
+	if err != nil {
+		return nil, err
+	}
+	return strings.FieldsFunc(paths, func(r rune) bool { return r == 0 }), nil
+}
+
+func resolutionPaths(ctx context.Context, dir, temp, output string, state upgradeState) (string, error) {
 	env := "GIT_INDEX_FILE=" + filepath.Join(temp, "resolution.index")
+	if err := resolutionIndex(ctx, dir, env, state); err != nil {
+		return "", err
+	}
+	if _, err := command(ctx, dir, "env", env, "git", "diff", "--cached", "--binary", "--output="+output, state.Head); err != nil {
+		return "", err
+	}
+	return command(ctx, dir, "env", env, "git", "diff", "--cached", "--no-renames", "--name-only", "-z", state.Head)
+}
+
+func resolutionIndex(ctx context.Context, dir, env string, state upgradeState) error {
 	if _, err := command(ctx, dir, "env", env, "git", "read-tree", state.Head); err != nil {
+		return err
+	}
+	if _, err := command(ctx, dir, "env", env, "git", "add", "-A"); err != nil {
 		return err
 	}
 	tracked, err := command(ctx, dir, "env", env, "git", "ls-files", "-z")
@@ -373,8 +452,7 @@ func resolutionPatch(ctx context.Context, dir, temp, output string, state upgrad
 			return err
 		}
 	}
-	_, err = command(ctx, dir, "env", env, "git", "diff", "--cached", "--binary", "--output="+output, state.Head)
-	return err
+	return nil
 }
 
 func resume(ctx context.Context, dir string, abort bool) (summary string, err error) {
@@ -428,7 +506,8 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
 	patch := filepath.Join(temp, "resolved.patch")
-	if err := resolutionPatch(ctx, dir, temp, patch, state); err != nil {
+	changed, err := resolutionPatch(ctx, dir, temp, patch, state)
+	if err != nil {
 		return "", err
 	}
 	stage := filepath.Join(temp, "project")
@@ -451,7 +530,7 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 		return "", err
 	}
 	verify := filepath.Join(temp, "verify.patch")
-	if err := resolutionPatch(ctx, dir, temp, verify, state); err != nil {
+	if _, err := resolutionPatch(ctx, dir, temp, verify, state); err != nil {
 		return "", err
 	}
 	before, err := fs.ReadFile(os.DirFS(temp), "resolved.patch")
@@ -475,6 +554,9 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 	if err := pinCommit(ctx, dir, commit); err != nil {
 		return "", err
 	}
+	// The verified commit holds the whole resolution, so publication may
+	// replace every path it touched, product files included.
+	state.Paths = slices.Compact(slices.Sorted(slices.Values(append(state.Paths, changed...))))
 	state.Verified = commit
 	if err := savePending(ctx, dir, state); err != nil {
 		return "", err

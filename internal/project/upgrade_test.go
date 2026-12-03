@@ -199,7 +199,7 @@ func TestBinaryAndDeletedConflictsResume(t *testing.T) {
 					if len(conflicts) != 1 {
 						t.Fatalf("expected conflict, got %v", conflicts)
 					}
-					return exposeConflicts(t.Context(), dir, stage, conflicts)
+					return exposeConflicts(t.Context(), dir, stage, conflicts, nil)
 				})
 				if Code(err) != 4 {
 					t.Fatalf("expected exit 4: %v", err)
@@ -273,7 +273,7 @@ func TestRenameConflictRestoresBothSnapshotPaths(t *testing.T) {
 		if e != nil {
 			return e
 		}
-		return exposeConflicts(t.Context(), dir, stage, conflicts)
+		return exposeConflicts(t.Context(), dir, stage, conflicts, nil)
 	})
 	if Code(err) != 4 {
 		t.Fatal(err)
@@ -341,5 +341,111 @@ func TestSavedUpgradeStateRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("saved upgrade state changed: %s", data)
+	}
+}
+
+// A release that breaks the product (here: any gate failure on the merged
+// project) leaves the upgrade pending in the working copy. The owner fixes a
+// product file, which no upgrade path covers, and continues.
+func TestBreakingUpgradeIsResolvedInProductCode(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/breaking", nil); err != nil {
+		t.Fatal(err)
+	}
+	m, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Lockset = "2026.10.0"
+	if err := saveManifest(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	files, err := pristine(t.Context(), t.TempDir(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range files {
+		if err := errors.Join(write(dir, path, data), write(dir, ".gobatt/base/"+path, data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The stub gate fails while this product file exists.
+	const product = "planted"
+	if err := write(dir, product, []byte("calls an API the new release changed")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := command(t.Context(), dir, "git", "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitCommit(t.Context(), dir, "Previous lockset with product code"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := clean(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, abort := range []bool{true, false} {
+		_, err := Upgrade(t.Context(), dir, "")
+		if Code(err) != 4 || !strings.Contains(err.Error(), "gobatt upgrade --continue") {
+			t.Fatalf("a failing gate must leave a resumable upgrade: %v", err)
+		}
+		if m, err := load(dir); err != nil || m.Lockset != catalog.Current {
+			t.Fatal("the merged project is not in the working copy", m, err)
+		}
+		// Still failing: the upgrade stays pending.
+		if _, err := Upgrade(t.Context(), dir, "--continue"); err == nil {
+			t.Fatal("continued over a failing gate")
+		}
+		if abort {
+			if _, err := Upgrade(t.Context(), dir, "--abort"); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := clean(t.Context(), dir); got != head || err != nil {
+				t.Fatal(got, err)
+			}
+			continue
+		}
+		if err := removeFile(dir, product); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Upgrade(t.Context(), dir, "--continue"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := clean(t.Context(), dir)
+		if err != nil || got == head {
+			t.Fatal("the upgrade commit was not published on a clean tree", got, err)
+		}
+		if listed, err := command(t.Context(), dir, "git", "ls-files", product); err != nil || listed != "" {
+			t.Fatal("the product fix is missing from the upgrade commit", listed, err)
+		}
+	}
+}
+
+func TestUpgradeNamesStaleSettings(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if _, err := command(t.Context(), dir, "git", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	if err := write(dir, ".env.example", []byte("BLOB_URL=old\nKEPT=same\nUNSET=old\n")); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	if err := gitCommit(t.Context(), dir, "before"); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(
+		write(dir, ".env.example", []byte("BLOB_URL=new\nKEPT=same\nUNSET=new\nADDED=x\n")),
+		write(dir, ".env", []byte("BLOB_URL=secret-old-value\nKEPT=mine\nADDED=y\n")),
+	); err != nil {
+		t.Fatal(err)
+	}
+	note := staleSettings(t.Context(), dir, "HEAD")
+	if !strings.Contains(note, ".env still sets BLOB_URL:") || strings.Contains(note, "secret-old-value") || strings.Contains(note, "KEPT") || strings.Contains(note, "UNSET") || strings.Contains(note, "ADDED") {
+		t.Fatal(note)
 	}
 }

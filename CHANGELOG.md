@@ -12,12 +12,12 @@ Core
 - List responses are non-null arrays in the contract; TypeScript mocks can no longer pass `null` for them.
 
 Payments
-- **Fixed: a multi-workspace app refused every real payment event.** Events are routed to the workspace through the intent the battery persisted, and must match its account, amount and currency. One platform account can sell to many workspaces; with connected accounts the intent is created on that account. Platform and Connect destinations can share one URL (`STRIPE_CONNECT_WEBHOOK_SECRET`). Connect events no longer fall back to `STRIPE_WORKSPACE_ID`.
+- **Fixed: a multi-workspace app refused every real payment event.** Events are routed to the workspace through the intent the battery persisted, and must match its account, amount and currency. One platform account can sell to many workspaces; with connected accounts the intent is created on that account. Platform and Connect destinations can share one URL (`STRIPE_CONNECT_WEBHOOK_SECRET`). Connect events no longer fall back to `STRIPE_WORKSPACE_ID`. **Breaking:** a product that set `Options.Workspace` and created intents on the platform account now has its events answered 503. Choose one: drop `Options.Workspace` and send platform events (schools are tenants of your service), or set `IntentArgs.Account` so intents are created on the connected account (schools collect the money).
 - An event for an unmapped account is acknowledged and logged instead of answering 503 for days.
-- `payments.Options.HTTPClient` isolates the Stripe transport; `Service.CreateIntent` and `Service.ProcessEvent` run the real handlers directly in tests. **Breaking:** they replace `EventWorker`/`IntentWorker`; apply migration 00503.
+- `payments.Options.HTTPClient` isolates the Stripe transport; `Service.CreateIntent` and `Service.ProcessEvent` run the real handlers directly in tests. **Breaking:** they replace `EventWorker`/`IntentWorker`; apply migration `payments/00602`.
 
 Webhooks
-- **Breaking:** `QueueTo` and `QueueDelivery` take a stable occurrence key before the body: a replayed command delivers once. Apply migration 00602.
+- **Breaking:** `QueueTo` and `QueueDelivery` take a stable occurrence key before the body: a replayed command delivers once. Apply migration `webhooks/00503`.
 - `webhooks.Options.Transport` for tests and local sinks, `webhooks.NewSigner` for receivers, `Service.ProcessEvent` for tests (replaces `EventWorker`). The recipe says where a tenant's signing secret lives.
 
 Other batteries
@@ -27,6 +27,8 @@ Other batteries
 - `web`: `gobatt doctor` and `gobatt upgrade` treat edited or deleted starter pages under `web/src` as the product's.
 
 CLI and gate
+- `gobatt upgrade` no longer gives up when the new release breaks product code. If regeneration or the gate fails on the merged project, the upgrade stays pending with the merged project in the working copy: fix the product code, then `gobatt upgrade --continue` runs the gate again and commits the upgrade together with your fixes (`--abort` restores the release files and leaves your edits). Before, only file conflicts were resumable and product fixes were ignored.
+- After an upgrade, gobatt names the settings whose default changed in `.env.example` while your `.env` still sets them (names only), since the old value keeps overriding the new default.
 - A failed acceptance case is reported as failed, with its first error line, not as missing. `gobatt doctor` names the untested battery pairs. `gobatt list` and `show` include the core recipes.
 - Lockset 2026.12.15: new trusted hashes for `scripts/gate-env.py` and `scripts/test-policy.py`; pins are unchanged.
 
