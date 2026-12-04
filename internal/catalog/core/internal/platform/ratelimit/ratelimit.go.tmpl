@@ -22,12 +22,21 @@ type Limiter struct{ Pool *pgxpool.Pool }
 // reports whether the window still holds at most limit hits. Keys are stored
 // as SHA-256 digests, so an email address can be part of a key.
 func (l Limiter) Allow(ctx context.Context, key string, limit int, per time.Duration) (bool, error) {
+	return AllowIn(ctx, l.Pool, key, limit, per)
+}
+
+// AllowIn is Allow on the caller's connection. Inside a transaction pass the
+// transaction: asking the pool for a second connection while holding one can
+// stall every request, and the hit then commits or rolls back with the work.
+func AllowIn(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, key string, limit int, per time.Duration) (bool, error) {
 	if key == "" || limit < 1 || per < time.Second || per > MaxWindow {
 		return false, errors.New("invalid rate limit")
 	}
 	digest := sha256.Sum256([]byte(key))
 	var hits int
-	err := l.Pool.QueryRow(ctx, `INSERT INTO rate_limits(key,window_start,hits)
+	err := db.QueryRow(ctx, `INSERT INTO rate_limits(key,window_start,hits)
 VALUES($1,date_bin(make_interval(secs=>$2),now(),'2000-01-01'),1)
 ON CONFLICT(key,window_start) DO UPDATE SET hits=rate_limits.hits+1 WHERE rate_limits.hits<$3
 RETURNING hits`, digest[:], per.Seconds(), limit).Scan(&hits)

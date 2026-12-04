@@ -12,5 +12,5 @@ modules = ["golang.org/x/crypto"]
 extensions = []
 compose = ""
 env = ["ACCOUNT_EMAIL_KEY"]
-managed_blocks = ["agents", "required"]
+managed_blocks = ["agents", "env", "required"]
 e2e = ["TestPasswordPolicy"]

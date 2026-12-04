@@ -19,6 +19,7 @@ env:
     APP_PROFILE: production
     HTTP_ADDR: 0.0.0.0:8080
     PUBLIC_URL: https://acme.example.com
+    TRUSTED_PROXIES: 172.16.0.0/12   # the Docker networks kamal-proxy calls from
   secret: [DATABASE_URL]    # add GEMINI_API_KEY, STRIPE_* … as installed
 accessories:
   db:
@@ -27,6 +28,8 @@ accessories:
     env: { secret: [POSTGRES_PASSWORD] }
     directories: [data:/var/lib/postgresql/data]
 ```
+
+`TRUSTED_PROXIES` is required behind any proxy: without it every visitor counts as the proxy's address and they all share one rate limit. List only addresses that nothing but your proxy can use.
 
 Put secrets in `.kamal/secrets` (read from your password manager, never committed). Every variable in `.env.example` that the installed batteries need must appear under `env`.
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.1
+
+Fixes from deploying, load testing and security testing the same product behind a reverse proxy. No code change is needed in products. **Action required when the server runs behind a reverse proxy (Kamal included): set `TRUSTED_PROXIES`.** Without it all visitors still count as one caller, and they now also share one registration limit; the server logs a warning when it sees this.
+
+Core
+- **Fixed: behind a reverse proxy every anonymous visitor shared one rate limit.** Set `TRUSTED_PROXIES` (addresses or CIDR ranges) and the client is the last forwarded hop that is not a trusted proxy. Without it nothing forwarded is read, as before. `httpx.Client(ctx)` gives that address to product limits; one IPv6 /64 counts as one caller.
+- **Fixed: the API limiter refused every new caller once it tracked 10,000.** It now forgets one arbitrary caller instead.
+- `accounts.Unlimited("POST /api/path")` keeps a signature-verified provider webhook out of the API limit.
+- `ratelimit.AllowIn` counts on the caller's transaction; use it instead of `Limits.Allow` inside one, where a second connection can stall the pool.
+- `Strict-Transport-Security` is sent whenever cookies are secure.
+- The image contains every command under `cmd/` (a product console no longer needs a Dockerfile edit).
+- `httpx.Wrap` and `httpx.LimitAPI` take the new arguments; products call them only through `accounts.Handler`, which is unchanged.
+
+Batteries
+- `auth-password`: **fixed: public registration could keep login busy.** Registration is limited per network address (300 an hour) and refuses a taken address before hashing. Verification mail can be resent five times a day. `ACCOUNT_EMAIL_KEY` is named in `.env.example`.
+- `payments`: the Stripe webhook is outside the API limit; a burst of events was answered 429.
+- `jobs`: `.env.example` and `gobatt show jobs` say that at most `JOB_CONCURRENCY` jobs start per second per instance.
+- `deploy`: the Kamal recipe sets `TRUSTED_PROXIES`; new `shared-host` recipe for Compose behind a proxy that already exists (volume ownership, console, demonstration without real providers).
+- `web`: `.dockerignore` excludes `.var` and `.git`.
+
+Known and not changed: login timing and the registration answer still tell whether an address has an account, and ten wrong passwords lock that address's login for the window. Both wait for the switch that closes public registration.
+
 ## 0.4.0
 
 Fixes from building a real product (two tenants by host, paid credits, private files, notifications, webhooks, web app) on 0.3.3. Breaking where noted; `gobatt upgrade` accepts 0.2 and 0.3 projects.

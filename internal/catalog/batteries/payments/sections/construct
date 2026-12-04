@@ -1,1 +1,1 @@
-paymentsService,err:=payments.NewWithOptions(pool,jobService,options.Payments);if err!=nil{return err};mux.HandleFunc("POST /api/payments/stripe",paymentsService.Receive)
+paymentsService,err:=payments.NewWithOptions(pool,jobService,options.Payments);if err!=nil{return err};accounts.Unlimited("POST /api/payments/stripe");mux.HandleFunc("POST /api/payments/stripe",paymentsService.Receive)

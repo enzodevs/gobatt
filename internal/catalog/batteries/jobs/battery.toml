@@ -3,7 +3,7 @@ version = "0.2.0"
 kind = "code"
 status = "ADOPT"
 summary = "DBOS Transact Go v1.10.0: durable jobs and workflows in Postgres, transactional enqueue, retries, global concurrency"
-scaling = "Every instance may enqueue; instances with WORKER_IN_SERVER=true run jobs from the shared Postgres queue (JOB_CONCURRENCY each). Give each host a stable DBOS__VMID: work in flight on a host lost for good resumes when a process starts once with its ID. Split web and worker instances with WORKER_IN_SERVER=false."
+scaling = "Every instance may enqueue; instances with WORKER_IN_SERVER=true run jobs from the shared Postgres queue (JOB_CONCURRENCY at a time each, and at most that many started per second, because the queue is polled once a second). Give each host a stable DBOS__VMID: work in flight on a host lost for good resumes when a process starts once with its ID. Split web and worker instances with WORKER_IN_SERVER=false."
 license = "MIT"
 requires = []
 conflicts = []

@@ -7,10 +7,21 @@ import (
 	"example.com/stack/internal/platform/httpx"
 )
 
+// Unlimited keeps one route, named as "POST /api/path", out of the API rate
+// limit. Use it only for a provider webhook that verifies a signature before
+// doing any work: the provider sends bursts from a few addresses.
+func (s *Service) Unlimited(route string) {
+	if s.unlimited == nil {
+		s.unlimited = map[string]bool{}
+	}
+	s.unlimited[route] = true
+}
+
 // Handler builds the server chain for a mux, including product middleware for every route.
 func (s *Service) Handler(next http.Handler, middleware func(http.Handler) http.Handler, log *slog.Logger) http.Handler {
 	if middleware != nil {
 		next = middleware(next)
 	}
-	return httpx.Wrap(s.Sessions.LoadAndSave(s.Bearer(httpx.LimitAPI(next, s.Subject))), log)
+	exempt := func(r *http.Request) bool { return s.unlimited[r.Method+" "+r.URL.Path] }
+	return httpx.Wrap(s.Sessions.LoadAndSave(s.Bearer(httpx.LimitAPI(next, s.Subject, exempt))), log, s.Proxies, s.Sessions.Cookie.Secure)
 }

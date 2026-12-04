@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"example.com/stack/internal/platform/env"
+	"example.com/stack/internal/platform/httpx"
 )
 
 type Config struct {
@@ -21,6 +22,9 @@ type Config struct {
 	SessionCookieName  string
 	SessionLifetime    time.Duration
 	Secure             bool
+	// TrustedProxies are the reverse proxies in front of the server. Without
+	// them every caller behind a proxy counts as the proxy's own address.
+	TrustedProxies httpx.Proxies
 }
 
 func Load() (Config, error) {
@@ -35,7 +39,9 @@ func Load() (Config, error) {
 		SessionLifetime:    r.Duration("SESSION_LIFETIME", 24*time.Hour),
 		Secure:             r.Bool("COOKIE_SECURE", true),
 	}
-	if err := r.Err(); err != nil {
+	proxies, proxyErr := httpx.ParseProxies(r.String("TRUSTED_PROXIES", ""))
+	c.TrustedProxies = proxies
+	if err := errors.Join(r.Err(), proxyErr); err != nil {
 		return Config{}, err
 	}
 	cookie := http.Cookie{Name: c.SessionCookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}

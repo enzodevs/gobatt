@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +11,7 @@ import (
 )
 
 func TestCrossSitePost(t *testing.T) {
-	h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("foreign request reached handler") }), slog.Default())
+	h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("foreign request reached handler") }), slog.Default(), nil, false)
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://app.test/api/chat", nil)
 	r.Header.Set("Origin", "https://elsewhere.test")
 	w := httptest.NewRecorder()
@@ -22,7 +23,7 @@ func TestCrossSitePost(t *testing.T) {
 
 func TestUserLimit(t *testing.T) {
 	uid := "one"
-	h := LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), func(*http.Request) string { return uid })
+	h := LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), func(*http.Request) string { return uid }, nil)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil)
 	for range 30 {
 		h.ServeHTTP(httptest.NewRecorder(), req)
@@ -69,5 +70,123 @@ func TestBodyReadDeadline(t *testing.T) {
 		if left := time.Until(w.until); left <= 0 || left > time.Minute {
 			t.Fatal("body read has no bounded deadline", left)
 		}
-	}), slog.Default()).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/test", strings.NewReader("body")))
+	}), slog.Default(), nil, false).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/test", strings.NewReader("body")))
+}
+
+func TestClientBehindProxy(t *testing.T) {
+	proxies, err := ParseProxies("10.0.0.0/8, 127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseProxies("proxy.internal"); err == nil {
+		t.Fatal("a host name was accepted as a proxy")
+	}
+	for _, c := range []struct{ name, remote, forwarded, want string }{
+		{"direct caller ignores the header", "203.0.113.9:1", "198.51.100.1", "203.0.113.9"},
+		{"proxy without the header", "127.0.0.1:1", "", "127.0.0.1"},
+		{"one proxy", "127.0.0.1:1", "198.51.100.1", "198.51.100.1"},
+		{"the sender's own claim is ignored", "127.0.0.1:1", "1.2.3.4, 198.51.100.1", "198.51.100.1"},
+		{"two proxies", "10.1.1.1:1", "198.51.100.1, 10.2.2.2", "198.51.100.1"},
+		{"garbage stops at the last good hop", "127.0.0.1:1", "junk, 10.2.2.2", "10.2.2.2"},
+		{"one IPv6 subscriber is one caller", "127.0.0.1:1", "2001:db8:1:2:aaaa::1", "2001:db8:1:2::/64"},
+		{"mapped IPv4", "[::ffff:127.0.0.1]:1", "198.51.100.1", "198.51.100.1"},
+	} {
+		var got string
+		h := Wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = Client(r.Context()) }), slog.Default(), proxies, false)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil)
+		r.RemoteAddr = c.remote
+		if c.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", c.forwarded)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		if got != c.want {
+			t.Errorf("%s: client %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestForwardedHeaderLinesAndUndeclaredProxy(t *testing.T) {
+	proxies, err := ParseProxies("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil)
+	r.RemoteAddr = "127.0.0.1:1"
+	r.Header.Add("X-Forwarded-For", "1.2.3.4")
+	r.Header.Add("X-Forwarded-For", "198.51.100.1")
+	if got := clientName(proxies.client(r)); got != "198.51.100.1" {
+		t.Fatal("the first header line won over the proxy's own", got)
+	}
+	var sink strings.Builder
+	h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), slog.New(slog.NewTextHandler(&sink, nil)), nil, false)
+	for range 3 {
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	if strings.Count(sink.String(), "TRUSTED_PROXIES") != 1 {
+		t.Fatal("an undeclared proxy must be reported once", sink.String())
+	}
+}
+
+func TestAnonymousCallersBehindProxyDoNotShareABucket(t *testing.T) {
+	proxies, err := ParseProxies("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Wrap(LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), func(*http.Request) string { return "" }, nil), slog.Default(), proxies, false)
+	call := func(client string) int {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil)
+		r.RemoteAddr = "127.0.0.1:1"
+		r.Header.Set("X-Forwarded-For", client)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for range 30 {
+		call("198.51.100.1")
+	}
+	if call("198.51.100.1") != http.StatusTooManyRequests {
+		t.Fatal("burst not limited")
+	}
+	if call("198.51.100.2") != http.StatusNoContent {
+		t.Fatal("another visitor behind the proxy shared a depleted bucket")
+	}
+}
+
+func TestFullLimiterStillAdmitsNewCallers(t *testing.T) {
+	l := limiter{visitors: make(map[string]visitor)}
+	now := time.Now()
+	for i := range maxVisitors {
+		l.allow(fmt.Sprint("filler", i), now)
+	}
+	if !l.allow("newcomer", now) {
+		t.Fatal("a full table refused a new caller")
+	}
+	if len(l.visitors) > maxVisitors {
+		t.Fatal("table grew past its bound")
+	}
+}
+
+func TestExemptRouteAndHSTS(t *testing.T) {
+	exempt := func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == "/api/provider" }
+	h := Wrap(LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), func(*http.Request) string { return "" }, exempt), slog.Default(), nil, true)
+	call := func(method, path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, nil))
+		return w
+	}
+	for range 100 {
+		if call(http.MethodPost, "/api/provider").Code != http.StatusNoContent {
+			t.Fatal("exempt route was limited")
+		}
+	}
+	for range 30 {
+		call(http.MethodGet, "/api/provider")
+	}
+	w := call(http.MethodGet, "/api/provider")
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatal("exemption leaked to another method")
+	}
+	if w.Header().Get("Strict-Transport-Security") == "" {
+		t.Fatal("no HSTS header")
+	}
 }

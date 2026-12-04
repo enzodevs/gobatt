@@ -95,6 +95,7 @@ func run(ctx context.Context, log *slog.Logger, args []string, configureProduct 
 		defer replica.Close()
 	}
 	accounts := auth.NewConfigured(ctx, pool, cfg.Secure, cfg.SessionCookieName, cfg.SessionLifetime)
+	accounts.Proxies = cfg.TrustedProxies
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

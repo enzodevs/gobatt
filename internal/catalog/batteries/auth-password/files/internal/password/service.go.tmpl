@@ -7,6 +7,7 @@ import (
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
+	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/platform/ids"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
@@ -72,7 +73,28 @@ func takeHashSlot() (func(), error) {
 	}
 }
 
+// Registrations per network address across every instance: room for a
+// classroom or an office behind one address, far below what keeps the hash
+// slots busy. Hashing is the scarce resource login shares, so both checks
+// below run before it.
+const registerLimit, registerWindow = 300, time.Hour
+
 func (s *Service) register(ctx context.Context, in *Credentials) (*auth.AccountOut, error) {
+	// Client is empty only outside an HTTP request, where no caller can flood.
+	if client := httpx.Client(ctx); client != "" {
+		if ok, err := s.Limits.Allow(ctx, "register:"+client, registerLimit, registerWindow); err != nil {
+			return nil, huma.Error503ServiceUnavailable("registration unavailable")
+		} else if !ok {
+			return nil, huma.Error429TooManyRequests("too many registrations")
+		}
+	}
+	email := strings.TrimSpace(in.Body.Email)
+	var taken bool
+	if err := s.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE email=lower($1))", email).Scan(&taken); err != nil {
+		return nil, huma.Error503ServiceUnavailable("registration unavailable")
+	} else if taken {
+		return nil, huma.Error409Conflict("could not create account")
+	}
 	release, e := takeHashSlot()
 	if e != nil {
 		return nil, e
@@ -86,7 +108,7 @@ func (s *Service) register(ctx context.Context, in *Credentials) (*auth.AccountO
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := s.Q.WithTx(tx)
 		var e error
-		u, e = q.CreateUser(ctx, strings.TrimSpace(in.Body.Email))
+		u, e = q.CreateUser(ctx, email)
 		if e != nil {
 			return e
 		}

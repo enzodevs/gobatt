@@ -1,11 +1,13 @@
 package httpx
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +27,88 @@ type (
 	}
 )
 
+const maxVisitors = 10000
+
+// Proxies are the reverse proxies whose X-Forwarded-For is believed.
+type Proxies []netip.Prefix
+
+// ParseProxies reads TRUSTED_PROXIES: comma-separated addresses or CIDR ranges.
+func ParseProxies(list string) (Proxies, error) {
+	var out Proxies
+	for item := range strings.SplitSeq(list, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(item)
+		if err != nil {
+			addr, e := netip.ParseAddr(item)
+			if e != nil {
+				return nil, errors.New("TRUSTED_PROXIES requires addresses or CIDR ranges")
+			}
+			prefix = netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen())
+		}
+		out = append(out, prefix.Masked())
+	}
+	return out, nil
+}
+
+func (p Proxies) trusts(addr netip.Addr) bool {
+	for _, prefix := range p {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// client is the address the request came from. Forwarded addresses count only
+// when the connection itself comes from a trusted proxy, and then the client
+// is the last hop that is not one: anything further left is the sender's claim.
+func (p Proxies) client(r *http.Request) netip.Addr {
+	port, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}
+	}
+	addr := port.Addr().Unmap()
+	if !p.trusts(addr) {
+		return addr
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for _, text := range slices.Backward(hops) {
+		hop, err := netip.ParseAddr(strings.TrimSpace(text))
+		if err != nil {
+			break
+		}
+		if addr = hop.Unmap(); !p.trusts(addr) {
+			break
+		}
+	}
+	return addr
+}
+
+type clientKey struct{}
+
+// Client is the caller's network address for rate limits: one IPv4 address or
+// one IPv6 /64, because a single subscriber holds a whole /64. It is empty
+// outside a request served through Wrap.
+func Client(ctx context.Context) string {
+	s, _ := ctx.Value(clientKey{}).(string)
+	return s
+}
+
+func clientName(addr netip.Addr) string {
+	if !addr.IsValid() {
+		return "unknown"
+	}
+	if addr.Is6() {
+		if prefix, err := addr.Prefix(64); err == nil {
+			return prefix.String()
+		}
+	}
+	return addr.String()
+}
+
 func (l *limiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -38,8 +122,13 @@ func (l *limiter) allow(key string, now time.Time) bool {
 	}
 	v, ok := l.visitors[key]
 	if !ok {
-		if len(l.visitors) >= 10000 {
-			return false
+		// Full: forget one arbitrary visitor instead of refusing every new one.
+		// Whoever fills the table only resets buckets, never locks others out.
+		if len(l.visitors) >= maxVisitors {
+			for k := range l.visitors {
+				delete(l.visitors, k)
+				break
+			}
 		}
 		v.bucket = rate.NewLimiter(5, 30)
 	}
@@ -48,17 +137,33 @@ func (l *limiter) allow(key string, now time.Time) bool {
 	return v.bucket.AllowN(now, 1)
 }
 
-func Wrap(next http.Handler, log *slog.Logger) http.Handler {
+// Wrap is the outermost layer. hsts adds Strict-Transport-Security; pass true
+// only where every request arrives over HTTPS.
+func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.Handler {
 	guarded := http.NewCrossOriginProtection().Handler(next)
+	var warn sync.Once
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer := proxies.client(r)
+		ctx := context.WithValue(r.Context(), clientKey{}, clientName(peer))
+		// A private peer that forwards an address is a proxy nobody declared:
+		// until it is, all its visitors count as one caller.
+		if len(proxies) == 0 && (peer.IsLoopback() || peer.IsPrivate()) && r.Header.Get("X-Forwarded-For") != "" {
+			warn.Do(func() {
+				log.WarnContext(ctx, "requests arrive through a proxy but TRUSTED_PROXIES is empty: every visitor shares one rate limit", "proxy", peer.String())
+			})
+		}
+		r = r.WithContext(ctx)
 		id := rand.Text()
 		w.Header().Set("X-Request-Id", id)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "DENY")
+		if hsts {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		defer func() {
 			if v := recover(); v != nil {
-				log.ErrorContext(r.Context(), "handler panic", "request_id", id)
+				log.ErrorContext(ctx, "handler panic", "request_id", id)
 				http.Error(w, "internal error", http.StatusInternalServerError)
 			}
 		}()
@@ -66,7 +171,7 @@ func Wrap(next http.Handler, log *slog.Logger) http.Handler {
 		if api {
 			w.Header().Set("Cache-Control", "no-store")
 		}
-		log.InfoContext(r.Context(), "request", "request_id", id, "method", r.Method)
+		log.InfoContext(ctx, "request", "request_id", id, "method", r.Method)
 		if r.Body != nil && r.Body != http.NoBody {
 			if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 				http.Error(w, "request unavailable", http.StatusServiceUnavailable)
@@ -77,18 +182,17 @@ func Wrap(next http.Handler, log *slog.Logger) http.Handler {
 	})
 }
 
-// LimitAPI runs after session loading. Never key admission on forwarded headers.
-func LimitAPI(next http.Handler, user func(*http.Request) string) http.Handler {
+// LimitAPI runs after session loading and inside Wrap. A signed-in caller has
+// their own bucket; anyone else shares one per network address (see Client).
+// exempt names requests that are not counted: provider webhooks, which
+// authenticate by signature and arrive from a few addresses in bursts.
+func LimitAPI(next http.Handler, user func(*http.Request) string, exempt func(*http.Request) bool) http.Handler {
 	limits := limiter{visitors: make(map[string]visitor)}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") && (exempt == nil || !exempt(r)) {
 			key := "user:" + user(r)
 			if key == "user:" {
-				host, _, err := net.SplitHostPort(r.RemoteAddr)
-				if err != nil {
-					host = r.RemoteAddr
-				}
-				key = "ip:" + host
+				key = "ip:" + Client(r.Context())
 			}
 			if !limits.allow(key, time.Now()) {
 				http.Error(w, "too many requests", http.StatusTooManyRequests)

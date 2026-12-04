@@ -2,10 +2,10 @@
 FROM golang:@@toolchain@@ AS build
 WORKDIR /src
 COPY . .
-RUN CGO_ENABLED=0 go build -o /server ./cmd/server && CGO_ENABLED=0 go build -o /migrate ./cmd/migrate
+# Every command under cmd/ ships: server, migrate and any product console.
+RUN CGO_ENABLED=0 go build -o /out/ ./cmd/...
 @@dockerstages@@FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=build /server /server
-COPY --from=build /migrate /migrate
+COPY --from=build /out/ /
 ENTRYPOINT ["/server"]
 # gobatt:end core
 @@dockerfile@@

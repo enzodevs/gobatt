@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/platform/ratelimit"
 	"github.com/alexedwards/scs/pgxstore"
 	"github.com/alexedwards/scs/v2"
@@ -37,7 +38,10 @@ type Service struct {
 	Q         *sqlc.Queries
 	// Limits counts sensitive requests across every server instance.
 	Limits ratelimit.Limiter
-	scopes []string
+	// Proxies lists the reverse proxies whose forwarded client address is believed.
+	Proxies   httpx.Proxies
+	unlimited map[string]bool
+	scopes    []string
 	stop   func()
 	done   chan struct{}
 }

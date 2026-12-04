@@ -116,6 +116,18 @@ func TestAccountLifecycle(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid LIKE 'email:%' AND status='ENQUEUED'").Scan(&verifyJobs); err != nil || verifyJobs != 2 {
 		t.Fatal(verifyJobs, err)
 	}
+	// A day's ceiling holds even when the per-minute pause has passed.
+	day := sha256.Sum256([]byte("verify-mail:" + acct.ID.String()))
+	if tag, err := pool.Exec(t.Context(), "UPDATE rate_limits SET hits=5 WHERE key=$1", day[:]); err != nil || tag.RowsAffected() != 1 {
+		t.Fatal("no daily verification counter", err)
+	}
+	if _, err := pool.Exec(t.Context(), "UPDATE password_credentials SET verify_requested_at=now()-interval '21 minutes' WHERE user_id=$1", acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	call("/api/auth/resend-verification", "{}", 429)
+	if _, err := pool.Exec(t.Context(), "UPDATE password_credentials SET verify_requested_at=now() WHERE user_id=$1", acct.ID); err != nil {
+		t.Fatal(err)
+	}
 	var spaces []tenancy.Workspace
 	if err := json.Unmarshal(call("/api/workspaces", "", 200), &spaces); err != nil || len(spaces) != 1 {
 		t.Fatalf("workspaces: %v %v", spaces, err)
@@ -228,5 +240,66 @@ func TestPersistentDeliveryKey(t *testing.T) {
 	key, err := password.DeliveryKey()
 	if err != nil || len(key) != 32 {
 		t.Fatal(len(key), err)
+	}
+}
+
+// Registration is public and hashing is shared with login: a flood of
+// registrations must be refused before it costs a hash.
+func TestRegistrationAdmission(t *testing.T) {
+	s := auth.New(pool, false)
+	t.Cleanup(s.Close)
+	queue, err := jobs.New(t.Context(), pool, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := password.New(s, queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Other tests count queued account mail: leave none behind.
+	var before []string
+	if err := pool.QueryRow(t.Context(), "SELECT coalesce(array_agg(workflow_uuid),'{}') FROM dbos.workflow_status WHERE workflow_uuid LIKE 'email:%'").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.WithoutCancel(t.Context()), "DELETE FROM dbos.workflow_status WHERE workflow_uuid LIKE 'email:%' AND NOT (workflow_uuid = ANY($1))", before); err != nil {
+			t.Error(err)
+		}
+	})
+	mux := http.NewServeMux()
+	p.Register(humago.New(mux, huma.DefaultConfig("test", "1")))
+	h := s.Handler(mux, nil, slog.Default())
+	register := func(email string) int {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/register", strings.NewReader(`{"email":"`+email+`","password":"some-test-password"}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.RemoteAddr = "198.51.100.77:4000"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := register("admission@example.test"); code != http.StatusOK {
+		t.Fatal("first registration", code)
+	}
+	release := password.HoldHashSlots()
+	if code := register("Admission@example.test"); code != http.StatusConflict {
+		release()
+		t.Fatal("a taken address reached the hash", code)
+	}
+	if code := register("admission-new@example.test"); code != http.StatusTooManyRequests {
+		release()
+		t.Fatal("busy slots admitted a hash", code)
+	}
+	release()
+	key := sha256.Sum256([]byte("register:198.51.100.77"))
+	if tag, err := pool.Exec(t.Context(), "UPDATE rate_limits SET hits=300 WHERE key=$1", key[:]); err != nil || tag.RowsAffected() != 1 {
+		t.Fatal("no registration counter for the caller's address", err)
+	}
+	if code := register("admission-late@example.test"); code != http.StatusTooManyRequests {
+		t.Fatal("address over its registration limit", code)
+	}
+	var created int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM users WHERE email LIKE 'admission%'").Scan(&created); err != nil || created != 1 {
+		t.Fatal("accounts created", created, err)
 	}
 }
