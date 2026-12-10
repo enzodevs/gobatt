@@ -3,10 +3,13 @@ package auth_test
 import (
 	"context"
 	"example.com/stack/internal/auth"
+	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/testdb"
 	"fmt"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -134,5 +137,16 @@ func TestProductSessionCookie(t *testing.T) {
 	cookie := testdb.SignIn(t, a, u)
 	if cookie.Name != "portal" || a.Sessions.Lifetime != 8*time.Hour || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/" {
 		t.Fatal("issued session cookie does not match configured policy")
+	}
+}
+
+func TestProductContentPolicy(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	a.ContentPolicy.Pages = httpx.PagePolicy + "; script-src 'self' https://js.example"
+	w := httptest.NewRecorder()
+	a.Handler(http.NotFoundHandler(), nil, slog.New(slog.DiscardHandler)).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	if got := w.Header().Get("Content-Security-Policy"); got != a.ContentPolicy.Pages {
+		t.Fatal(got)
 	}
 }

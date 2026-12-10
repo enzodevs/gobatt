@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -139,17 +140,33 @@ func (l *limiter) allow(key string, now time.Time) bool {
 	return v.bucket.AllowN(now, 1)
 }
 
-// Content-Security-Policy defaults. The app may load only its own files; an API
-// answer opened as a page may load nothing. Product middleware overrides them
-// by setting the header.
+// The default Content-Security-Policy. Pages may load only the app's own files;
+// an API answer opened as a page may load nothing.
 const (
-	appPolicy = "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; object-src 'none'; style-src 'self' 'unsafe-inline'"
-	apiPolicy = "default-src 'none'; frame-ancestors 'none'"
+	PagePolicy = "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; object-src 'none'; style-src 'self' 'unsafe-inline'"
+	APIPolicy  = "default-src 'none'; frame-ancestors 'none'"
 )
 
 var errCrossOrigin = problem.Define(http.StatusForbidden, "cross_origin", "cross-origin request refused")
 
-// Wrap is the outermost layer. hsts adds Strict-Transport-Security; pass true
+// ContentPolicy is the Content-Security-Policy of pages and of API answers. An
+// empty field is the default. Middleware may still set the header for one path.
+type ContentPolicy struct{ Pages, API string }
+
+// Handler sends the policy with every answer of next.
+func (p ContentPolicy) Handler(next http.Handler) http.Handler {
+	pages, api := cmp.Or(p.Pages, PagePolicy), cmp.Or(p.API, APIPolicy)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		policy := pages
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			policy = api
+		}
+		w.Header().Set("Content-Security-Policy", policy)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Wrap is the outer layer of every request. hsts adds Strict-Transport-Security; pass true
 // only where every request arrives over HTTPS.
 func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.Handler {
 	origins := http.NewCrossOriginProtection()
@@ -173,7 +190,6 @@ func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", appPolicy)
 		if hsts {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		}
@@ -183,10 +199,8 @@ func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.
 				problem.Write(w, huma.Error500InternalServerError("internal error"))
 			}
 		}()
-		api := strings.HasPrefix(r.URL.Path, "/api/")
-		if api {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Security-Policy", apiPolicy)
 		}
 		log.InfoContext(ctx, "request", "request_id", id, "method", r.Method)
 		if r.Body != nil && r.Body != http.NoBody {

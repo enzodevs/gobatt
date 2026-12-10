@@ -98,6 +98,7 @@ func run(ctx context.Context, log *slog.Logger, args []string, configureProduct 
 	accounts := auth.NewConfigured(ctx, pool, cfg.Secure, cfg.SessionCookieName, cfg.SessionLifetime)
 	accounts.Proxies = cfg.TrustedProxies
 	accounts.RegistrationClosed = options.ClosedRegistration
+	accounts.ContentPolicy = options.ContentPolicy
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

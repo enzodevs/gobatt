@@ -2,18 +2,13 @@
 
 `accounts.Handler` wraps every route, battery and product alike. Test through it, not the bare mux.
 
-**Content-Security-Policy.** Pages may load only from this origin (inline styles, `data:` and `blob:` images allowed); API answers may load nothing. A page that needs another origin (Stripe.js, presigned uploads, remote images) replaces the header in middleware; keep the list short and never add `'unsafe-inline'` or `*` to `script-src`:
+**Content-Security-Policy.** Pages may load only from this origin (inline styles, `data:` and `blob:` images allowed); API answers may load nothing. Change it in one place, `options.ContentPolicy` in `configure`. An empty field keeps its default, and the default has no `script-src`, `frame-src` or `connect-src`, so add those:
 
 ```go
-o.Middleware = func(next http.Handler) http.Handler {
-    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        if !strings.HasPrefix(r.URL.Path, "/api/") {
-            w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; object-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' https://js.stripe.com; frame-src https://js.stripe.com; connect-src 'self' https://api.stripe.com")
-        }
-        next.ServeHTTP(w, r)
-    })
-}
+o.ContentPolicy.Pages = httpx.PagePolicy + "; script-src 'self' https://js.stripe.com; frame-src https://js.stripe.com; connect-src 'self' https://api.stripe.com"
 ```
+
+A directive named twice counts once, the first time: to allow remote images, rewrite `img-src` with `strings.Replace`. Keep the list short and never add `'unsafe-inline'` or `*` to `script-src`. For one path only, `options.Middleware` sets the header itself.
 
 **Slow clients.** A client has 30 seconds to take each 64 KB of a response, so streams and large downloads last as long as they keep moving and a stalled client is dropped. Do not set `http.Server.WriteTimeout`: it would cut them off. A route that needs another limit calls `http.NewResponseController(w).SetWriteDeadline(t)`; from then on that deadline is its own to renew.
 

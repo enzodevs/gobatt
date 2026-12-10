@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 )
@@ -68,14 +67,28 @@ func TestWriteDeadlineFollowsProgress(t *testing.T) {
 }
 
 func TestContentPolicy(t *testing.T) {
-	for path, want := range map[string]string{"/api/x": apiPolicy, "/": appPolicy, "/settings": appPolicy} {
-		if got := serve(t, func(http.ResponseWriter, *http.Request) {}, path).Header().Get("Content-Security-Policy"); got != want {
-			t.Errorf("%s: %q", path, got)
+	const own = "default-src 'self' https://cdn.example"
+	for _, c := range []struct {
+		policy      ContentPolicy
+		path, route string // route is what the handler itself sets
+		want        string
+	}{
+		{ContentPolicy{}, "/api/x", "", APIPolicy},
+		{ContentPolicy{}, "/settings", "", PagePolicy},
+		{ContentPolicy{Pages: own}, "/", "", own},
+		{ContentPolicy{Pages: own}, "/api/x", "", APIPolicy},
+		{ContentPolicy{API: own}, "/api/x", "", own},
+		{ContentPolicy{}, "/embed", own, own},
+	} {
+		w := httptest.NewRecorder()
+		c.policy.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if c.route != "" {
+				w.Header().Set("Content-Security-Policy", c.route)
+			}
+		})).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, c.path, nil))
+		if got := w.Header().Values("Content-Security-Policy"); len(got) != 1 || got[0] != c.want {
+			t.Errorf("%+v %s: %q", c.policy, c.path, got)
 		}
-	}
-	w := serve(t, func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Content-Security-Policy", "default-src 'self' https://cdn.example") }, "/")
-	if got := w.Header().Values("Content-Security-Policy"); len(got) != 1 || !strings.Contains(got[0], "cdn.example") {
-		t.Error("the product cannot override the policy", got)
 	}
 }
 
