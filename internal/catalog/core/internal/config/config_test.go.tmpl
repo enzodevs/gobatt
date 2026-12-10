@@ -35,4 +35,13 @@ func TestSessionSettings(t *testing.T) {
 			t.Fatal(cfg.SessionCookieName, cfg.SessionLifetime)
 		}
 	}
+	// Browsers accept the __Host- prefix only on secure cookies.
+	t.Setenv("SESSION_COOKIE_NAME", "__Host-session")
+	t.Setenv("SESSION_LIFETIME", "8h")
+	for secure, ok := range map[string]bool{"true": true, "false": false} {
+		t.Setenv("COOKIE_SECURE", secure)
+		if _, err := Load(); (err == nil) != ok {
+			t.Fatal("__Host- cookie with COOKIE_SECURE", secure, err)
+		}
+	}
 }

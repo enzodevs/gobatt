@@ -35,6 +35,7 @@ APP_PROFILE=production
 HTTP_ADDR=0.0.0.0:8080
 PUBLIC_URL=https://acme.example.com
 COOKIE_SECURE=true
+SESSION_COOKIE_NAME=__Host-session   # new deployments: changing it signs everyone out
 TRUSTED_PROXIES=172.16.0.0/12        # the address the proxy calls from as the app sees it: check `docker network inspect`
 ACCOUNT_EMAIL_KEY=...                # openssl rand -hex 32, when auth-password is installed
 BLOB_URL=file:///blobs?create_dir=true&dir_file_mode=0700&no_tmp_dir=true
