@@ -79,7 +79,9 @@ if [ $rc -eq 0 ] && [ "${ran:-0}" -gt 0 ]; then step test pass
 elif [ $rc -eq 0 ]; then step test fail; echo "  no tests ran: write tests"
 else step test fail; jq -Rr 'fromjson? // {Output: (. + "\n")} | select(.Output != null) | .Output' <<<"$out" | rg -v '^=== (RUN|PAUSE|CONT)'; fi
 
-if out=$(scripts/e2e.sh 2>&1); then step e2e pass; else step e2e fail; fi
+# API smoke test: boots the server on a free local port and sends it a few HTTP
+# requests (go test ./tests/e2e). No browser, no deployed environment, no load.
+if out=$(scripts/e2e.sh 2>&1); then step api-smoke pass; else step api-smoke fail; fi
 echo "$out"
 if [ "$MODE" != fast ]; then
   out="$(scripts/vuln.sh 2>&1)"; rc=$?
