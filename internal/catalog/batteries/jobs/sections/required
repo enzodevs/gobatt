@@ -1,2 +1,3 @@
 internal/jobs TestWorkerConfiguration
 internal/jobs TestTransactionalEnqueue
+internal/jobs TestScheduleAcrossInstances

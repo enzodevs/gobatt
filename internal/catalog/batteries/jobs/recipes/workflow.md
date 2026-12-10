@@ -24,7 +24,7 @@ func refund(ctx dbos.Context, r Refund) (string, error) {
 - Deliver the approval from an authorized route: `dbos.Send(r.Jobs.DBOS, "refund-"+orderID, "approve", "decision", dbos.WithIdempotencyKey(...))`. Check the caller may approve that workspace's refund before sending.
 - Code between steps must be deterministic: no clock, randomness, I/O or map iteration outside `RunAsStep`.
 - Changing the steps of a workflow already in flight breaks its replay. Drain or finish old ones first, then bump `jobs.Version`.
-- Schedules: `dbos.CreateSchedule(r.Jobs.DBOS, dbos.ScheduleSpec{ScheduleName: "nightly", Workflow: fn, Schedule: "0 0 3 * * *"})`; global limits: `dbos.RegisterQueue` with `dbos.WithGlobalConcurrency` or `dbos.WithRateLimiter`.
+- Schedules: `jobs.Schedule`, whose run may enqueue the workflow; global limits: `dbos.RegisterQueue` with `dbos.WithGlobalConcurrency` or `dbos.WithRateLimiter`.
 - Inspect and repair with `dbos.ListWorkflows`, `dbos.GetWorkflowSteps`, `dbos.CancelWorkflow`, `dbos.ResumeWorkflow`.
 
 ## Verification

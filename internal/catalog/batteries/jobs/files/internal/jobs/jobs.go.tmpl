@@ -41,9 +41,10 @@ type Config struct {
 }
 
 type Service struct {
-	DBOS     dbos.Context
-	Enabled  bool
-	handlers map[string]func(context.Context, json.RawMessage) error
+	DBOS      dbos.Context
+	Enabled   bool
+	handlers  map[string]func(context.Context, json.RawMessage) error
+	schedules map[string]schedule
 }
 
 // envelope is the persisted input of a job: its registered name and JSON arguments.
@@ -75,8 +76,9 @@ func New(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) (*Service, e
 	if _, err := dbos.RegisterQueue(d, queueName, dbos.WithWorkerConcurrency(cfg.Concurrency)); err != nil {
 		return nil, err
 	}
-	s := &Service{DBOS: d, Enabled: cfg.Enabled, handlers: map[string]func(context.Context, json.RawMessage) error{}}
+	s := &Service{DBOS: d, Enabled: cfg.Enabled, handlers: map[string]func(context.Context, json.RawMessage) error{}, schedules: map[string]schedule{}}
 	dbos.RegisterWorkflow(d, s.run, dbos.WithWorkflowName(workflowName))
+	dbos.RegisterWorkflow(d, s.tick, dbos.WithWorkflowName(tickName))
 	return s, nil
 }
 
@@ -89,7 +91,7 @@ func (s *Service) run(ctx dbos.Context, in envelope) (struct{}, error) {
 	return dbos.RunAsStep(ctx, func(c context.Context) (struct{}, error) { return struct{}{}, handle(c, in.Args) },
 		dbos.WithStepName(in.Name), dbos.WithStepMaxRetries(maxRetries), dbos.WithStepBaseInterval(time.Second),
 		dbos.WithStepBackoffFactor(2), dbos.WithStepMaxInterval(5*time.Minute),
-		dbos.WithStepRetryPredicate(func(err error) bool { return !errors.As(err, new(permanent)) }))
+		dbos.WithStepRetryPredicate(retryable))
 }
 
 // Migrate creates or upgrades the DBOS schema; cmd/migrate runs it.
@@ -107,6 +109,8 @@ func (p permanent) Unwrap() error { return p.error }
 
 // Permanent marks an error that must not be retried.
 func Permanent(err error) error { return permanent{err} }
+
+func retryable(err error) bool { return !errors.As(err, new(permanent)) }
 
 // Register binds a named job before Start; a name registered twice is an error.
 // run is retried with backoff unless it returns a Permanent error; it must be
@@ -140,11 +144,16 @@ func EnqueueTx[T any](s *Service, tx pgx.Tx, name string, args T, id string) err
 	return err
 }
 
-func (s *Service) HasWorkers() bool { return len(s.handlers) > 0 }
+func (s *Service) HasWorkers() bool { return len(s.handlers)+len(s.schedules) > 0 }
 
 // Start launches DBOS: queued and recovered jobs, registered workflows and
-// schedules. Call it after every Register.
-func (s *Service) Start() error { return dbos.Launch(s.DBOS) }
+// schedules. Call it after every Register and Schedule.
+func (s *Service) Start() error {
+	if err := s.applySchedules(); err != nil {
+		return err
+	}
+	return dbos.Launch(s.DBOS)
+}
 
 // Stop waits up to timeout for running jobs.
 func (s *Service) Stop(timeout time.Duration) error { return dbos.Shutdown(s.DBOS, timeout) }

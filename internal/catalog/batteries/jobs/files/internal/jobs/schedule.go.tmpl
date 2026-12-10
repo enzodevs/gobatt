@@ -1,0 +1,123 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/dbos-inc/dbos-transact-golang/dbos"
+)
+
+const (
+	// tickName is the one DBOS workflow that runs every schedule by name.
+	tickName = "schedule"
+	// schedulePrefix marks the DBOS schedules this package owns.
+	schedulePrefix = "jobs:"
+	// A scheduled run is tried four times within seconds, so a failing one
+	// never piles up in the queue: the next run is its real retry.
+	scheduleRetries = 3
+)
+
+type schedule struct {
+	cron, zone string
+	run        func(context.Context, time.Time) error
+}
+
+// Schedule runs a function on a recurring schedule, once per due time however
+// many instances are running. Call it before Start on every boot: it replaces
+// the schedule's previous definition, and a schedule no longer in the code
+// stops at the next Start.
+//
+// when is an interval that divides a minute, an hour or a day ("30s", "15m",
+// "6h"), or a five-field cron expression in UTC ("0 3 * * *"); prefix the
+// expression with "CRON_TZ=America/Sao_Paulo " for another time zone.
+//
+// run receives the time it was due. It must be idempotent, and it overlaps
+// the next run when it takes longer than the interval. Due times that pass
+// while no worker is running are skipped. Work that must survive a long
+// outage belongs in a job that run enqueues.
+func Schedule(s *Service, name, when string, run func(ctx context.Context, due time.Time) error) error {
+	if _, dup := s.schedules[name]; dup || name == "" {
+		return fmt.Errorf("jobs: invalid or duplicate schedule name %q", name)
+	}
+	cron, zone, err := parseSchedule(when)
+	if err != nil {
+		return fmt.Errorf("jobs: schedule %s: %w", name, err)
+	}
+	s.schedules[name] = schedule{cron: cron, zone: zone, run: run}
+	return nil
+}
+
+// parseSchedule returns DBOS's cron form, whose first field is the second.
+// Intervals are aligned to the clock: one counted from the start of the
+// process would differ, and so run once per instance.
+func parseSchedule(when string) (cron, zone string, err error) {
+	zone = "UTC"
+	fields := strings.Fields(when)
+	if len(fields) == 6 && strings.HasPrefix(fields[0], "CRON_TZ=") {
+		zone = strings.TrimPrefix(fields[0], "CRON_TZ=")
+		fields = fields[1:]
+	}
+	if len(fields) == 5 {
+		return "0 " + strings.Join(fields, " "), zone, nil
+	}
+	every, err := time.ParseDuration(when)
+	if err != nil {
+		return "", "", errors.New("want an interval like 15m or a five-field cron expression")
+	}
+	for _, unit := range []struct {
+		step, whole time.Duration
+		format      string
+	}{{time.Second, time.Minute, "*/%d * * * * *"}, {time.Minute, time.Hour, "0 */%d * * * *"}, {time.Hour, 24 * time.Hour, "0 0 */%d * * *"}} {
+		if every >= unit.step && every <= unit.whole && every%unit.step == 0 && unit.whole%every == 0 {
+			return fmt.Sprintf(unit.format, every/unit.step), zone, nil
+		}
+	}
+	return "", "", fmt.Errorf("%s does not divide a minute, an hour or a day", every)
+}
+
+// applySchedules makes the stored schedules match the registered ones. DBOS's
+// CreateSchedule fails for a name it already stored, so a second start needs
+// the upsert.
+func (s *Service) applySchedules() error {
+	specs := make([]dbos.ScheduleSpec, 0, len(s.schedules))
+	for name, sch := range s.schedules {
+		specs = append(specs, dbos.ScheduleSpec{
+			ScheduleName: schedulePrefix + name, WorkflowName: tickName, Context: name,
+			Schedule: sch.cron, CronTimezone: sch.zone, QueueName: queueName,
+		})
+	}
+	if err := dbos.ApplySchedules(s.DBOS, specs); err != nil {
+		return fmt.Errorf("jobs: apply schedules: %w", err)
+	}
+	stored, err := dbos.ListSchedules(s.DBOS, dbos.WithScheduleNamePrefixes(schedulePrefix))
+	if err != nil {
+		return fmt.Errorf("jobs: list schedules: %w", err)
+	}
+	for _, old := range stored {
+		if _, ok := s.schedules[strings.TrimPrefix(old.ScheduleName, schedulePrefix)]; ok {
+			continue
+		}
+		if err := dbos.DeleteSchedule(s.DBOS, old.ScheduleName); err != nil {
+			return fmt.Errorf("jobs: remove schedule %s: %w", old.ScheduleName, err)
+		}
+	}
+	return nil
+}
+
+// tick runs one due time of one schedule.
+func (s *Service) tick(ctx dbos.Context, in dbos.ScheduledWorkflowInput) (struct{}, error) {
+	name, err := dbos.DecodeScheduleContext[string](in)
+	if err != nil {
+		return struct{}{}, err
+	}
+	sch, ok := s.schedules[name]
+	if !ok {
+		return struct{}{}, fmt.Errorf("schedule %q is not registered", name)
+	}
+	return dbos.RunAsStep(ctx, func(c context.Context) (struct{}, error) { return struct{}{}, sch.run(c, in.ScheduledTime) },
+		dbos.WithStepName(name), dbos.WithStepMaxRetries(scheduleRetries), dbos.WithStepBaseInterval(time.Second),
+		dbos.WithStepBackoffFactor(2), dbos.WithStepRetryPredicate(retryable))
+}

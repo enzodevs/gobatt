@@ -6,7 +6,9 @@ Enqueue with `jobs.EnqueueTx(r.Jobs, tx, "invoice_reminder", args, id)` inside t
 
 In the handler, reload the resource and make the effect idempotent: a crash can repeat an attempt. Return an error to retry with backoff (ten attempts, one second up to five minutes); wrap it with `jobs.Permanent` when retrying cannot help.
 
-Multi-step work that must survive restarts between steps (wait for an approval, sleep for a day, call two providers) is a DBOS workflow: register it with `dbos.RegisterWorkflow(r.Jobs.DBOS, fn)` and use `dbos.RunAsStep`, `dbos.Sleep`, `dbos.Recv` and `dbos.Send` inside. Scheduled work uses `dbos.CreateSchedule`.
+Multi-step work that must survive restarts between steps (wait for an approval, sleep for a day, call two providers) is a DBOS workflow: register it with `dbos.RegisterWorkflow(r.Jobs.DBOS, fn)` and use `dbos.RunAsStep`, `dbos.Sleep`, `dbos.Recv` and `dbos.Send` inside.
+
+Recurring work: `jobs.Schedule(r.Jobs, "expire_holds", "30s", func(ctx context.Context, due time.Time) error {...})` beside `jobs.Register`. The second string is an interval that divides a minute, an hour or a day, or a five-field cron in UTC (`"0 3 * * *"`). Each due time runs once across restarts and instances; removing the call stops the schedule. Keep the run short and idempotent: claim rows with `FOR UPDATE SKIP LOCKED`, and enqueue a job for anything that must be retried for long. Do not call `dbos.CreateSchedule`: it fails on the second boot.
 
 Set `JOB_CONCURRENCY` (per process, 1–1000, default 4) and `WORKER_IN_SERVER=false` on web-only processes. With several hosts, give each a stable `DBOS__VMID`; work in flight on a host that is gone for good resumes when a process starts once with that host's ID.
 

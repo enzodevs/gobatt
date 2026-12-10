@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"example.com/stack/internal/jobs"
 	"example.com/stack/internal/testdb"
+	"github.com/dbos-inc/dbos-transact-golang/dbos"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -124,4 +126,103 @@ func TestTransactionalEnqueue(t *testing.T) {
 	if ran.Load() != 1 || failed.Load() != 1 {
 		t.Fatalf("ran %d, permanent failures attempted %d", ran.Load(), failed.Load())
 	}
+}
+
+func TestScheduleSpecs(t *testing.T) {
+	s, err := jobs.New(t.Context(), database, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(context.Context, time.Time) error { return nil }
+	for _, when := range []string{"1s", "30s", "60s", "15m", "1h", "6h", "24h", "0 3 * * *", "*/10 8-18 * * MON-FRI", "CRON_TZ=America/Sao_Paulo 0 3 * * *"} {
+		if err := jobs.Schedule(s, when, when, run); err != nil {
+			t.Errorf("%q refused: %v", when, err)
+		}
+	}
+	for _, when := range []string{"", "0s", "-5m", "500ms", "7s", "90s", "5h", "48h", "soon", "0 0 3 * * *", "@every 30s"} {
+		if jobs.Schedule(s, "bad "+when, when, run) == nil {
+			t.Errorf("%q accepted", when)
+		}
+	}
+	if jobs.Schedule(s, "1h", "1h", run) == nil || jobs.Schedule(s, "", "1h", run) == nil {
+		t.Error("duplicate or empty schedule name accepted")
+	}
+}
+
+// Two instances and a restart share a schedule: each due time runs once, a
+// changed definition replaces the old one and a removed schedule stops.
+func TestScheduleAcrossInstances(t *testing.T) {
+	var mu sync.Mutex
+	runs := map[time.Time]int{}
+	ran := make(chan struct{}, 100)
+	boot := func(host string, when ...string) *jobs.Service {
+		t.Helper()
+		t.Setenv("WORKER_IN_SERVER", "true")
+		t.Setenv("DBOS__VMID", host)
+		s, err := jobs.New(t.Context(), database, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range when {
+			if err := jobs.Schedule(s, "sweep", spec, func(_ context.Context, due time.Time) error {
+				mu.Lock()
+				runs[due]++
+				mu.Unlock()
+				ran <- struct{}{}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Start(); err != nil {
+			t.Fatal("boot", host, err)
+		}
+		return s
+	}
+	stop := func(s *jobs.Service) {
+		t.Helper()
+		if err := s.Stop(10 * time.Second); err != nil {
+			t.Error(err)
+		}
+	}
+	stored := func(s *jobs.Service) []string {
+		t.Helper()
+		list, err := dbos.ListSchedules(s.DBOS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var specs []string
+		for _, sch := range list {
+			specs = append(specs, sch.ScheduleName+" "+sch.Schedule)
+		}
+		return specs
+	}
+	first := boot("host-a", "1h")
+	second := boot("host-b", "1s") // also the restart: the name is already stored
+	third := boot("host-c", "1s")
+	if got := stored(third); len(got) != 1 || got[0] != "jobs:sweep */1 * * * * *" {
+		t.Fatal("schedule not replaced:", got)
+	}
+	for range 3 {
+		select {
+		case <-ran:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the schedule did not run")
+		}
+	}
+	stop(second)
+	stop(third)
+	mu.Lock()
+	for due, n := range runs {
+		if n != 1 {
+			t.Errorf("%s ran %d times", due, n)
+		}
+	}
+	mu.Unlock()
+	stop(first)
+	last := boot("host-a")
+	if got := stored(last); len(got) != 0 {
+		t.Error("removed schedule still stored:", got)
+	}
+	stop(last)
 }
