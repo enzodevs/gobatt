@@ -566,7 +566,10 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (su
 		phase(ctx, "Publishing battery changes")
 		return gitCommit(ctx, stage, msg)
 	})
-	return msg, err
+	if err != nil {
+		return "", err
+	}
+	return committed(ctx, dir, head)
 }
 
 // Check the paths that generation and the gate actually consumed. Git add -A

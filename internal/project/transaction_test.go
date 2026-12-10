@@ -403,3 +403,66 @@ func TestAdopterSchemaLifecycle(t *testing.T) {
 		}
 	}
 }
+
+// A command that commits starts only from a clean tree, so work in progress
+// can never enter its commit, and says what it committed.
+func TestChangesNeverCommitUnrelatedWork(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/dirty", nil); err != nil {
+		t.Fatal(err)
+	}
+	head, err := clean(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operations := map[string]func() (string, error){
+		"add":     func() (string, error) { return Change(t.Context(), dir, "mail", true, false, false) },
+		"remove":  func() (string, error) { return Change(t.Context(), dir, "mail", false, false, false) },
+		"upgrade": func() (string, error) { return Upgrade(t.Context(), dir, "") },
+	}
+	for _, state := range []struct {
+		name, path string
+		staged     bool
+	}{{"untracked", "notes file.txt", false}, {"staged", "notes file.txt", true}, {"modified", "AGENTS.md", false}} {
+		if err := write(dir, state.path, []byte("work in progress")); err != nil {
+			t.Fatal(err)
+		}
+		if state.staged {
+			if _, err := command(t.Context(), dir, "git", "add", "--", state.path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, err := command(t.Context(), dir, "git", "status", "--porcelain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, operate := range operations {
+			if _, err := operate(); Code(err) != 2 || !strings.Contains(err.Error(), state.path) {
+				t.Errorf("%s with %s work: %v", name, state.name, err)
+			}
+		}
+		after, err := command(t.Context(), dir, "git", "status", "--porcelain")
+		if err != nil || after != before {
+			t.Errorf("%s work changed: %q, %v", state.name, after, err)
+		}
+		for _, args := range [][]string{{"reset", "-q", "--hard"}, {"clean", "-qfd"}} {
+			if _, err := command(t.Context(), dir, "git", args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if now, err := clean(t.Context(), dir); err != nil || now != head {
+		t.Fatal("a refused command committed", now, err)
+	}
+	for _, name := range []string{"add", "remove"} {
+		summary, err := operations[name]()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "committed " // then the short hash, the subject and the number of files
+		if !strings.HasPrefix(summary, want) || !strings.Contains(strings.ToLower(summary), "\""+name+" mail\" (") {
+			t.Errorf("%s does not say what it committed: %s", name, summary)
+		}
+	}
+}

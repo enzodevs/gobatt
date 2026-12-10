@@ -107,3 +107,17 @@ func TestPrefetchSelection(t *testing.T) {
 		t.Fatalf("project selection: %v %v", names, err)
 	}
 }
+
+func TestHelpSaysWhatIsCommitted(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for command, want := range map[string]string{
+		"add --help": "never contains your own changes", "add payments --help": "never contains your own changes",
+		"remove -h": "commits the result itself", "upgrade --help": "refuses other untracked files",
+		"new --help": "first commit", "doctor --help": "Changes nothing", "help": "--help",
+	} {
+		var out, diagnostics bytes.Buffer
+		if code := run(t.Context(), strings.Fields(command), &out, &diagnostics); code != ok || !strings.Contains(out.String(), want) {
+			t.Errorf("%q exit %d: %s%s", command, code, &out, &diagnostics)
+		}
+	}
+}

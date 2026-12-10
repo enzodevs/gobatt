@@ -227,7 +227,16 @@ func Upgrade(ctx context.Context, dir, mode string) (summary string, err error) 
 	if err != nil {
 		return "", err
 	}
-	return "Upgraded to " + catalog.Current + staleSettings(ctx, dir, head), nil
+	return upgraded(ctx, dir, head)
+}
+
+// upgraded describes the upgrade published over the commit before.
+func upgraded(ctx context.Context, dir, before string) (string, error) {
+	done, err := committed(ctx, dir, before)
+	if err != nil {
+		return "", err
+	}
+	return "Upgraded to " + catalog.Current + ": " + done + staleSettings(ctx, dir, before), nil
 }
 
 // staleSettings names the variables whose default changed in .env.example
@@ -394,7 +403,23 @@ func publishPending(ctx context.Context, dir string, state upgradeState) (string
 	if _, err := command(ctx, dir, "git", "merge", "--ff-only", state.Verified); err != nil {
 		return "", err
 	}
-	return "Upgraded to " + catalog.Current + staleSettings(ctx, dir, state.Head), clearPending(ctx, dir, state)
+	if err := clearPending(ctx, dir, state); err != nil {
+		return "", err
+	}
+	return upgraded(ctx, dir, state.Head)
+}
+
+// strays lists untracked files the upgrade did not create. Everything in the
+// working copy becomes part of the upgrade commit, so a new file must be
+// chosen with git add: it may be unrelated, or private.
+func strays(ctx context.Context, dir string, state upgradeState) ([]string, error) {
+	list, err := command(ctx, dir, "git", "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(strings.FieldsFunc(list, func(r rune) bool { return r == 0 }), func(p string) bool {
+		return slices.Contains(state.Paths, p)
+	}), nil
 }
 
 // Use a private index to capture the resolution: the upgrade's own paths,
@@ -500,6 +525,13 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 			}
 		}
 	}
+	stray, err := strays(ctx, dir, state)
+	if err != nil {
+		return "", err
+	}
+	if len(stray) > 0 {
+		return "", pre(fmt.Errorf("untracked files would enter the upgrade commit: %s; `git add` the ones that belong to it, move or ignore the rest, then run `gobatt upgrade --continue`", strings.Join(boundedFindings(stray, "files"), ", ")))
+	}
 	temp, err := os.MkdirTemp("", "gobatt-resolve-")
 	if err != nil {
 		return "", err
@@ -556,10 +588,15 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 	}
 	// The verified commit holds the whole resolution, so publication may
 	// replace every path it touched, product files included.
-	state.Paths = slices.Compact(slices.Sorted(slices.Values(append(state.Paths, changed...))))
+	mine := slices.DeleteFunc(changed, func(p string) bool { return slices.Contains(state.Paths, p) })
+	state.Paths = slices.Compact(slices.Sorted(slices.Values(slices.Concat(state.Paths, mine))))
 	state.Verified = commit
 	if err := savePending(ctx, dir, state); err != nil {
 		return "", err
 	}
-	return publishPending(ctx, dir, state)
+	summary, err = publishPending(ctx, dir, state)
+	if err == nil && len(mine) > 0 {
+		summary += "\nThe commit includes your changes to " + strings.Join(boundedFindings(mine, "files"), ", ")
+	}
+	return summary, err
 }

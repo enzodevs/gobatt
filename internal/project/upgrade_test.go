@@ -406,17 +406,25 @@ func TestBreakingUpgradeIsResolvedInProductCode(t *testing.T) {
 			}
 			continue
 		}
-		if err := removeFile(dir, product); err != nil {
+		if err := errors.Join(removeFile(dir, product), write(dir, "fix.txt", []byte("new product file"))); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Upgrade(t.Context(), dir, "--continue"); err != nil {
+		// A new file enters the commit only when the owner chose it.
+		if _, err := Upgrade(t.Context(), dir, "--continue"); Code(err) != 2 || !strings.Contains(err.Error(), "fix.txt") {
+			t.Fatal("untracked file not refused", err)
+		}
+		if _, err := command(t.Context(), dir, "git", "add", "fix.txt"); err != nil {
 			t.Fatal(err)
+		}
+		summary, err := Upgrade(t.Context(), dir, "--continue")
+		if err != nil || !strings.Contains(summary, "committed ") || !strings.Contains(summary, "your changes to fix.txt, planted") {
+			t.Fatal(summary, err)
 		}
 		got, err := clean(t.Context(), dir)
 		if err != nil || got == head {
 			t.Fatal("the upgrade commit was not published on a clean tree", got, err)
 		}
-		if listed, err := command(t.Context(), dir, "git", "ls-files", product); err != nil || listed != "" {
+		if listed, err := command(t.Context(), dir, "git", "ls-files", product, "fix.txt"); err != nil || listed != "fix.txt" {
 			t.Fatal("the product fix is missing from the upgrade commit", listed, err)
 		}
 	}

@@ -446,9 +446,27 @@ func clean(ctx context.Context, dir string) (string, error) {
 		return "", pre(err)
 	}
 	if s != "" {
-		return "", pre(errors.New("commit or stash working tree changes first"))
+		var paths []string
+		for line := range strings.SplitSeq(s, "\n") {
+			_, path, _ := strings.Cut(strings.TrimSpace(line), " ")
+			paths = append(paths, strings.TrimSpace(path))
+		}
+		return "", pre(fmt.Errorf("commit or stash working tree changes first, gobatt commits only its own: %s", strings.Join(boundedFindings(paths, "paths"), ", ")))
 	}
 	return command(ctx, dir, "git", "rev-parse", "HEAD")
+}
+
+// committed describes the commit a command just published over before.
+func committed(ctx context.Context, dir, before string) (string, error) {
+	subject, err := command(ctx, dir, "git", "log", "-1", "--format=%h \"%s\"")
+	if err != nil {
+		return "", err
+	}
+	paths, err := command(ctx, dir, "git", "diff", "--no-renames", "--name-only", before, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("committed %s (%d files)", subject, strings.Count(paths, "\n")+1), nil
 }
 
 func States(dir string) (map[string]string, error) {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -34,6 +35,11 @@ func execute(ctx context.Context, args []string) result {
 	if len(args) == 0 {
 		return result{Code: usage, Summary: "usage: gobatt <command> [--json]"}
 	}
+	if len(args) > 1 && slices.ContainsFunc(args[1:], func(a string) bool { return a == "--help" || a == "-h" }) {
+		if text, ok := help[args[0]]; ok {
+			return result{Summary: text}
+		}
+	}
 	switch args[0] {
 	case "add", "remove", "doctor", "check", "prefetch", "upgrade":
 		return operation(ctx, args)
@@ -55,7 +61,7 @@ func execute(ctx context.Context, args []string) result {
 	}
 	switch args[0] {
 	case "--help", "help", "-h":
-		return result{Summary: "gobatt commands: new, add, remove, list, show, doctor, check, prefetch, upgrade, version"}
+		return result{Summary: "gobatt commands: new, add, remove, list, show, doctor, check, prefetch, upgrade, version\nRun gobatt <command> --help for what a command changes. new, add, remove and upgrade commit their result."}
 	case "version", "--version":
 		return result{Summary: "gobatt " + catalog.Version + " · lockset " + catalog.Current}
 	default:
