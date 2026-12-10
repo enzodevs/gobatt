@@ -1,19 +1,36 @@
 package payments
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"regexp"
 	"time"
 
+	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stripe/stripe-go/v87"
 )
 
+var (
+	// ErrIntentPending reports that the job has not created the intent yet.
+	ErrIntentPending = errors.New("payment intent not created yet")
+	// ErrIntentFailed reports that Stripe refused the intent; queue it again to retry.
+	ErrIntentFailed = errors.New("payment intent refused")
+)
+
+// keyLifetime bounds retries of one idempotency key, which Stripe may forget
+// after 24 hours.
+const keyLifetime = 23 * time.Hour
+
 type intentClient interface {
 	Create(context.Context, *stripe.PaymentIntentCreateParams) (*stripe.PaymentIntent, error)
+	Retrieve(context.Context, string, *stripe.PaymentIntentRetrieveParams) (*stripe.PaymentIntent, error)
 }
 type IntentArgs struct {
 	Workspace uuid.UUID `json:"workspace"`
@@ -28,28 +45,80 @@ var currencyCode = regexp.MustCompile(`^[a-z]{3}$`)
 
 // QueueIntent persists immutable request parameters and enqueues the first delivery
 // in the caller's transaction. The caller supplies its authorized workspace and
-// stable logical operation ID on every submission.
+// stable logical operation ID on every submission. Repeating the call is
+// harmless, and after a failure it tries again.
 func (s *Service) QueueIntent(ctx context.Context, tx pgx.Tx, args IntentArgs, amount int64, currency string) error {
 	if s.intents == nil || args.Workspace == uuid.Nil || args.Operation == uuid.Nil || amount <= 0 || !currencyCode.MatchString(currency) {
 		return errors.New("invalid or disabled payment intent")
 	}
-	tag, err := tx.Exec(ctx, "INSERT INTO stripe_intent_operations(workspace_id,operation_id,amount,currency,stripe_account) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", args.Workspace, args.Operation, amount, currency, args.Account)
-	if err != nil {
+	op, err := sqlc.New(tx).QueueStripeIntent(ctx, sqlc.QueueStripeIntentParams{WorkspaceID: args.Workspace, OperationID: args.Operation, Amount: amount, Currency: currency, StripeAccount: args.Account})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("payment operation parameters changed")
+	}
+	if err != nil || op.IntentID.Valid {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		var matches bool
-		if err := tx.QueryRow(ctx, "SELECT amount=$3 AND currency=$4 AND stripe_account=$5 FROM stripe_intent_operations WHERE workspace_id=$1 AND operation_id=$2", args.Workspace, args.Operation, amount, currency, args.Account).Scan(&matches); err != nil {
-			return err
-		}
-		if !matches {
-			return errors.New("payment operation parameters changed")
-		}
-		return nil
-	}
-	return jobs.EnqueueTx(s.jobs, tx, IntentJob, args, "stripe-intent:"+args.Workspace.String()+":"+args.Operation.String())
+	return jobs.EnqueueTx(s.jobs, tx, IntentJob, args, jobID("stripe-intent", args.Workspace, args.Operation, op.Attempt, op.FirstAttempt))
 }
 
+// jobID deduplicates an operation's job: one per attempt, plus at most one an
+// hour when a repeated call finds the operation still unanswered, which
+// restarts a job that used up its retries.
+func jobID(prefix string, workspace, operation uuid.UUID, attempt int32, started pgtype.Timestamptz) string {
+	hours := 0
+	if started.Valid {
+		hours = int(time.Since(started.Time) / time.Hour)
+	}
+	return fmt.Sprintf("%s:%s:%s:%d:%d", prefix, workspace, operation, attempt, hours)
+}
+
+// refusal returns Stripe's reason when it refused a request for good, or "".
+// Stripe stores that answer under the idempotency key, so only a new key can
+// succeed. Every other error is retried with the same key: it may hide a
+// request that worked.
+func refusal(err error) string {
+	var e *stripe.Error
+	if !errors.As(err, &e) || e.Type == stripe.ErrorTypeIdempotency || e.HTTPStatusCode < 400 || e.HTTPStatusCode > 499 {
+		return ""
+	}
+	switch e.HTTPStatusCode {
+	case http.StatusUnauthorized, http.StatusConflict, http.StatusFailedDependency, http.StatusTooManyRequests:
+		return ""
+	}
+	return cmp.Or(string(e.Code), string(e.Type), "refused")
+}
+
+// ClientSecret reads from Stripe what the buyer's browser needs to confirm
+// the payment. The caller has checked that the buyer owns the operation. Never
+// store or log the secret. pgx.ErrNoRows means no such operation.
+func (s *Service) ClientSecret(parent context.Context, workspace, operation uuid.UUID) (string, error) {
+	if s.intents == nil {
+		return "", errors.New("payment client unavailable")
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	op, err := sqlc.New(s.pool).PaymentOperation(ctx, sqlc.PaymentOperationParams{WorkspaceID: workspace, OperationID: operation})
+	if err != nil {
+		return "", err
+	}
+	if op.Failure.Valid {
+		return "", ErrIntentFailed
+	}
+	if !op.IntentID.Valid {
+		return "", ErrIntentPending
+	}
+	params := &stripe.PaymentIntentRetrieveParams{}
+	if op.StripeAccount != "" {
+		params.SetStripeAccount(op.StripeAccount)
+	}
+	intent, err := s.intents.Retrieve(ctx, op.IntentID.String, params)
+	if err != nil || intent == nil || intent.ClientSecret == "" {
+		return "", errors.New("payment provider unavailable")
+	}
+	return intent.ClientSecret, nil
+}
+
+// CreateIntent is the intent job; tests call it directly.
 func (s *Service) CreateIntent(parent context.Context, a IntentArgs) error {
 	if s.intents == nil {
 		return errors.New("payment client unavailable")
@@ -59,26 +128,36 @@ func (s *Service) CreateIntent(parent context.Context, a IntentArgs) error {
 	var amount int64
 	var key, currency, account string
 	var started time.Time
-	err := s.pool.QueryRow(ctx, "UPDATE stripe_intent_operations SET first_attempt=coalesce(first_attempt,now()) WHERE workspace_id=$1 AND operation_id=$2 AND intent_id IS NULL RETURNING amount,currency,idempotency_key::text,first_attempt,stripe_account", a.Workspace, a.Operation).Scan(&amount, &currency, &key, &started, &account)
+	var attempt int32
+	err := s.pool.QueryRow(ctx, "UPDATE stripe_intent_operations SET first_attempt=coalesce(first_attempt,now()) WHERE workspace_id=$1 AND operation_id=$2 AND intent_id IS NULL AND failure IS NULL RETURNING amount,currency,idempotency_key::text,first_attempt,stripe_account,attempt", a.Workspace, a.Operation).Scan(&amount, &currency, &key, &started, &account, &attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	// Stripe may prune keys after 24 hours. Reconcile an ambiguous old operation manually.
-	if time.Since(started) >= 23*time.Hour {
+	// Reconcile an ambiguous old operation manually.
+	if time.Since(started) >= keyLifetime {
 		return jobs.Permanent(errors.New("payment operation requires reconciliation"))
 	}
 	params := &stripe.PaymentIntentCreateParams{Amount: &amount, Currency: &currency}
+	if attempt > 0 {
+		key = fmt.Sprintf("%s-%d", key, attempt)
+	}
 	params.SetIdempotencyKey(key)
 	if account != "" {
 		params.SetStripeAccount(account)
 	}
 	intent, err := s.intents.Create(ctx, params)
+	if code := refusal(err); code != "" {
+		if _, err := s.pool.Exec(ctx, "UPDATE stripe_intent_operations SET failure=$3 WHERE workspace_id=$1 AND operation_id=$2 AND attempt=$4 AND intent_id IS NULL", a.Workspace, a.Operation, code, attempt); err != nil {
+			return err
+		}
+		return jobs.Permanent(errors.New("payment intent refused: " + code))
+	}
 	if err != nil || intent == nil || intent.ID == "" {
 		return errors.New("payment provider unavailable")
 	}
-	_, err = s.pool.Exec(ctx, "UPDATE stripe_intent_operations SET intent_id=$3 WHERE workspace_id=$1 AND operation_id=$2", a.Workspace, a.Operation, intent.ID)
+	_, err = s.pool.Exec(ctx, "UPDATE stripe_intent_operations SET intent_id=$3 WHERE workspace_id=$1 AND operation_id=$2 AND intent_id IS NULL", a.Workspace, a.Operation, intent.ID)
 	return err
 }

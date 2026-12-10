@@ -24,17 +24,13 @@ func (f intentTransport) RoundTrip(r *http.Request) (*http.Response, error) { re
 
 func TestIntentRouting(t *testing.T) {
 	ctx := t.Context()
-	t.Setenv("STRIPE_API_KEY", "sk_test_fixture")
-	t.Setenv("STRIPE_WEBHOOK_SECRET", "platform_fixture")
-	t.Setenv("STRIPE_CONNECT_WEBHOOK_SECRET", "connect_fixture")
-	t.Setenv("STRIPE_WORKSPACE_ID", "")
 	j, err := jobs.New(ctx, database, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
 	var account, intent string
 	var connected uuid.UUID
-	s, err := NewWithOptions(database, j, Options{HTTPClient: &http.Client{Transport: intentTransport(func(r *http.Request) (*http.Response, error) {
+	s, err := NewWithOptions(database, j, Options{Config: &Config{APIKey: "sk_test_fixture", Secret: "platform_fixture", ConnectSecret: "connect_fixture"}, HTTPClient: &http.Client{Transport: intentTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("Stripe-Account") != account || r.Method != http.MethodPost || r.URL.Path != "/v1/payment_intents" {
 			t.Errorf("wrong provider request: %s %s %q", r.Method, r.URL.Path, r.Header.Get("Stripe-Account"))
 		}
@@ -48,9 +44,9 @@ func TestIntentRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, acct := range []string{"", "", "acct_school"} {
+	for _, acct := range []string{"", "", "acct_school"} {
 		account = acct
-		intent = fmt.Sprintf("pi_route%d", i)
+		intent = "pi_" + uuid.NewString()
 		w, err := sqlc.New(database).CreateWorkspace(ctx, intent)
 		if err != nil {
 			t.Fatal(err)
@@ -66,7 +62,7 @@ func TestIntentRouting(t *testing.T) {
 			field = fmt.Sprintf(`"account":%q,`, account)
 			secret = "connect_fixture"
 		}
-		id := fmt.Sprintf("evt_route%d", i)
+		id := "evt_" + uuid.NewString()
 		send := func(amount, received int, currency string, want int) {
 			t.Helper()
 			body := []byte(fmt.Sprintf(`{"id":%q,"object":"event",%s"api_version":%q,"type":"payment_intent.succeeded","data":{"object":{"id":%q,"object":"payment_intent","status":"succeeded","amount":%d,"amount_received":%d,"currency":%q}}}`, id, field, stripe.APIVersion, intent, amount, received, currency))

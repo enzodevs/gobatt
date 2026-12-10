@@ -22,6 +22,7 @@ import (
 
 var errInvalidEvent = errors.New("invalid event")
 
+// Config holds the Stripe settings. Load reads them from the environment.
 type Config struct {
 	APIKey        string
 	Secret        string
@@ -31,9 +32,13 @@ type Config struct {
 type EventHandler func(context.Context, pgx.Tx, sqlc.StripeEvent) error
 
 type Options struct {
+	// Config is required here; cmd/server fills it with Load when configure leaves it nil.
+	Config     *Config
 	HTTPClient *http.Client
 	Handle     EventHandler
-	Workspace  func(context.Context, string) (uuid.UUID, error)
+	// HandleRefund runs each time a refund queued here changes status.
+	HandleRefund RefundHandler
+	Workspace    func(context.Context, string) (uuid.UUID, error)
 }
 type Service struct {
 	options   Options
@@ -42,6 +47,7 @@ type Service struct {
 	cfg       Config
 	workspace uuid.UUID
 	intents   intentClient
+	refunds   refundClient
 }
 type EventArgs struct {
 	Workspace uuid.UUID `json:"workspace"`
@@ -61,6 +67,9 @@ func (s *Service) ProcessEvent(ctx context.Context, a EventArgs) error {
 		if err != nil {
 			return err
 		}
+		if err := s.settleEvent(ctx, tx, event); err != nil {
+			return err
+		}
 		if s.options.Handle != nil {
 			if err := s.options.Handle(ctx, tx, event); err != nil {
 				return err
@@ -70,12 +79,18 @@ func (s *Service) ProcessEvent(ctx context.Context, a EventArgs) error {
 		return err
 	})
 }
-func New(pool *pgxpool.Pool, jobService *jobs.Service) (*Service, error) {
-	return NewWithOptions(pool, jobService, Options{})
-}
-func NewWithOptions(pool *pgxpool.Pool, jobService *jobs.Service, options Options) (*Service, error) {
+
+// Load reads the Stripe settings from the environment.
+func Load() *Config {
 	r := env.New()
-	cfg := Config{APIKey: r.String("STRIPE_API_KEY", ""), Secret: r.String("STRIPE_WEBHOOK_SECRET", ""), ConnectSecret: r.String("STRIPE_CONNECT_WEBHOOK_SECRET", ""), Workspace: r.String("STRIPE_WORKSPACE_ID", "")}
+	return &Config{APIKey: r.String("STRIPE_API_KEY", ""), Secret: r.String("STRIPE_WEBHOOK_SECRET", ""), ConnectSecret: r.String("STRIPE_CONNECT_WEBHOOK_SECRET", ""), Workspace: r.String("STRIPE_WORKSPACE_ID", "")}
+}
+
+func NewWithOptions(pool *pgxpool.Pool, jobService *jobs.Service, options Options) (*Service, error) {
+	if options.Config == nil {
+		return nil, errors.New("set payments.Options.Config; payments.Load reads the environment")
+	}
+	cfg := *options.Config
 	if cfg.ConnectSecret != "" && (options.Workspace == nil || cfg.Secret == cfg.ConnectSecret) {
 		return nil, errors.New("configure Connect routing and distinct endpoint secrets")
 	}
@@ -96,9 +111,10 @@ func NewWithOptions(pool *pgxpool.Pool, jobService *jobs.Service, options Option
 		if options.HTTPClient != nil {
 			opts = append(opts, stripe.WithBackends(stripe.NewBackends(options.HTTPClient)))
 		}
-		s.intents = stripe.NewClient(cfg.APIKey, opts...).V1PaymentIntents
+		client := stripe.NewClient(cfg.APIKey, opts...)
+		s.intents, s.refunds = client.V1PaymentIntents, client.V1Refunds
 	}
-	if err := errors.Join(jobs.Register(jobService, IntentJob, s.CreateIntent), jobs.Register(jobService, EventJob, s.ProcessEvent)); err != nil {
+	if err := errors.Join(jobs.Register(jobService, IntentJob, s.CreateIntent), jobs.Register(jobService, RefundJob, s.CreateRefund), jobs.Register(jobService, EventJob, s.ProcessEvent)); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -139,6 +155,59 @@ func (s *Service) verify(body []byte, r *http.Request) (stripe.Event, error) {
 	}
 	return event, nil
 }
+
+// payment is the intent a verified event is about, and whether the event's
+// figures agree with the operation that created that intent.
+type payment struct {
+	intent string
+	agrees func(sqlc.StripeIntentOperation) bool
+}
+
+func paymentOf(event stripe.Event) (payment, error) {
+	kind := string(event.Type)
+	switch {
+	case strings.HasPrefix(kind, "payment_intent."):
+		var pi stripe.PaymentIntent
+		if decode(event, &pi) != nil || pi.Object != "payment_intent" || pi.ID == "" {
+			return payment{}, errInvalidEvent
+		}
+		return payment{pi.ID, func(op sqlc.StripeIntentOperation) bool {
+			paid := kind != "payment_intent.succeeded" || (pi.AmountReceived == op.Amount && pi.Status == stripe.PaymentIntentStatusSucceeded)
+			return pi.Amount == op.Amount && string(pi.Currency) == op.Currency && paid
+		}}, nil
+	case isRefund(kind):
+		var refund stripe.Refund
+		if decode(event, &refund) != nil || refund.Object != "refund" || refund.ID == "" {
+			return payment{}, errInvalidEvent
+		}
+		if refund.PaymentIntent == nil {
+			return payment{}, nil
+		}
+		return payment{refund.PaymentIntent.ID, func(op sqlc.StripeIntentOperation) bool {
+			return refund.Amount > 0 && refund.Amount <= op.Amount && string(refund.Currency) == op.Currency
+		}}, nil
+	case kind == "charge.refunded":
+		var charge stripe.Charge
+		if decode(event, &charge) != nil || charge.Object != "charge" || charge.ID == "" {
+			return payment{}, errInvalidEvent
+		}
+		if charge.PaymentIntent == nil {
+			return payment{}, nil
+		}
+		return payment{charge.PaymentIntent.ID, func(op sqlc.StripeIntentOperation) bool {
+			return charge.Amount == op.Amount && charge.AmountRefunded > 0 && charge.AmountRefunded <= op.Amount && string(charge.Currency) == op.Currency
+		}}, nil
+	}
+	return payment{}, nil
+}
+
+func decode(event stripe.Event, object any) error {
+	if event.Data == nil {
+		return errInvalidEvent
+	}
+	return json.Unmarshal(event.Data.Raw, object)
+}
+
 func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Secret == "" && s.cfg.ConnectSecret == "" {
 		http.Error(w, "integration disabled", http.StatusServiceUnavailable)
@@ -173,23 +242,27 @@ func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if strings.HasPrefix(kind, "payment_intent.") {
-		var pi stripe.PaymentIntent
-		if event.Data == nil || json.Unmarshal(event.Data.Raw, &pi) != nil || pi.Object != "payment_intent" || pi.ID == "" {
-			http.Error(w, "invalid payment intent", http.StatusBadRequest)
-			return
-		}
-		op, e := sqlc.New(s.pool).PaymentOperationByIntent(ctx, sqlc.PaymentOperationByIntentParams{StripeAccount: account, ProviderID: pi.ID})
-		// The webhook can arrive before the intent worker records the provider ID.
-		if e != nil {
+	paid, err := paymentOf(event)
+	if err != nil {
+		http.Error(w, "invalid payment event", http.StatusBadRequest)
+		return
+	}
+	if paid.intent != "" {
+		op, e := sqlc.New(s.pool).PaymentOperationByIntent(ctx, sqlc.PaymentOperationByIntentParams{StripeAccount: account, ProviderID: paid.intent})
+		switch {
+		case e == nil:
+			if (account != "" && op.WorkspaceID != workspace) || !paid.agrees(op) {
+				http.Error(w, "payment operation mismatch", http.StatusBadRequest)
+				return
+			}
+			workspace = op.WorkspaceID
+		case errors.Is(e, pgx.ErrNoRows) && !strings.HasPrefix(kind, "payment_intent."):
+			// A refund of a payment made elsewhere routes like any other event.
+		default:
+			// The webhook can arrive before the intent worker records the provider ID.
 			http.Error(w, "operation unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		if (account != "" && op.WorkspaceID != workspace) || pi.Amount != op.Amount || string(pi.Currency) != op.Currency || (kind == "payment_intent.succeeded" && (pi.AmountReceived != op.Amount || pi.Status != stripe.PaymentIntentStatusSucceeded)) {
-			http.Error(w, "payment operation mismatch", http.StatusBadRequest)
-			return
-		}
-		workspace = op.WorkspaceID
 	}
 	if workspace == uuid.Nil {
 		http.Error(w, "unroutable event", http.StatusBadRequest)

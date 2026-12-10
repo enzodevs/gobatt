@@ -1,0 +1,373 @@
+package payments
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/jobs"
+	"fmt"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stripe/stripe-go/v87"
+	"github.com/stripe/stripe-go/v87/webhook"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+type stripeCall struct {
+	path, account, key string
+	form               url.Values
+}
+
+// stripeFake answers with the next reply and, like Stripe, replays the stored
+// answer when an idempotency key comes back.
+type stripeFake struct {
+	replies []string // "status body"; "lost …" happens at Stripe but the caller sees a 503
+	stored  map[string]string
+	calls   []stripeCall
+}
+
+func (f *stripeFake) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := r.ParseForm(); err != nil {
+		return nil, err
+	}
+	key := r.Header.Get("Idempotency-Key")
+	f.calls = append(f.calls, stripeCall{r.URL.Path, r.Header.Get("Stripe-Account"), key, r.PostForm})
+	reply, replay := f.stored[key]
+	if !replay {
+		if len(f.replies) == 0 {
+			return nil, errors.New("unexpected provider call")
+		}
+		reply, f.replies = f.replies[0], f.replies[1:]
+		if after, ok := strings.CutPrefix(reply, "lost "); ok {
+			f.stored[key], reply = after, "503 {}"
+		} else if r.Method == http.MethodPost {
+			f.stored[key] = reply
+		}
+	}
+	var status int
+	if _, err := fmt.Sscan(reply, &status); err != nil {
+		return nil, err
+	}
+	_, body, _ := strings.Cut(reply, " ")
+	return &http.Response{StatusCode: status, Header: http.Header{"Stripe-Should-Retry": {"false"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func (f *stripeFake) last() stripeCall { return f.calls[len(f.calls)-1] }
+
+type refundFixture struct {
+	*Service
+	fake      *stripeFake
+	workspace uuid.UUID
+}
+
+// refundService is a service over a fake Stripe, in a workspace whose
+// connected account is acct_shop.
+func refundService(t *testing.T, options Options) refundFixture {
+	t.Helper()
+	j, err := jobs.New(t.Context(), database, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := sqlc.New(database).CreateWorkspace(t.Context(), t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &stripeFake{stored: map[string]string{}}
+	options.Config = &Config{APIKey: "sk_test_fixture", Secret: "platform_fixture", ConnectSecret: "connect_fixture"}
+	options.HTTPClient = &http.Client{Transport: fake}
+	options.Workspace = func(context.Context, string) (uuid.UUID, error) { return w.ID, nil }
+	s, err := NewWithOptions(database, j, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return refundFixture{s, fake, w.ID}
+}
+
+// pay creates the intent a refund returns money from.
+func (f refundFixture) pay(t *testing.T, account, intent string) uuid.UUID {
+	t.Helper()
+	a := IntentArgs{Workspace: f.workspace, Operation: uuid.New(), Account: account}
+	f.tx(t, func(tx pgx.Tx) error { return f.QueueIntent(t.Context(), tx, a, 100, "usd") })
+	f.fake.replies = append(f.fake.replies, fmt.Sprintf(`200 {"id":%q,"object":"payment_intent"}`, intent))
+	if err := f.CreateIntent(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	return a.Operation
+}
+
+func (f refundFixture) tx(t *testing.T, run func(pgx.Tx) error) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), database, run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f refundFixture) queue(t *testing.T, a RefundArgs, amount int64) {
+	t.Helper()
+	f.tx(t, func(tx pgx.Tx) error { return f.QueueRefund(t.Context(), tx, a, amount) })
+}
+
+func (f refundFixture) want(t *testing.T, a RefundArgs, status, failure string, refunded int64) {
+	t.Helper()
+	op, err := sqlc.New(database).RefundOperation(t.Context(), sqlc.RefundOperationParams{WorkspaceID: a.Workspace, OperationID: a.Operation})
+	if err != nil || op.Status != status || op.Failure.String != failure || op.Refunded != refunded {
+		t.Fatalf("refund %+v: %v; want %s %q %d", op, err, status, failure, refunded)
+	}
+}
+
+// deliver posts a signed event and, once accepted, processes it.
+func (f refundFixture) deliver(t *testing.T, account, kind, object string, want int) error {
+	t.Helper()
+	id, field, secret := "evt_"+uuid.NewString(), "", "platform_fixture"
+	if account != "" {
+		field, secret = fmt.Sprintf(`"account":%q,`, account), "connect_fixture"
+	}
+	body := fmt.Appendf(nil, `{"id":%q,"object":"event",%s"api_version":%q,"type":%q,"data":{"object":%s}}`, id, field, stripe.APIVersion, kind, object)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(body))
+	req.Header.Set("Stripe-Signature", webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: secret}).Header)
+	rec := httptest.NewRecorder()
+	f.Receive(rec, req)
+	if rec.Code != want {
+		t.Fatalf("%s: got %d %s, want %d", kind, rec.Code, rec.Body, want)
+	}
+	if want != http.StatusNoContent {
+		return nil
+	}
+	return f.ProcessEvent(t.Context(), EventArgs{f.workspace, id})
+}
+
+func refundObject(id, intent, status, key string, amount int) string {
+	return fmt.Sprintf(`{"id":%q,"object":"refund","amount":%d,"currency":"usd","payment_intent":%q,"status":%q,"metadata":{"refund_key":%q}}`, id, amount, intent, status, key)
+}
+
+func queuedJobs(t *testing.T, operation uuid.UUID) int {
+	t.Helper()
+	var n int
+	if err := database.QueryRow(t.Context(), "SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid LIKE '%:'||$1||':%'", operation.String()).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Stripe replays a refusal for a day under its key: the retry needs a new one.
+func TestRefusedIntentRetries(t *testing.T) {
+	ctx := t.Context()
+	f := refundService(t, Options{})
+	intent := "pi_" + uuid.NewString()
+	a := IntentArgs{Workspace: f.workspace, Operation: uuid.New(), Account: "acct_shop"}
+	queue := func() {
+		t.Helper()
+		f.tx(t, func(tx pgx.Tx) error { return f.QueueIntent(t.Context(), tx, a, 100, "usd") })
+	}
+	secret := func(want error) {
+		t.Helper()
+		if _, err := f.ClientSecret(ctx, a.Workspace, a.Operation); !errors.Is(err, want) {
+			t.Fatalf("client secret: %v, want %v", err, want)
+		}
+	}
+	secret(pgx.ErrNoRows)
+	queue()
+	queue()
+	secret(ErrIntentPending)
+	if n := queuedJobs(t, a.Operation); n != 1 {
+		t.Fatalf("%d jobs for one attempt", n)
+	}
+	f.fake.replies = []string{
+		`503 {"error":{"type":"api_error"}}`,
+		`400 {"error":{"type":"invalid_request_error","code":"account_invalid"}}`,
+		fmt.Sprintf(`200 {"id":%q,"object":"payment_intent"}`, intent),
+		fmt.Sprintf(`200 {"id":%q,"object":"payment_intent","client_secret":"pi_secret"}`, intent),
+	}
+	if f.CreateIntent(ctx, a) == nil {
+		t.Fatal("lost outage")
+	}
+	first := f.fake.last().key
+	delete(f.fake.stored, first) // a 503 is not an answer
+	if f.CreateIntent(ctx, a) == nil || f.fake.last().key != first {
+		t.Fatal("an outage must keep the key")
+	}
+	secret(ErrIntentFailed)
+	calls := len(f.fake.calls)
+	if err := f.CreateIntent(ctx, a); err != nil || len(f.fake.calls) != calls {
+		t.Fatal("a refused intent retried by itself", err)
+	}
+	queue()
+	if n := queuedJobs(t, a.Operation); n != 2 {
+		t.Fatalf("%d jobs for two attempts", n)
+	}
+	if err := f.CreateIntent(ctx, a); err != nil || f.fake.last().key == first {
+		t.Fatal("the stored refusal was replayed", err)
+	}
+	if got, err := f.ClientSecret(ctx, a.Workspace, a.Operation); err != nil || got != "pi_secret" {
+		t.Fatal(err)
+	}
+	if c := f.fake.last(); c.path != "/v1/payment_intents/"+intent || c.account != "acct_shop" {
+		t.Fatalf("client secret read: %+v", c)
+	}
+}
+
+func TestRefund(t *testing.T) {
+	for _, account := range []string{"", "acct_shop"} {
+		t.Run("account "+account, func(t *testing.T) {
+			ctx := t.Context()
+			var seen []string
+			hookErr := errors.New("product failed")
+			f := refundService(t, Options{HandleRefund: func(ctx context.Context, tx pgx.Tx, op sqlc.StripeRefundOperation) error {
+				if _, err := tx.Exec(ctx, "UPDATE workspaces SET name=$2 WHERE id=$1", op.WorkspaceID, op.Status); err != nil {
+					return err
+				}
+				seen = append(seen, op.Status)
+				return hookErr
+			}})
+			intent := "pi_" + uuid.NewString()
+			a := RefundArgs{Workspace: f.workspace, Operation: uuid.New(), Payment: f.pay(t, account, intent)}
+			f.queue(t, a, 30)
+			f.queue(t, a, 30)
+			if n := queuedJobs(t, a.Operation); n != 1 {
+				t.Fatalf("%d refund jobs", n)
+			}
+			for _, bad := range []struct {
+				args   RefundArgs
+				amount int64
+			}{{a, 31}, {RefundArgs{a.Workspace, uuid.New(), a.Payment}, 101}, {RefundArgs{a.Workspace, uuid.New(), uuid.New()}, 1}, {RefundArgs{uuid.New(), uuid.New(), a.Payment}, 1}} {
+				if pgx.BeginFunc(ctx, database, func(tx pgx.Tx) error { return f.QueueRefund(ctx, tx, bad.args, bad.amount) }) == nil {
+					t.Fatalf("accepted %+v", bad)
+				}
+			}
+			created := "200 " + refundObject("re_"+intent, intent, "pending", "", 30)
+			f.fake.replies = []string{"lost " + created}
+			if f.CreateRefund(ctx, a) == nil {
+				t.Fatal("lost a missing answer")
+			}
+			call := f.fake.last()
+			if call.path != "/v1/refunds" || call.account != account || call.form.Get("payment_intent") != intent || call.form.Get("amount") != "30" || call.form.Get("metadata[refund_key]") != call.key {
+				t.Fatalf("refund request: %+v", call)
+			}
+			if err := f.CreateRefund(ctx, a); !errors.Is(err, hookErr) || f.fake.last().key != call.key {
+				t.Fatal("handler failure acknowledged or key changed", err)
+			}
+			f.want(t, a, RefundQueued, "", 0)
+			hookErr = nil
+			// The event overtakes the job: it finds the refund by its key.
+			f.deliverOK(t, account, "refund.created", refundObject("re_"+intent, intent, "succeeded", call.key, 30))
+			f.want(t, a, RefundSucceeded, "", 30)
+			calls := len(f.fake.calls)
+			if err := f.CreateRefund(ctx, a); err != nil || len(f.fake.calls) != calls {
+				t.Fatal("refunded a settled operation", err)
+			}
+			// Late and repeated reports change nothing.
+			f.deliverOK(t, account, "refund.updated", refundObject("re_"+intent, intent, "pending", "", 30))
+			f.deliverOK(t, account, "refund.updated", refundObject("re_"+intent, intent, "succeeded", "", 30))
+			f.want(t, a, RefundSucceeded, "", 30)
+			var name string
+			if err := database.QueryRow(ctx, "SELECT name FROM workspaces WHERE id=$1", f.workspace).Scan(&name); err != nil || name != RefundSucceeded || fmt.Sprint(seen) != "[pending succeeded]" {
+				t.Fatal("product transaction", name, seen, err)
+			}
+			// The bank returns the money; asking again is a new refund.
+			f.deliverOK(t, account, "refund.failed", refundObject("re_"+intent, intent, "failed", "", 30))
+			f.want(t, a, RefundFailed, "failed", 0)
+			f.queue(t, a, 30)
+			f.deliverOK(t, account, "refund.updated", refundObject("re_"+intent, intent, "failed", call.key, 30))
+			f.want(t, a, RefundQueued, "", 0)
+			f.fake.replies = []string{"200 " + refundObject("re_2"+intent, intent, "succeeded", "", 30)}
+			if err := f.CreateRefund(ctx, a); err != nil || f.fake.last().key == call.key {
+				t.Fatal("retry reused the key", err)
+			}
+			f.want(t, a, RefundSucceeded, "", 30)
+		})
+	}
+}
+
+func (f refundFixture) deliverOK(t *testing.T, account, kind, object string) {
+	t.Helper()
+	if err := f.deliver(t, account, kind, object, http.StatusNoContent); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRefusedRefund(t *testing.T) {
+	ctx := t.Context()
+	f := refundService(t, Options{})
+	intent := "pi_" + uuid.NewString()
+	a := RefundArgs{Workspace: f.workspace, Operation: uuid.New(), Payment: f.pay(t, "", intent)}
+	f.queue(t, a, 0)
+	for _, retryable := range []string{
+		`401 {"error":{"type":"invalid_request_error"}}`, `409 {"error":{"type":"invalid_request_error"}}`,
+		`429 {"error":{"type":"invalid_request_error","code":"rate_limit"}}`, `500 {"error":{"type":"api_error"}}`,
+		`400 {"error":{"type":"idempotency_error"}}`,
+	} {
+		f.fake.replies = []string{retryable}
+		clear(f.fake.stored)
+		if f.CreateRefund(ctx, a) == nil {
+			t.Fatal("lost", retryable)
+		}
+		f.want(t, a, RefundQueued, "", 0)
+	}
+	clear(f.fake.stored)
+	f.fake.replies = []string{`400 {"error":{"type":"invalid_request_error","code":"balance_insufficient"}}`}
+	if f.CreateRefund(ctx, a) == nil {
+		t.Fatal("lost a refusal")
+	}
+	refused := f.fake.last()
+	if _, partial := refused.form["amount"]; partial {
+		t.Fatal("a full refund named an amount")
+	}
+	f.want(t, a, RefundFailed, "balance_insufficient", 0)
+	f.queue(t, a, 0)
+	if n := queuedJobs(t, a.Operation); n != 2 {
+		t.Fatalf("%d jobs for two attempts", n)
+	}
+	f.fake.replies = []string{`400 {"error":{"type":"invalid_request_error","code":"charge_already_refunded"}}`}
+	if err := f.CreateRefund(ctx, a); err != nil || f.fake.last().key == refused.key {
+		t.Fatal("already refunded is success, under a new key", err)
+	}
+	f.want(t, a, RefundSucceeded, "", 0)
+	// After the key's lifetime only a full refund is safe to repeat.
+	for amount, safe := range map[int64]bool{0: true, 10: false} {
+		b := RefundArgs{Workspace: f.workspace, Operation: uuid.New(), Payment: a.Payment}
+		f.queue(t, b, amount)
+		if _, err := database.Exec(ctx, "UPDATE stripe_refund_operations SET first_attempt=now()-interval '24 hours' WHERE operation_id=$1", b.Operation); err != nil {
+			t.Fatal(err)
+		}
+		f.fake.replies = []string{"200 " + refundObject("re_old", intent, "succeeded", "", 100)}
+		if calls := len(f.fake.calls); (f.CreateRefund(ctx, b) == nil) != safe || (len(f.fake.calls) > calls) != safe {
+			t.Fatalf("amount %d repeated after the key expired", amount)
+		}
+	}
+}
+
+func TestRefundRouting(t *testing.T) {
+	var kinds []string
+	f := refundService(t, Options{Handle: func(_ context.Context, _ pgx.Tx, e sqlc.StripeEvent) error {
+		kinds = append(kinds, e.Kind)
+		return nil
+	}, HandleRefund: func(context.Context, pgx.Tx, sqlc.StripeRefundOperation) error {
+		return errors.New("no operation asked for this refund")
+	}})
+	intent := "pi_" + uuid.NewString()
+	f.pay(t, "", intent)
+	// Refunded in the Dashboard: no operation, but the workspace is known.
+	f.deliverOK(t, "", "refund.created", refundObject("re_dash", intent, "succeeded", "", 40))
+	charge := `{"id":"ch_1","object":"charge","amount":%d,"amount_refunded":%d,"currency":"usd","payment_intent":"` + intent + `"}`
+	f.deliverOK(t, "", "charge.refunded", fmt.Sprintf(charge, 100, 40))
+	if fmt.Sprint(kinds) != "[refund.created charge.refunded]" {
+		t.Fatal("product missed events", kinds)
+	}
+	for kind, object := range map[string]string{
+		"refund.created":  refundObject("re_big", intent, "succeeded", "", 101),
+		"refund.updated":  strings.Replace(refundObject("re_eur", intent, "succeeded", "", 10), "usd", "eur", 1),
+		"refund.failed":   refundObject("re_other", "pi_elsewhere", "failed", "", 10), // no fallback workspace
+		"charge.refunded": fmt.Sprintf(charge, 99, 40),
+	} {
+		if err := f.deliver(t, "", kind, object, http.StatusBadRequest); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
