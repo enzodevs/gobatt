@@ -1,2 +1,5 @@
 AccountEmail password.EmailRenderer
-InvitationEmail password.InvitationRenderer
+// RequireVerifiedEmail makes a new account open its mailed link before it can sign in.
+RequireVerifiedEmail bool
+// LoginLimits bounds wrong passwords; a zero field keeps its default.
+LoginLimits password.LoginLimits

@@ -31,8 +31,6 @@ type EmailArgs struct {
 	Purpose  string    `json:"purpose"`
 	Epoch    int64     `json:"epoch"`
 	Delivery uuid.UUID `json:"delivery"`
-	// Invitation replaces User, Purpose and Epoch in an invitation.
-	Invitation uuid.UUID `json:"invitation,omitzero"`
 	// Origin is the verified host the request came through; empty means PUBLIC_URL.
 	Origin string `json:"origin,omitempty"`
 }
@@ -41,28 +39,26 @@ type EmailArgs struct {
 // purpose is "verify", "reset", or "registered": someone tried to register an
 // address that has an account already.
 type EmailRenderer func(purpose string) (subject, intro string)
-
-// InvitationRenderer is EmailRenderer for an invitation to the named workspace.
-type InvitationRenderer func(workspace string) (subject, intro string)
 type EmailWorker struct {
 	Render EmailRenderer
-	Invite InvitationRenderer
 	Pool   *pgxpool.Pool
 	Mail   *mail.Mailer
 	Origin string
 	Key    []byte
 }
 
-// token derives a link's secret from its identity, so a retry mails the same
-// link and the job's arguments do not hold it.
-func (w *EmailWorker) token(identity string) (token string, digest []byte) {
-	mac := hmac.New(sha256.New, w.Key)
+// LinkToken derives the secret of a mailed link from its identity and the
+// DeliveryKey, so a retry mails the same link and no job argument or table
+// holds it. Store the digest. Start the identity with what the link is for.
+func LinkToken(key []byte, identity string) (token string, digest []byte) {
+	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(identity))
 	token = hex.EncodeToString(mac.Sum(nil))
-	return token, tokenDigest(token)
+	return token, TokenDigest(token)
 }
 
-func tokenDigest(token string) []byte {
+// TokenDigest finds the stored digest of a token that came back from a link.
+func TokenDigest(token string) []byte {
 	sum := sha256.Sum256([]byte(token))
 	return sum[:]
 }
@@ -77,24 +73,6 @@ func (w *EmailWorker) send(ctx context.Context, a EmailArgs, email, subject, int
 		body = intro + "\n\n" + body
 	}
 	return w.Mail.Send(ctx, email, subject, body)
-}
-
-func (w *EmailWorker) invite(ctx context.Context, a EmailArgs) error {
-	token, digest := w.token("invitation/" + a.Invitation.String())
-	inv, err := sqlc.New(w.Pool).ArmInvitation(ctx, sqlc.ArmInvitationParams{ID: a.Invitation, Digest: digest})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // revoked, accepted or expired since
-	}
-	if err != nil {
-		return fmt.Errorf("issue invitation: %w", err)
-	}
-	// A subject is one line whatever the workspace is called.
-	workspace := strings.Join(strings.Fields(inv.Workspace), " ")
-	subject, intro := "You are invited to "+workspace, "You are invited to join "+workspace+". Open this link to accept:"
-	if w.Invite != nil {
-		subject, intro = w.Invite(workspace)
-	}
-	return w.send(ctx, a, inv.Email, subject, intro, "/account/invite#"+token)
 }
 
 func (w *EmailWorker) registered(ctx context.Context, a EmailArgs) error {
@@ -116,13 +94,10 @@ func (w *EmailWorker) Work(ctx context.Context, a EmailArgs) error {
 	if len(w.Key) != 32 || a.Delivery.Version() != 7 {
 		return errors.New("invalid email delivery identity or key")
 	}
-	if a.Invitation != uuid.Nil {
-		return w.invite(ctx, a)
-	}
 	if a.Purpose == "registered" {
 		return w.registered(ctx, a)
 	}
-	token, digest := w.token(fmt.Sprintf("%s/%s/%d/%s", a.User, a.Purpose, a.Epoch, a.Delivery))
+	token, digest := LinkToken(w.Key, fmt.Sprintf("%s/%s/%d/%s", a.User, a.Purpose, a.Epoch, a.Delivery))
 	var email string
 	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
@@ -198,7 +173,7 @@ func (s *Service) consume(ctx context.Context, token, purpose, password string) 
 		}
 		defer release()
 	}
-	digest := tokenDigest(token)
+	digest := TokenDigest(token)
 	var owner sqlc.User
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := s.Q.WithTx(tx)

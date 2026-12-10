@@ -1,3 +1,6 @@
-passwords,err:=password.New(accounts,jobService);if err!=nil{return err};passwords.Register(api);passwords.RegisterInvitations(api,options.access(tenants))
+passwords,err:=password.New(accounts,jobService);if err!=nil{return err}
+passwords.RequireVerifiedEmail=options.RequireVerifiedEmail
+if err:=passwords.SetLoginLimits(options.LoginLimits);err!=nil{return err}
+passwords.Register(api)
 emailKey,err:=password.DeliveryKey();if err!=nil{return err}
-if err:=jobs.Register(jobService,password.EmailJob,(&password.EmailWorker{Pool:pool,Mail:mailer,Origin:cfg.PublicURL,Key:emailKey,Render:options.AccountEmail,Invite:options.InvitationEmail}).Work);err!=nil{return err}
+if err:=jobs.Register(jobService,password.EmailJob,(&password.EmailWorker{Pool:pool,Mail:mailer,Origin:cfg.PublicURL,Key:emailKey,Render:options.AccountEmail}).Work);err!=nil{return err}

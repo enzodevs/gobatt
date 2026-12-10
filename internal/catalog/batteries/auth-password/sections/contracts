@@ -1,1 +1,1 @@
-(&password.Service{}).Register(api);(&password.Service{}).RegisterInvitations(api,options.access(tenancy.Service{}))
+(&password.Service{}).Register(api)

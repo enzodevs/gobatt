@@ -19,7 +19,6 @@ import (
 	"example.com/stack/internal/password"
 	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/platform/mail"
-	"example.com/stack/internal/tenancy"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
@@ -31,7 +30,8 @@ const secret = "some-test-password"
 
 // world serves the battery through the production chain, with mail in a directory.
 type world struct {
-	accounts *auth.Service
+	accounts  *auth.Service
+	passwords *password.Service
 	handler  http.Handler
 	worker   *password.EmailWorker
 	queue    dbos.Client
@@ -53,8 +53,7 @@ func newWorld(t *testing.T) *world {
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	passwords.Register(api)
-	passwords.RegisterInvitations(api, tenancy.Scope{Service: tenancy.Service{Auth: accounts, Q: accounts.Q}})
-	w := &world{accounts: accounts, queue: queue.DBOS, mailDir: filepath.Join(t.TempDir(), "mail")}
+	w := &world{accounts: accounts, passwords: passwords, queue: queue.DBOS, mailDir: filepath.Join(t.TempDir(), "mail")}
 	// The product recognizes one host; its middleware vouches for that one only.
 	w.handler = accounts.Handler(mux, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -73,19 +72,12 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-// post sends a JSON body from one network address. method may prefix path.
-func (w *world) post(t *testing.T, from, path, body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+// post sends a JSON body from one network address.
+func (w *world) post(t *testing.T, from, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	method, target, ok := strings.Cut(path, " ")
-	if !ok {
-		method, target = http.MethodPost, path
-	}
-	r := httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(body))
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r.RemoteAddr = from + ":4000"
-	for _, c := range cookies {
-		r.AddCookie(c)
-	}
 	rec := httptest.NewRecorder()
 	w.handler.ServeHTTP(rec, r)
 	return rec
@@ -190,11 +182,12 @@ func code(t *testing.T, rec *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-// Neither an answer nor the work behind it tells who has an account. Work is
-// counted in password hashes, which dwarf everything else.
+// With RequireVerifiedEmail neither an answer nor the work behind it tells who
+// has an account. Work is counted in password hashes, which dwarf everything else.
 func TestAnswersDoNotRevealAccounts(t *testing.T) {
 	hashes := password.CountHashes(t)
 	w := newWorld(t)
+	w.passwords.RequireVerifiedEmail = true
 	taken, pending := w.account(t, "taken@example.test", false), w.account(t, "pending@example.test", true)
 	if _, err := w.accounts.Q.CreateUser(t.Context(), "provider-only@example.test"); err != nil {
 		t.Fatal(err)
@@ -244,6 +237,75 @@ func TestAnswersDoNotRevealAccounts(t *testing.T) {
 	if old, last := w.login(t, "198.51.100.3", pending.Email, secret), w.login(t, "198.51.100.3", pending.Email, "another-password"); old != http.StatusUnauthorized || last != http.StatusOK {
 		t.Error("pending account", old, last)
 	}
+}
+
+// By default a new account signs in at once. A taken address answers alike and
+// keeps its password: only the login that follows tells, as the recipe says.
+func TestRegistrationSignsIn(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	taken := w.account(t, "holder@example.test", false)
+	for _, c := range []struct {
+		email, mailed string
+		login         int
+	}{{"newcomer@example.test", "verify", http.StatusOK}, {taken.Email, "registered", http.StatusUnauthorized}} {
+		rec := w.post(t, "198.51.100.30", "/api/auth/register", `{"email":"`+c.email+`","password":"another-password"}`)
+		if mails := w.queued(t); rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || len(mails) != 1 || mails[0].Purpose != c.mailed {
+			t.Error(c.email, rec.Code, rec.Body, mails)
+		}
+		if got := w.login(t, "198.51.100.30", c.email, "another-password"); got != c.login {
+			t.Error(c.email, "login", got)
+		}
+	}
+	if got := w.login(t, "198.51.100.30", taken.Email, secret); got != http.StatusOK {
+		t.Error("registration changed an account", got)
+	}
+	// Turning the option on later locks out nobody who has an account.
+	w.passwords.RequireVerifiedEmail = true
+	if got := w.login(t, "198.51.100.30", "newcomer@example.test", "another-password"); got != http.StatusOK {
+		t.Error("an existing account was locked out", got)
+	}
+	// Closed registration refuses before any work.
+	w.accounts.RegistrationClosed = true
+	if rec := w.post(t, "198.51.100.30", "/api/auth/register", `{"email":"late@example.test","password":"another-password"}`); rec.Code != http.StatusForbidden || code(t, rec) != "auth.registration_closed" {
+		t.Error("registration is open", rec.Code, rec.Body)
+	}
+}
+
+func TestLoginLimitsAreTheProducts(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	u := w.account(t, "limits@example.test", false)
+	for _, bad := range []password.LoginLimits{{PerNetwork: -1}, {PerAddress: -1}, {AnyAddress: -1}, {Window: 25 * time.Hour}, {Window: time.Millisecond}, {Remember: -1}} {
+		if w.passwords.SetLoginLimits(bad) == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	if err := w.passwords.SetLoginLimits(password.LoginLimits{PerNetwork: 2, PerAddress: 4, AnyAddress: 3, Window: time.Hour, Remember: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	attempt := func(from, email, pass string, want int) {
+		t.Helper()
+		if got := w.login(t, from, email, pass); got != want {
+			t.Fatalf("%s from %s: %d, want %d", email, from, got, want)
+		}
+	}
+	const wrong = "a-wrong-password"
+	attempt("198.51.100.40", u.Email, secret, http.StatusOK) // and is known from now on
+	for _, from := range []string{"203.0.113.40", "203.0.113.41"} {
+		attempt(from, u.Email, wrong, http.StatusUnauthorized)
+		attempt(from, u.Email, wrong, http.StatusUnauthorized)
+		attempt(from, u.Email, wrong, http.StatusTooManyRequests) // PerNetwork
+	}
+	attempt("203.0.113.42", u.Email, secret, http.StatusTooManyRequests) // PerAddress
+	if _, err := pool.Exec(t.Context(), "UPDATE login_clients SET seen_at=now()-interval '2 hours' WHERE user_id=$1", u.ID); err != nil {
+		t.Fatal(err)
+	}
+	attempt("198.51.100.40", u.Email, secret, http.StatusTooManyRequests) // Remember
+	for _, email := range []string{"a1@example.test", "a2@example.test", "a3@example.test"} {
+		attempt("203.0.113.43", email, wrong, http.StatusUnauthorized)
+	}
+	attempt("203.0.113.43", "a4@example.test", wrong, http.StatusTooManyRequests) // AnyAddress
 }
 
 // A link mailed for one password must not confirm the one that replaced it.

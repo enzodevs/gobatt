@@ -21,31 +21,7 @@ SELECT u.id,u.credential_epoch,COALESCE(p.pending,false)::boolean AS pending FRO
 -- name: SetPending :exec
 UPDATE password_credentials SET pending=$2 WHERE user_id=$1;
 -- name: RememberLoginClient :exec
-WITH stale AS (DELETE FROM login_clients l WHERE l.user_id=$1 AND l.client<>$2 AND l.seen_at<now()-interval '30 days')
+WITH stale AS (DELETE FROM login_clients l WHERE l.user_id=$1 AND l.client<>$2 AND l.seen_at<sqlc.arg(since)::timestamptz)
 INSERT INTO login_clients(user_id,client) VALUES($1,$2) ON CONFLICT(user_id,client) DO UPDATE SET seen_at=now();
 -- name: KnownLoginClient :one
-SELECT EXISTS(SELECT FROM login_clients c JOIN users u ON u.id=c.user_id WHERE u.email=lower(sqlc.arg(email)) AND c.client=sqlc.arg(client) AND c.seen_at>now()-interval '30 days');
--- name: PruneInvitations :exec
-DELETE FROM workspace_invitations WHERE workspace_id=$1 AND expires_at<=now();
--- name: InvitationTo :one
-SELECT role FROM workspace_invitations WHERE workspace_id=$1 AND email=lower(sqlc.arg(email)) FOR UPDATE;
--- name: MemberEmail :one
-SELECT EXISTS(SELECT FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=$1 AND u.email=lower(sqlc.arg(email)));
--- name: SaveInvitation :one
-INSERT INTO workspace_invitations(workspace_id,email,role,expires_at) VALUES($1,lower(sqlc.arg(email)),$2,now()+interval '7 days')
-ON CONFLICT(workspace_id,email) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at RETURNING *;
--- name: ListInvitations :many
-SELECT * FROM workspace_invitations WHERE workspace_id=$1 AND expires_at>now() ORDER BY email;
--- name: InvitationRole :one
-SELECT role FROM workspace_invitations WHERE workspace_id=$1 AND id=$2 FOR UPDATE;
--- name: RevokeInvitation :exec
-DELETE FROM workspace_invitations WHERE workspace_id=$1 AND id=$2;
--- name: ArmInvitation :one
-UPDATE workspace_invitations i SET digest=$2 FROM workspaces w WHERE i.id=$1 AND i.expires_at>now() AND w.id=i.workspace_id RETURNING i.email,w.name AS workspace;
--- name: OpenInvitation :one
--- account is null for a pending account too: the link proves the address better.
-SELECT i.id,i.email,i.role,w.name AS workspace,u.id AS account FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id LEFT JOIN users u ON u.email=i.email AND NOT EXISTS(SELECT FROM password_credentials p WHERE p.user_id=u.id AND p.pending) WHERE i.digest=$1 AND i.expires_at>now();
--- name: ConsumeInvitation :one
-DELETE FROM workspace_invitations WHERE id=$1 AND digest=$2 AND expires_at>now() RETURNING workspace_id,role;
--- name: JoinWorkspace :exec
-INSERT INTO memberships(workspace_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(workspace_id,user_id) DO NOTHING;
+SELECT EXISTS(SELECT FROM login_clients c JOIN users u ON u.id=c.user_id WHERE u.email=lower(sqlc.arg(email)) AND c.client=sqlc.arg(client) AND c.seen_at>sqlc.arg(since)::timestamptz);

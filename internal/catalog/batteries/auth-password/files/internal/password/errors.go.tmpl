@@ -7,22 +7,14 @@ import (
 )
 
 var (
-	// One answer for an unknown address, a wrong password and an account whose
-	// address is not confirmed yet: telling them apart tells who has an account.
-	errCredentials        = problem.Define(http.StatusUnauthorized, "auth.invalid_credentials", "invalid credentials, or the address is not confirmed yet")
+	// One answer for an unknown address, a wrong password and a pending account:
+	// telling them apart tells who has an account.
+	errCredentials        = problem.Define(http.StatusUnauthorized, "auth.invalid_credentials", "invalid credentials")
 	errTooMany            = problem.Define(http.StatusTooManyRequests, "auth.too_many_attempts", "too many attempts, try again later")
 	errPassword           = problem.Define(http.StatusBadRequest, "auth.invalid_password", "invalid password length")
 	errLink               = problem.Define(http.StatusBadRequest, "auth.invalid_link", "invalid or expired token")
 	errSessionEnded       = problem.Define(http.StatusUnauthorized, "auth.login_required", "login required")
 	errVerified           = problem.Define(http.StatusConflict, "auth.already_verified", "account already verified")
-	errUnverified         = problem.Define(http.StatusForbidden, "auth.unverified", "confirm your own address first")
-	errRegistrationClosed = problem.Define(http.StatusForbidden, "auth.registration_closed", "registration is by invitation")
+	errRegistrationClosed = problem.Define(http.StatusForbidden, "auth.registration_closed", "registration is closed")
 	errRegistration       = problem.Define(http.StatusConflict, "auth.registration_refused", "could not create account")
-
-	errInvitationNotFound = problem.Define(http.StatusNotFound, "invitation.not_found", "invitation not found")
-	errAlreadyMember      = problem.Define(http.StatusConflict, "invitation.already_member", "this address is already a member")
-	errInvitationRole     = problem.Define(http.StatusForbidden, "invitation.role_forbidden", "only an owner may invite owners and admins")
-	errInvitationSignIn   = problem.Define(http.StatusUnauthorized, "invitation.sign_in_required", "this address has an account: sign in to accept")
-	errInvitationAccount  = problem.Define(http.StatusForbidden, "invitation.other_account", "this invitation is for another account")
-	errPasswordRequired   = problem.Define(http.StatusUnprocessableEntity, "invitation.password_required", "choose a password to create the account")
 )

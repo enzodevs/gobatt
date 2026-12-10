@@ -95,15 +95,10 @@ func TestAccountLifecycle(t *testing.T) {
 	}
 	credentials := `{"email":"alice@example.test","password":"some-test-password"}`
 	call("/api/auth/resend-verification", "{}", 401)
-	s.Provision = func(context.Context, pgx.Tx, uuid.UUID) error { return errors.New("invitation required") }
+	s.Provision = func(context.Context, pgx.Tx, uuid.UUID) error { return errors.New("not provisioned") }
 	call("/api/auth/register", credentials, 409)
 	s.Provision = auth.PersonalWorkspace
 	call("/api/auth/register", credentials, 204)
-	call("/api/auth/login", credentials, 401)
-	// An account from before confirmation was required keeps signing in.
-	if _, err := pool.Exec(t.Context(), "UPDATE password_credentials SET pending=false WHERE user_id=(SELECT id FROM users WHERE email='alice@example.test')"); err != nil {
-		t.Fatal(err)
-	}
 	call("/api/auth/login", credentials, 200)
 	var acct struct {
 		ID uuid.UUID `json:"id"`
