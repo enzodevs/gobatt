@@ -5,13 +5,17 @@ import (
 	"errors"
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/tenancy"
+	"example.com/stack/internal/testdb"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestHealthContract(t *testing.T) {
@@ -62,4 +66,80 @@ func TestProductRoutesInContract(t *testing.T) {
 	if api.OpenAPI().Paths["/api/probe"] == nil {
 		t.Fatal("product route missing from the contract")
 	}
+}
+
+// The product is built once in configure: Start completes it before Routes
+// runs, and the context Start receives ends with the server, whether it was
+// stopped or could not listen.
+func TestProductLifecycle(t *testing.T) {
+	taken, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := taken.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	code, err := testdb.Run(func(pool *pgxpool.Pool) int {
+		t.Chdir(t.TempDir())
+		t.Setenv("DATABASE_URL", pool.Config().ConnString())
+		t.Setenv("WORKER_IN_SERVER", "false")
+		t.Setenv("HTTP_ADDR", "127.0.0.1:0")
+		if err := runProduct(t, true); err != nil {
+			t.Error("stopped server:", err)
+		}
+		t.Setenv("HTTP_ADDR", taken.Addr().String())
+		if err := runProduct(t, false); err == nil {
+			t.Error("listened on a taken address")
+		}
+		return 0
+	})
+	if err != nil || code != 0 {
+		t.Fatal(code, err)
+	}
+}
+
+// runProduct runs the server with the app's own hooks, observed, and stops it
+// as soon as it starts if stop is set.
+func runProduct(t *testing.T, stop bool) error {
+	t.Helper()
+	ctx, shutdown := context.WithCancel(t.Context())
+	defer shutdown()
+	ended := make(chan struct{})
+	routed := false
+	err := run(ctx, slog.New(slog.DiscardHandler), nil, func(o *appOptions) error {
+		if err := configure(o); err != nil {
+			return err
+		}
+		var product struct{ pool *pgxpool.Pool }
+		routes, start := o.Routes, o.Start
+		o.Routes = func(api huma.API, r registries) {
+			routed = product.pool != nil && product.pool == r.Pool
+			if routes != nil {
+				routes(api, r)
+			}
+		}
+		o.Start = func(ctx context.Context, r registries) error {
+			product.pool = r.Pool
+			go func() { <-ctx.Done(); close(ended) }()
+			if stop {
+				defer shutdown()
+			}
+			if start != nil {
+				return start(ctx, r)
+			}
+			return nil
+		}
+		return nil
+	})
+	if !routed {
+		t.Error("routes registered without the started product")
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Error("the product's context outlived the server")
+	}
+	return err
 }

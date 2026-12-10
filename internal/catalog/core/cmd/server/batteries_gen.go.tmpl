@@ -15,6 +15,10 @@ Provision auth.ProvisionFunc
 // with zero registries when `server openapi` writes the contract, so a
 // handler may use r only when called, never while registering.
 Routes func(api huma.API, r registries)
+// Start runs once when the server starts, after the batteries are built and
+// before Routes and the workers; never for `server openapi`. Background work
+// must end with ctx, which is cancelled as soon as shutdown begins.
+Start func(ctx context.Context, r registries) error
 @@options@@
 }
 type registries struct {
@@ -37,6 +41,8 @@ func contracts(api huma.API, options appOptions){@@contracts@@
 if options.Routes != nil { options.Routes(api, registries{}) }
 }
 func serveBatteries(ctx context.Context,log *slog.Logger,mux *http.ServeMux,api huma.API,pool,replica *pgxpool.Pool,accounts *auth.Service,tenants tenancy.Service,cfg config.Config,options appOptions)(err error){
+ctx, stopProduct := context.WithCancel(ctx)
+defer stopProduct()
 @@models@@
 @@construct@@
 reg := registries{
@@ -44,6 +50,7 @@ Pool: pool, Replica: replica, Queries: tenants.Q, Logger: log,
 Auth: accounts, Access: options.access(tenants), Mux: mux,
 @@registryvalues@@}
 if err := registerApp(reg); err != nil { return err }
+if options.Start != nil { if err := options.Start(ctx, reg); err != nil { return err } }
 if options.Routes != nil { options.Routes(api, reg) }
 @@start@@
 	srv := &http.Server{Addr: cfg.Addr, Handler: accounts.Handler(mux, options.Middleware, log), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, BaseContext: nil}

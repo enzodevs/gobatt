@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	"example.com/stack/internal/db/sqlc"
 	"github.com/danielgtaylor/huma/v2"
@@ -72,6 +73,7 @@ type input[I any] interface {
 }
 
 func guard[I, O any, P input[I]](accounts *Service, h func(context.Context, *I) (*O, error)) func(context.Context, *I) (*O, error) {
+	checkInput(reflect.TypeFor[I]())
 	return func(ctx context.Context, in *I) (*O, error) {
 		if err := P(in).Authorize(ctx, Session{accounts}); err != nil {
 			if _, ok := errors.AsType[huma.StatusError](err); ok {

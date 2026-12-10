@@ -1,0 +1,39 @@
+package auth
+
+import (
+	"fmt"
+	"reflect"
+)
+
+// checkInput stops the registration of an input that embeds an unexported
+// struct with request parameters: huma skips such a struct, so its fields
+// would silently stay zero on every request.
+func checkInput(t reflect.Type) {
+	if name := hiddenParams(t, false); name != "" {
+		panic(fmt.Sprintf("route input %s: huma ignores the parameter %s of an unexported embedded struct; export the embedded type", t, name)) //nolint:forbidigo // A route that cannot work must not start, like huma's own registration errors.
+	}
+}
+
+// hiddenParams names the first parameter huma cannot see in t.
+func hiddenParams(t reflect.Type, hidden bool) string {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return ""
+	}
+	for f := range t.Fields() {
+		if f.Anonymous {
+			if name := hiddenParams(f.Type, hidden || !f.IsExported()); name != "" {
+				return name
+			}
+			continue
+		}
+		for _, location := range []string{"path", "query", "header", "cookie", "form"} {
+			if _, ok := f.Tag.Lookup(location); ok && hidden {
+				return f.Name
+			}
+		}
+	}
+	return ""
+}

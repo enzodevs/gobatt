@@ -1,9 +1,17 @@
 package main
 
-// configure selects product dependencies before battery construction. Set
-// options.Routes to register typed HTTP operations that also appear in the
-// generated OpenAPI contract.
+// configure runs first, before any battery exists. Create the product's
+// service here and let the hooks share it:
+//
+//	shop := new(shop.Service)
+//	o.Payments.Handle = shop.HandleEvent
+//	o.Routes = func(api huma.API, r registries) { shop.Register(api, r.Auth) }
+//	o.Start = func(ctx context.Context, r registries) error { return shop.Start(ctx, r.Pool, r.Jobs) }
+//
+// Routes also writes the OpenAPI contract, so the service may be incomplete
+// while it registers. Start completes it; its ctx ends when the server stops.
 func configure(_ *appOptions) error { return nil }
 
-// registerApp registers product handlers, workers and tools before the server starts.
+// registerApp registers handlers, workers and tools that share nothing with
+// configure. It runs just before options.Start.
 func registerApp(_ registries) error { return nil }

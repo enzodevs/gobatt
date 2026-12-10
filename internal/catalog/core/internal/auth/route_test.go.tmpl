@@ -3,8 +3,10 @@ package auth_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"example.com/stack/internal/auth"
@@ -36,4 +38,38 @@ func TestDeclaredAuthorization(t *testing.T) {
 	if ran != 1 {
 		t.Fatalf("handlers ran %d times; only the public one may run", ran)
 	}
+}
+
+type (
+	SharedPath struct {
+		ID string `path:"id"`
+	}
+	sharedPath struct {
+		ID string `path:"id"`
+	}
+	visibleIn struct {
+		auth.Public
+		SharedPath
+	}
+	hiddenIn struct {
+		auth.Public
+		sharedPath
+	}
+	guardedIn struct {
+		ownerOnly // unexported, but without parameters
+		SharedPath
+	}
+)
+
+// Huma skips an unexported embedded struct, so its parameters would stay zero.
+func TestHiddenInputRefused(t *testing.T) {
+	api := humago.New(http.NewServeMux(), huma.DefaultConfig("inputs", "1.0.0"))
+	auth.Get(api, nil, "/visible/{id}", func(context.Context, *visibleIn) (*struct{}, error) { return new(struct{}), nil })
+	auth.Get(api, nil, "/guarded/{id}", func(context.Context, *guardedIn) (*struct{}, error) { return new(struct{}), nil })
+	defer func() {
+		if msg := fmt.Sprint(recover()); !strings.Contains(msg, "hiddenIn") || !strings.Contains(msg, "parameter ID") {
+			t.Fatal("hidden parameters accepted:", msg)
+		}
+	}()
+	auth.Get(api, nil, "/hidden/{id}", func(context.Context, *hiddenIn) (*struct{}, error) { return new(struct{}), nil })
 }

@@ -1,0 +1,16 @@
+package testdb
+
+import (
+	"fmt"
+	"sync/atomic"
+)
+
+var clients atomic.Uint32
+
+// Address is a fresh RemoteAddr for one test client. httptest.NewRequest gives
+// every request the same one, so tests would share each per-client limit; keep
+// one Address per simulated client and set it on that client's requests.
+func Address() string {
+	n := clients.Add(1) % (1 << 17) // 198.18.0.0/15 is reserved for tests.
+	return fmt.Sprintf("198.%d.%d.%d:4000", 18+n>>16, n>>8&255, n&255)
+}
