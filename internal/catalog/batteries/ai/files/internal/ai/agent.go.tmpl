@@ -9,8 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"example.com/stack/internal/platform/problem"
 	"example.com/stack/internal/tenancy"
 	ui "example.com/stack/internal/uistream"
+	"github.com/danielgtaylor/huma/v2"
 	sdk "github.com/firebase/genkit/go/ai"
 	"github.com/firebase/genkit/go/core/status"
 	"github.com/google/uuid"
@@ -102,38 +104,38 @@ func (a *Agent) Stream(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var in agentRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in); err != nil {
-		http.Error(w, "invalid submission", http.StatusBadRequest)
+		problem.Write(w, huma.Error400BadRequest("invalid submission"))
 		return
 	}
 	history, err := in.history(a.Models.config.SystemPrompt)
 	if err != nil {
-		http.Error(w, "invalid submission", http.StatusBadRequest)
+		problem.Write(w, huma.Error400BadRequest("invalid submission"))
 		return
 	}
 	if in.Model == "" {
 		in.Model = a.Models.DefaultModel()
 	}
 	if !a.Models.Allowed(in.Model) {
-		http.Error(w, "model unavailable", http.StatusBadRequest)
+		problem.Write(w, huma.Error400BadRequest("model unavailable"))
 		return
 	}
 	workspace, user, err := a.Access.Resolve(ctx, in.Workspace)
 	if err != nil {
-		http.NotFound(w, r)
+		problem.Write(w, tenancy.ErrWorkspaceNotFound)
 		return
 	}
 	if ok, err := a.Access.Service.Auth.Limits.Allow(ctx, "model:"+user.ID.String(), modelCallsPerMinute, time.Minute); err != nil {
-		http.Error(w, "model unavailable", http.StatusServiceUnavailable)
+		problem.Write(w, huma.Error503ServiceUnavailable("model unavailable"))
 		return
 	} else if !ok {
-		http.Error(w, "model call limit reached", http.StatusTooManyRequests)
+		problem.Write(w, huma.Error429TooManyRequests("model call limit reached"))
 		return
 	}
 	select {
 	case agentSlots <- struct{}{}:
 		defer func() { <-agentSlots }()
 	default:
-		http.Error(w, "model capacity exhausted", http.StatusTooManyRequests)
+		problem.Write(w, huma.Error429TooManyRequests("model capacity exhausted"))
 		return
 	}
 	s := ui.Open(w)

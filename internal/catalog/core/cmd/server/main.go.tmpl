@@ -18,6 +18,7 @@ import (
 	"example.com/stack/internal/db/sqlc"
 
 	"example.com/stack/internal/platform/db"
+	"example.com/stack/internal/platform/problem"
 
 	"example.com/stack/internal/tenancy"
 
@@ -96,6 +97,7 @@ func run(ctx context.Context, log *slog.Logger, args []string, configureProduct 
 	}
 	accounts := auth.NewConfigured(ctx, pool, cfg.Secure, cfg.SessionCookieName, cfg.SessionLifetime)
 	accounts.Proxies = cfg.TrustedProxies
+	accounts.RegistrationClosed = options.ClosedRegistration
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -108,7 +110,7 @@ func run(ctx context.Context, log *slog.Logger, args []string, configureProduct 
 	registerCore(api, accounts, tenants, options)
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		if e := errors.Join(pool.Ping(r.Context()), replica.Ping(r.Context())); e != nil {
-			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			problem.Write(w, huma.Error503ServiceUnavailable("database unavailable"))
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

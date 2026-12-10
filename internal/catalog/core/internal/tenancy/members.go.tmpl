@@ -53,7 +53,7 @@ func (s Service) registerMembers(api huma.API) {
 			return nil, err
 		}
 		if !m.Role.Manages() {
-			return nil, huma.Error403Forbidden("only owners and admins see the member list")
+			return nil, ErrManagersOnly
 		}
 		rows, err := s.Q.ListMembers(ctx, m.Workspace.ID)
 		if err != nil {
@@ -94,7 +94,7 @@ func (s Service) changeTx(ctx context.Context, q *sqlc.Queries, self, workspace,
 	// Roles are read again under the lock: the actor may have been demoted.
 	role, err := q.MemberRole(ctx, sqlc.MemberRoleParams{WorkspaceID: workspace, UserID: self})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return huma.Error404NotFound("workspace not found")
+		return ErrWorkspaceNotFound
 	}
 	if err != nil {
 		return err
@@ -102,7 +102,7 @@ func (s Service) changeTx(ctx context.Context, q *sqlc.Queries, self, workspace,
 	actor := Role(role)
 	role, err = q.MemberRole(ctx, sqlc.MemberRoleParams{WorkspaceID: workspace, UserID: target})
 	if errors.Is(err, pgx.ErrNoRows) && actor.Manages() {
-		return huma.Error404NotFound("member not found")
+		return errMemberNotFound
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
@@ -119,7 +119,7 @@ func (s Service) changeTx(ctx context.Context, q *sqlc.Queries, self, workspace,
 		allowed = actor == Owner || (actor == Admin && current == Member)
 	}
 	if !allowed {
-		return huma.Error403Forbidden("not allowed to change this member")
+		return errMemberForbidden
 	}
 	if current == Owner && next != Owner {
 		owners, err := q.CountOwners(ctx, workspace)
@@ -127,7 +127,7 @@ func (s Service) changeTx(ctx context.Context, q *sqlc.Queries, self, workspace,
 			return err
 		}
 		if owners == 1 {
-			return huma.Error409Conflict("a workspace keeps at least one owner")
+			return errLastOwner
 		}
 	}
 	if next == "" {

@@ -46,6 +46,17 @@ RETURNING hits`, digest[:], per.Seconds(), limit).Scan(&hits)
 	return err == nil, err
 }
 
+// Clear forgets every hit counted for keys.
+func (l Limiter) Clear(ctx context.Context, keys ...string) error {
+	digests := make([][]byte, 0, len(keys))
+	for _, key := range keys {
+		digest := sha256.Sum256([]byte(key))
+		digests = append(digests, digest[:])
+	}
+	_, err := l.Pool.Exec(ctx, "DELETE FROM rate_limits WHERE key = ANY($1)", digests)
+	return err
+}
+
 // Prune deletes windows that can no longer count.
 func (l Limiter) Prune(ctx context.Context) error {
 	_, err := l.Pool.Exec(ctx, "DELETE FROM rate_limits WHERE window_start < now() - make_interval(secs=>$1)", MaxWindow.Seconds())

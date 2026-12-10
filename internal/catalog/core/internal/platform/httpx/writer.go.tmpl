@@ -1,0 +1,54 @@
+package httpx
+
+import (
+	"errors"
+	"net/http"
+	"time"
+)
+
+const (
+	writeTimeout = 30 * time.Second
+	writeChunk   = 64 << 10
+)
+
+// progressWriter drops a client that stops reading its response. Every chunk
+// gets writeTimeout, so a stream or a slow download may last as long as it
+// keeps moving, where http.Server.WriteTimeout would cut it off. A handler
+// that sets its own deadline through http.ResponseController keeps it.
+type progressWriter struct {
+	http.ResponseWriter
+	owned bool
+}
+
+func (w *progressWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *progressWriter) SetWriteDeadline(t time.Time) error {
+	w.owned = true
+	return http.NewResponseController(w.ResponseWriter).SetWriteDeadline(t)
+}
+
+func (w *progressWriter) extend() error {
+	if w.owned {
+		return nil
+	}
+	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(writeTimeout))
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	return err
+}
+
+func (w *progressWriter) Write(b []byte) (written int, err error) {
+	for {
+		chunk := b[:min(len(b), writeChunk)]
+		if err := w.extend(); err != nil {
+			return written, err
+		}
+		n, err := w.ResponseWriter.Write(chunk)
+		written += n
+		b = b[len(chunk):]
+		if err != nil || len(b) == 0 {
+			return written, err
+		}
+	}
+}

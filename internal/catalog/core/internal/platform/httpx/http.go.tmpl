@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"example.com/stack/internal/platform/problem"
+	"github.com/danielgtaylor/huma/v2"
 	"golang.org/x/time/rate"
 )
 
@@ -137,12 +139,25 @@ func (l *limiter) allow(key string, now time.Time) bool {
 	return v.bucket.AllowN(now, 1)
 }
 
+// Content-Security-Policy defaults. The app may load only its own files; an API
+// answer opened as a page may load nothing. Product middleware overrides them
+// by setting the header.
+const (
+	appPolicy = "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; object-src 'none'; style-src 'self' 'unsafe-inline'"
+	apiPolicy = "default-src 'none'; frame-ancestors 'none'"
+)
+
+var errCrossOrigin = problem.Define(http.StatusForbidden, "cross_origin", "cross-origin request refused")
+
 // Wrap is the outermost layer. hsts adds Strict-Transport-Security; pass true
 // only where every request arrives over HTTPS.
 func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.Handler {
-	guarded := http.NewCrossOriginProtection().Handler(next)
+	origins := http.NewCrossOriginProtection()
+	origins.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { problem.Write(w, errCrossOrigin) }))
+	guarded := origins.Handler(next)
 	var warn sync.Once
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w := &progressWriter{ResponseWriter: rw}
 		peer := proxies.client(r)
 		ctx := context.WithValue(r.Context(), clientKey{}, clientName(peer))
 		// A private peer that forwards an address is a proxy nobody declared:
@@ -158,27 +173,38 @@ func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", appPolicy)
 		if hsts {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		}
 		defer func() {
 			if v := recover(); v != nil {
 				log.ErrorContext(ctx, "handler panic", "request_id", id)
-				http.Error(w, "internal error", http.StatusInternalServerError)
+				problem.Write(w, huma.Error500InternalServerError("internal error"))
 			}
 		}()
 		api := strings.HasPrefix(r.URL.Path, "/api/")
 		if api {
 			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Security-Policy", apiPolicy)
 		}
 		log.InfoContext(ctx, "request", "request_id", id, "method", r.Method)
 		if r.Body != nil && r.Body != http.NoBody {
 			if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-				http.Error(w, "request unavailable", http.StatusServiceUnavailable)
+				problem.Write(w, huma.Error503ServiceUnavailable("request unavailable"))
 				return
 			}
 		}
+		// Once before the handler, for what net/http writes itself (100 Continue),
+		// and once after it, for what is still buffered.
+		if err := w.extend(); err != nil {
+			problem.Write(w, huma.Error503ServiceUnavailable("request unavailable"))
+			return
+		}
 		guarded.ServeHTTP(w, r)
+		if err := w.extend(); err != nil {
+			log.WarnContext(ctx, "response deadline unavailable", "request_id", id)
+		}
 	})
 }
 
@@ -195,7 +221,7 @@ func LimitAPI(next http.Handler, user func(*http.Request) string, exempt func(*h
 				key = "ip:" + Client(r.Context())
 			}
 			if !limits.allow(key, time.Now()) {
-				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				problem.Write(w, huma.Error429TooManyRequests("too many requests"))
 				return
 			}
 		}

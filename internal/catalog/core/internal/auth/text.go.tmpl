@@ -1,0 +1,57 @@
+package auth
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"unicode/utf8"
+)
+
+// storable reports whether every text a caller sent can be stored: Postgres
+// refuses NUL and invalid UTF-8, which a handler would report as a 500. The
+// route guard checks it once for path, query, header, form and JSON inputs.
+// Raw bytes pass: an upload is not text.
+func storable(v reflect.Value) bool { return storableAt(v, 0) }
+
+// maxDepth ends the walk on an input that refers to itself.
+const maxDepth = 64
+
+func storableAt(v reflect.Value, depth int) bool {
+	if depth > maxDepth {
+		return true
+	}
+	depth++
+	switch v.Kind() { //nolint:exhaustive // every other kind holds no text
+	case reflect.String:
+		s := v.String()
+		return utf8.ValidString(s) && strings.IndexByte(s, 0) < 0
+	case reflect.Pointer, reflect.Interface:
+		return v.IsNil() || storableAt(v.Elem(), depth)
+	case reflect.Struct:
+		for field, value := range v.Fields() {
+			if field.IsExported() && !storableAt(value, depth) {
+				return false
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if raw, ok := reflect.TypeAssert[json.RawMessage](v); ok {
+			var text any
+			return json.Unmarshal(raw, &text) != nil || storableAt(reflect.ValueOf(text), depth)
+		}
+		if v.Type().Elem().Kind() <= reflect.Complex128 {
+			return true
+		}
+		for _, item := range v.Seq2() {
+			if !storableAt(item, depth) {
+				return false
+			}
+		}
+	case reflect.Map:
+		for key, value := range v.Seq2() {
+			if !storableAt(key, depth) || !storableAt(value, depth) {
+				return false
+			}
+		}
+	}
+	return true
+}

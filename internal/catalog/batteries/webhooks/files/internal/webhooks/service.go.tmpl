@@ -7,6 +7,8 @@ import (
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
 	"example.com/stack/internal/platform/env"
+	"example.com/stack/internal/platform/problem"
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -131,28 +133,28 @@ func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 	if s.options.Endpoint != nil {
 		endpoint, e := s.options.Endpoint(r.Context(), r.PathValue("endpoint"))
 		if e != nil || endpoint.Workspace == uuid.Nil {
-			http.Error(w, "endpoint unavailable", http.StatusBadRequest)
+			problem.Write(w, huma.Error400BadRequest("endpoint unavailable"))
 			return
 		}
 		workspace = endpoint.Workspace
 		verifier, e = NewSigner(endpoint.Secret)
 		if e != nil {
-			http.Error(w, "integration unavailable", http.StatusServiceUnavailable)
+			problem.Write(w, huma.Error503ServiceUnavailable("integration unavailable"))
 			return
 		}
 	}
 	if verifier == nil {
-		http.Error(w, "integration disabled", http.StatusServiceUnavailable)
+		problem.Write(w, huma.Error503ServiceUnavailable("integration disabled"))
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		problem.Write(w, huma.Error400BadRequest("invalid request body"))
 		return
 	}
 	id, kind, err := verify(verifier, body, r)
 	if err != nil || id == "" || kind == "" || len(id) > 255 || len(kind) > 255 {
-		http.Error(w, "invalid event", http.StatusBadRequest)
+		problem.Write(w, huma.Error400BadRequest("invalid event"))
 		return
 	}
 	ctx := r.Context()
@@ -164,7 +166,7 @@ func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 		return jobs.EnqueueTx(s.jobs, tx, EventJob, EventArgs{workspace, id}, "webhook-event:"+workspace.String()+":"+id)
 	})
 	if err != nil {
-		http.Error(w, "inbox unavailable", http.StatusServiceUnavailable)
+		problem.Write(w, huma.Error503ServiceUnavailable("inbox unavailable"))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

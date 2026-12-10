@@ -1,0 +1,19 @@
+package auth
+
+import (
+	"net/http"
+
+	"example.com/stack/internal/platform/problem"
+)
+
+var (
+	errLogin           = problem.Define(http.StatusUnauthorized, "auth.login_required", "login required")
+	errInvalidToken    = problem.Define(http.StatusUnauthorized, "auth.invalid_api_token", "invalid API token")
+	errTokenRefused    = problem.Define(http.StatusForbidden, "auth.api_token_refused", "this operation does not accept API tokens")
+	errSessionRequired = problem.Define(http.StatusForbidden, "auth.session_required", "use a browser session for this operation")
+	errScopeMissing    = problem.Define(http.StatusForbidden, "auth.scope_missing", "this API token lacks a scope")
+	errUnknownScope    = problem.Define(http.StatusUnprocessableEntity, "auth.unknown_scope", "unknown scope")
+	errTokenNotFound   = problem.Define(http.StatusNotFound, "auth.api_token_not_found", "token not found")
+	errWorkspace       = problem.Define(http.StatusNotFound, "workspace.not_found", "workspace not found")
+	errText            = problem.Define(http.StatusUnprocessableEntity, "invalid_text", "text contains a NUL or invalid UTF-8 character")
+)

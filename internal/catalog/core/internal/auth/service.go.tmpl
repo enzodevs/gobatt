@@ -10,6 +10,7 @@ import (
 
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/platform/httpx"
+	"example.com/stack/internal/platform/problem"
 	"example.com/stack/internal/platform/ratelimit"
 	"github.com/alexedwards/scs/pgxstore"
 	"github.com/alexedwards/scs/v2"
@@ -33,6 +34,8 @@ func PersonalWorkspace(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
 
 type Service struct {
 	Provision ProvisionFunc
+	// RegistrationClosed refuses accounts nobody invited.
+	RegistrationClosed bool
 	Pool      *pgxpool.Pool
 	Sessions  *scs.SessionManager
 	Q         *sqlc.Queries
@@ -64,7 +67,7 @@ func NewConfigured(parent context.Context, p *pgxpool.Pool, secure bool, name st
 		Cookie: scs.SessionCookie{Name: name, Path: "/", Secure: secure, HttpOnly: true, SameSite: http.SameSiteLaxMode, Persist: true},
 		ErrorFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
 			slog.ErrorContext(r.Context(), "session storage unavailable")
-			http.Error(w, "session unavailable", http.StatusInternalServerError)
+			problem.Write(w, huma.Error500InternalServerError("session unavailable"))
 		},
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -113,21 +116,21 @@ func (s *Service) Close() {
 func (s *Service) User(ctx context.Context) (sqlc.User, error) {
 	if t := tokenFrom(ctx); t != nil {
 		if !t.admitted {
-			return sqlc.User{}, huma.Error403Forbidden("this operation does not accept API tokens")
+			return sqlc.User{}, errTokenRefused
 		}
 		return t.user, nil
 	}
 	id, err := uuid.Parse(s.Sessions.GetString(ctx, "uid"))
 	if err != nil {
-		return sqlc.User{}, huma.Error401Unauthorized("login required")
+		return sqlc.User{}, errLogin
 	}
 	grant, err := uuid.Parse(s.Sessions.GetString(ctx, "grant"))
 	if err != nil {
-		return sqlc.User{}, huma.Error401Unauthorized("login required")
+		return sqlc.User{}, errLogin
 	}
 	u, err := s.Q.SessionUser(ctx, sqlc.SessionUserParams{UserID: id, ID: grant})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && u.CredentialEpoch != s.Sessions.GetInt64(ctx, "epoch")) {
-		return sqlc.User{}, huma.Error401Unauthorized("login required")
+		return sqlc.User{}, errLogin
 	}
 	if err != nil {
 		return sqlc.User{}, huma.Error500InternalServerError("session lookup failed")

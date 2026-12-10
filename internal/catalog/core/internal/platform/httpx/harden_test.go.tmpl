@@ -1,0 +1,118 @@
+package httpx
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+// slowWriter records the deadline in force at each write.
+type slowWriter struct {
+	*httptest.ResponseRecorder
+	until  time.Time
+	set    int
+	chunks []time.Time
+	widest int
+}
+
+func (w *slowWriter) SetWriteDeadline(d time.Time) error { w.until = d; w.set++; return nil }
+
+func (w *slowWriter) Write(b []byte) (int, error) {
+	w.chunks = append(w.chunks, w.until)
+	w.widest = max(w.widest, len(b))
+	return w.ResponseRecorder.Write(b)
+}
+
+func serve(t *testing.T, h http.HandlerFunc, path string) *slowWriter {
+	t.Helper()
+	w := &slowWriter{ResponseRecorder: httptest.NewRecorder()}
+	Wrap(h, slog.New(slog.DiscardHandler), nil, false).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+	return w
+}
+
+func TestWriteDeadlineFollowsProgress(t *testing.T) {
+	const size = 5*writeChunk + 1
+	w := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		if n, err := w.Write(make([]byte, size)); n != size || err != nil {
+			t.Error(n, err)
+		}
+		// A stream flushes through the wrapper.
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+		}
+	}, "/api/download")
+	if w.Body.Len() != size || w.widest > writeChunk || len(w.chunks) != 6 || w.set != 8 || !w.Flushed {
+		t.Fatal("one deadline per chunk, one before and one after", w.Body.Len(), w.widest, len(w.chunks), w.set)
+	}
+	for _, until := range w.chunks {
+		if left := time.Until(until); left <= 0 || left > time.Minute {
+			t.Fatal("unbounded write", left)
+		}
+	}
+	own := time.Now().Add(time.Hour)
+	w = serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		if err := http.NewResponseController(w).SetWriteDeadline(own); err != nil {
+			t.Error(err)
+		}
+		if _, err := w.Write([]byte("slow")); err != nil {
+			t.Error(err)
+		}
+	}, "/api/report")
+	if !w.until.Equal(own) {
+		t.Fatal("the route's own deadline was replaced", w.until)
+	}
+}
+
+func TestContentPolicy(t *testing.T) {
+	for path, want := range map[string]string{"/api/x": apiPolicy, "/": appPolicy, "/settings": appPolicy} {
+		if got := serve(t, func(http.ResponseWriter, *http.Request) {}, path).Header().Get("Content-Security-Policy"); got != want {
+			t.Errorf("%s: %q", path, got)
+		}
+	}
+	w := serve(t, func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Content-Security-Policy", "default-src 'self' https://cdn.example") }, "/")
+	if got := w.Header().Values("Content-Security-Policy"); len(got) != 1 || !strings.Contains(got[0], "cdn.example") {
+		t.Error("the product cannot override the policy", got)
+	}
+}
+
+func TestErrorsAreProblems(t *testing.T) {
+	cross := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/x", nil)
+	cross.Header.Set("Sec-Fetch-Site", "cross-site")
+	for want, c := range map[string]struct {
+		h http.Handler
+		r *http.Request
+	}{
+		"cross_origin":          {http.NotFoundHandler(), cross},
+		"internal_server_error": {http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("probe") }), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/x", nil)},
+	} {
+		w := httptest.NewRecorder()
+		Wrap(c.h, slog.New(slog.DiscardHandler), nil, false).ServeHTTP(w, c.r)
+		var body struct {
+			Code   string `json:"code"`
+			Status int    `json:"status"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Code != want || body.Status != w.Code {
+			t.Errorf("%s: %d %s", want, w.Code, w.Body)
+		}
+	}
+}
+
+func TestOriginIsABareOrigin(t *testing.T) {
+	for origin, ok := range map[string]bool{
+		"https://school.example": true, "http://localhost:8080": true,
+		"school.example": false, "https://school.example/": false, "https://school.example/x": false, "https://": false, "https://:80": false,
+		"https://a@school.example": false, "https://school.example?x": false, "https://school.example#x": false, "javascript://x": false, "": false,
+	} {
+		want := ""
+		if ok {
+			want = origin
+		}
+		if got := Origin(WithOrigin(t.Context(), origin)); got != want {
+			t.Errorf("%q: %q", origin, got)
+		}
+	}
+}

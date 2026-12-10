@@ -10,4 +10,4 @@ export type Member = Schemas["MemberInfo"];
 // Same origin: Vite proxies /api in development, the Go server serves both in production.
 export const api = createClient<paths>({ baseUrl: "", credentials: "same-origin" });
 
-export { ApiError, isStatus, unwrap } from "./problem";
+export { ApiError, type ErrorCode, isCode, isStatus, unwrap } from "./problem";

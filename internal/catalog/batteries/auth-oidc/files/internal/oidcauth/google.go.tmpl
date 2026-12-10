@@ -16,7 +16,9 @@ import (
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/platform/env"
+	"example.com/stack/internal/platform/problem"
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/oauth2"
@@ -30,6 +32,8 @@ type Config struct {
 	ClientSecret string
 	PublicURL    string
 }
+
+var errLogin = problem.Define(http.StatusUnauthorized, "auth.oidc_failed", "OIDC login failed")
 
 var routeSlug = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
 
@@ -117,7 +121,7 @@ func (s *Service) RegisterProvider(ctx context.Context, mux *http.ServeMux, c Co
 			_, e := tx.Exec(ctx, "INSERT INTO oidc_flows(binding,state,nonce,verifier) VALUES($1,$2,$3,$4)", binding, state, nonce, pkce)
 			return e
 		}); err != nil {
-			http.Error(w, "login unavailable", http.StatusServiceUnavailable)
+			problem.Write(w, huma.Error503ServiceUnavailable("login unavailable"))
 			return
 		}
 		http.Redirect(w, r, oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(pkce)), http.StatusSeeOther)
@@ -125,7 +129,7 @@ func (s *Service) RegisterProvider(ctx context.Context, mux *http.ServeMux, c Co
 	mux.HandleFunc("GET "+c.Path()+"/callback", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		var nonce, pkce string
-		fail := func() { http.Error(w, "OIDC login failed", http.StatusUnauthorized) }
+		fail := func() { problem.Write(w, errLogin) }
 		if err := s.Pool.QueryRow(ctx, "DELETE FROM oidc_flows WHERE binding=$1 AND state=$2 AND expires>now() RETURNING nonce,verifier", s.Sessions.GetString(ctx, "oidc_binding"), r.URL.Query().Get("state")).Scan(&nonce, &pkce); err != nil {
 			fail()
 			return
@@ -174,6 +178,9 @@ func (s *Service) identity(ctx context.Context, issuer, subject, email string) (
 		e := tx.QueryRow(ctx, "SELECT u.id,u.credential_epoch FROM identities i JOIN users u ON u.id=i.user_id WHERE i.issuer=$1 AND i.subject=$2", issuer, subject).Scan(&uid, &epoch)
 		if !errors.Is(e, pgx.ErrNoRows) {
 			return e
+		}
+		if s.RegistrationClosed {
+			return errors.New("registration is closed")
 		}
 		q := sqlc.New(tx)
 		u, e := q.CreateUser(ctx, email)

@@ -11,6 +11,8 @@ Middleware func(http.Handler) http.Handler
 WorkspaceScope func(tenancy.Service) tenancy.Scope
 HideWorkspaceRoutes bool
 Provision auth.ProvisionFunc
+// ClosedRegistration refuses new accounts that nobody invited.
+ClosedRegistration bool
 // Routes registers product HTTP operations (auth.Get, auth.Post...). It runs
 // with zero registries when `server openapi` writes the contract, so a
 // handler may use r only when called, never while registering.
