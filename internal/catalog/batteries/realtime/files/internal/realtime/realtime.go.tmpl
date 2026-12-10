@@ -1,0 +1,192 @@
+// Package realtime tells every server instance that something changed. A
+// transaction calls Notify with a topic; when it commits, each instance wakes
+// its own subscribers of that topic, which read the new state themselves.
+//
+// The signal carries no data. A slow subscriber therefore gets one wake-up
+// for many changes, and a change missed while the connection was down is
+// recovered by waking everybody after the reconnect.
+//
+// Multi-instance: each instance holds one Postgres connection of its own,
+// outside the pool, that LISTENs. PgBouncer in transaction mode does not
+// support that.
+package realtime
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	channel  = "realtime"
+	maxTopic = 200
+	// An idle connection is probed this often: one that died silently would
+	// otherwise wait forever.
+	probeEvery = 30 * time.Second
+	timeout    = 10 * time.Second
+	minBackoff = 500 * time.Millisecond
+	maxBackoff = 30 * time.Second
+)
+
+// Broadcaster wakes the subscribers on this instance.
+type Broadcaster struct {
+	pool *pgxpool.Pool
+	log  *slog.Logger
+
+	mu     sync.Mutex
+	topics map[string]map[chan struct{}]struct{}
+	closed bool
+}
+
+func New(pool *pgxpool.Pool, log *slog.Logger) *Broadcaster {
+	return &Broadcaster{pool: pool, log: log, topics: map[string]map[chan struct{}]struct{}{}}
+}
+
+// Notify wakes topic's subscribers on every instance once tx commits, and
+// nobody if it rolls back. Name the topic after what changed ("event:"+id).
+// Postgres takes a database-wide lock while a notifying transaction commits,
+// so notify when readers would see a difference, not on every write.
+func Notify(ctx context.Context, tx pgx.Tx, topic string) error {
+	if topic == "" || len(topic) > maxTopic {
+		return errors.New("realtime: a topic has 1 to 200 bytes")
+	}
+	_, err := tx.Exec(ctx, "SELECT pg_notify($1, $2)", channel, topic)
+	return err
+}
+
+// Subscribe receives a signal after topic may have changed, until cancel.
+// Subscribe first and read the state second, then read it again on every
+// signal. The channel closes when the server stops.
+func (b *Broadcaster) Subscribe(topic string) (changes <-chan struct{}, cancel func()) {
+	ch := make(chan struct{}, 1)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		close(ch)
+		return ch, func() {}
+	}
+	if b.topics[topic] == nil {
+		b.topics[topic] = map[chan struct{}]struct{}{}
+	}
+	b.topics[topic][ch] = struct{}{}
+	return ch, func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.topics[topic], ch)
+		if len(b.topics[topic]) == 0 {
+			delete(b.topics, topic)
+		}
+	}
+}
+
+// wake signals one topic. A subscriber that has not taken the previous signal
+// keeps that one.
+func (b *Broadcaster) wake(topic string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	signal(b.topics[topic])
+}
+
+func (b *Broadcaster) wakeAll() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, subs := range b.topics {
+		signal(subs)
+	}
+}
+
+func signal(subs map[chan struct{}]struct{}) {
+	for ch := range subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (b *Broadcaster) close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	for _, subs := range b.topics {
+		for ch := range subs {
+			close(ch)
+		}
+	}
+	b.topics = nil
+}
+
+// Run listens until ctx ends, then closes every subscription. The generated
+// server starts it.
+func (b *Broadcaster) Run(ctx context.Context) {
+	defer b.close()
+	backoff := minBackoff
+	for {
+		connected := time.Now()
+		err := b.listen(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(connected) > maxBackoff {
+			backoff = minBackoff
+		}
+		b.log.WarnContext(ctx, "realtime connection lost; reconnecting", "error", err, "in", backoff.String())
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, maxBackoff)
+	}
+}
+
+// listen forwards notifications until the connection or ctx ends.
+func (b *Broadcaster) listen(ctx context.Context) (err error) {
+	start, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(start, b.pool.Config().ConnConfig)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		err = errors.Join(err, conn.Close(end))
+	}()
+	if _, err := conn.Exec(start, "LISTEN "+channel); err != nil {
+		return err
+	}
+	// Whatever changed while nobody listened.
+	b.wakeAll()
+	for {
+		n, err := wait(ctx, conn)
+		switch {
+		case err == nil:
+			b.wake(n.Payload)
+		case ctx.Err() == nil && pgconn.Timeout(err):
+			if err := probe(ctx, conn); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+	}
+}
+
+func wait(ctx context.Context, conn *pgx.Conn) (*pgconn.Notification, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeEvery)
+	defer cancel()
+	return conn.WaitForNotification(ctx)
+}
+
+func probe(ctx context.Context, conn *pgx.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return conn.Ping(ctx)
+}

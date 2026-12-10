@@ -1,4 +1,7 @@
-# Curation review, 2026-11-30
+# Curation review, 2026-11-30; broadcaster 2026-12-10
+
+Recipe-only until 0.4. A change committed on one instance never reached listeners on another, and the fix (a dedicated LISTEN connection that reconnects and recovers what it missed) is hard to get right and the same in every product, so it ships as tested code. The stream itself stays a recipe: what it sends and who may read it is the product's.
+
 
 ## 7. Realtime — ADOPT · streaming battery
 
