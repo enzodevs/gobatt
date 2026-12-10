@@ -1,0 +1,274 @@
+package password_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/password"
+	"example.com/stack/internal/testdb"
+	"github.com/google/uuid"
+)
+
+var inviteLink = regexp.MustCompile(`https://\S+/account/invite#([0-9a-f]{64})`)
+
+type school struct {
+	*world
+	id    uuid.UUID
+	path  string
+	owner *http.Cookie
+}
+
+func newSchool(t *testing.T) *school {
+	t.Helper()
+	w := newWorld(t)
+	w.accounts.RegistrationClosed = true
+	ws, err := w.accounts.Q.CreateWorkspace(t.Context(), "Escola\nAurora")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &school{world: w, id: ws.ID, path: "/api/workspaces/" + ws.ID.String() + "/invitations"}
+	s.owner = testdb.SignIn(t, w.accounts, s.member(t, "head-"+ws.ID.String()+"@example.test", "owner"))
+	s.queued(t)
+	return s
+}
+
+// member adds a confirmed person with a role; an empty role adds no membership.
+func (s *school) member(t *testing.T, email, role string) sqlc.User {
+	t.Helper()
+	u := s.account(t, email, false)
+	if err := s.accounts.Q.VerifyUser(t.Context(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if role != "" {
+		if err := s.accounts.Q.AddMember(t.Context(), sqlc.AddMemberParams{WorkspaceID: s.id, UserID: u.ID, Role: role}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return u
+}
+
+func (s *school) invite(t *testing.T, as *http.Cookie, email, role string) (int, password.Invitation) {
+	t.Helper()
+	var inv password.Invitation
+	rec := s.post(t, "198.51.100.20", s.path, `{"email":"`+email+`","role":"`+role+`"}`, as)
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &inv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rec.Code, inv
+}
+
+// link invites an address and returns the token its mail carries.
+func (s *school) link(t *testing.T, email string) string {
+	t.Helper()
+	if status, _ := s.invite(t, s.owner, email, "member"); status != http.StatusOK {
+		t.Fatal("invite", status)
+	}
+	mails := s.queued(t)
+	if len(mails) != 1 {
+		t.Fatal("invitation mails", len(mails))
+	}
+	text := s.deliver(t, mails[0])
+	found := inviteLink.FindStringSubmatch(text)
+	if len(found) != 2 || !strings.Contains(text, "To: "+email) || !strings.Contains(text, "Subject: You are invited to Escola Aurora\n") {
+		t.Fatal(text)
+	}
+	return found[1]
+}
+
+func (s *school) accept(t *testing.T, token, pass string, cookies ...*http.Cookie) (int, string) {
+	t.Helper()
+	rec := s.post(t, "198.51.100.21", "/api/auth/invitations/accept", `{"token":"`+token+`"`+pass+`}`, cookies...)
+	if rec.Code == http.StatusOK {
+		return rec.Code, ""
+	}
+	return rec.Code, code(t, rec)
+}
+
+func (s *school) role(t *testing.T, email string) string {
+	t.Helper()
+	var role string
+	if err := pool.QueryRow(t.Context(), "SELECT coalesce((SELECT m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=$1 AND u.email=$2),'')", s.id, email).Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	return role
+}
+
+const choose = `,"password":"a-chosen-password"`
+
+func TestInvitationCreatesAnAccount(t *testing.T) {
+	password.CountHashes(t)
+	s := newSchool(t)
+	if rec := s.post(t, "198.51.100.22", "/api/auth/register", `{"email":"invited@example.test","password":"a-chosen-password"}`); rec.Code != http.StatusForbidden || code(t, rec) != "auth.registration_closed" {
+		t.Fatal("registration is open", rec.Code, rec.Body)
+	}
+	status, first := s.invite(t, s.owner, "Invited@example.test", "member")
+	if status != http.StatusOK || first.Email != "invited@example.test" {
+		t.Fatal(status, first)
+	}
+	status, again := s.invite(t, s.owner, "invited@example.test", "admin")
+	if status != http.StatusOK || again.ID != first.ID || again.Role != "admin" {
+		t.Fatal("re-invitation is not idempotent", status, again)
+	}
+	mails := s.queued(t)
+	if len(mails) != 2 {
+		t.Fatal("each invitation mails", len(mails))
+	}
+	one, two := inviteLink.FindStringSubmatch(s.deliver(t, mails[0])), inviteLink.FindStringSubmatch(s.deliver(t, mails[1]))
+	if len(one) != 2 || len(two) != 2 || one[1] != two[1] {
+		t.Fatal("the first mail's link stopped working")
+	}
+	token := one[1]
+	var digest []byte
+	if err := pool.QueryRow(t.Context(), "SELECT digest FROM workspace_invitations WHERE id=$1", first.ID).Scan(&digest); err != nil {
+		t.Fatal(err)
+	}
+	if want := sha256.Sum256([]byte(token)); !bytes.Equal(digest, want[:]) {
+		t.Fatal("the token is not stored as a digest")
+	}
+	var open password.OpenInvitation
+	rec := s.post(t, "198.51.100.21", "/api/auth/invitations/open", `{"token":"`+token+`"}`)
+	if err := json.Unmarshal(rec.Body.Bytes(), &open); err != nil || open.Account || open.Email != "invited@example.test" || open.Role != "admin" {
+		t.Fatal(rec.Code, rec.Body, err)
+	}
+	if status, reason := s.accept(t, token, ""); status != http.StatusUnprocessableEntity || reason != "invitation.password_required" {
+		t.Fatal(status, reason)
+	}
+	rec = s.post(t, "198.51.100.21", "/api/auth/invitations/accept", `{"token":"`+token+`"`+choose+`}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"verified":true`) || rec.Header().Get("Set-Cookie") == "" {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if got := s.role(t, "invited@example.test"); got != "admin" {
+		t.Fatal("role", got)
+	}
+	if got := s.login(t, "198.51.100.21", "invited@example.test", "a-chosen-password"); got != http.StatusOK {
+		t.Fatal("login", got)
+	}
+	if status, reason := s.accept(t, token, choose); status != http.StatusBadRequest || reason != "auth.invalid_link" {
+		t.Fatal("the link worked twice", status, reason)
+	}
+}
+
+func TestInvitationJoinsAnAccount(t *testing.T) {
+	password.CountHashes(t)
+	s := newSchool(t)
+	person, other := s.member(t, "person@example.test", ""), s.member(t, "other@example.test", "")
+	token := s.link(t, person.Email)
+	if status, reason := s.accept(t, token, choose); status != http.StatusUnauthorized || reason != "invitation.sign_in_required" {
+		t.Fatal("the link alone entered an account", status, reason)
+	}
+	if status, reason := s.accept(t, token, "", testdb.SignIn(t, s.accounts, other)); status != http.StatusForbidden || reason != "invitation.other_account" {
+		t.Fatal("another account took the invitation", status, reason)
+	}
+	if status, reason := s.accept(t, token, "", testdb.SignIn(t, s.accounts, person)); status != http.StatusOK {
+		t.Fatal(status, reason)
+	}
+	if got := s.role(t, person.Email); got != "member" {
+		t.Fatal("role", got)
+	}
+	if status, _ := s.invite(t, s.owner, person.Email, "member"); status != http.StatusConflict {
+		t.Fatal("invited a member", status)
+	}
+	// Whoever registered the address without confirming it does not keep it.
+	squatted := s.account(t, "squatted@example.test", true)
+	if status, reason := s.accept(t, s.link(t, squatted.Email), choose); status != http.StatusOK {
+		t.Fatal(status, reason)
+	}
+	if old, chosen := s.login(t, "198.51.100.21", squatted.Email, secret), s.login(t, "198.51.100.21", squatted.Email, "a-chosen-password"); old != http.StatusUnauthorized || chosen != http.StatusOK {
+		t.Fatal("pending password", old, chosen)
+	}
+}
+
+func TestInvitationEnds(t *testing.T) {
+	password.CountHashes(t)
+	s, foreign := newSchool(t), newSchool(t)
+	token := s.link(t, "gone@example.test")
+	rec := s.post(t, "198.51.100.20", "GET "+s.path, "", s.owner)
+	var list []password.Invitation
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list) != 1 {
+		t.Fatal(rec.Code, rec.Body, err)
+	}
+	if rec := s.post(t, "198.51.100.20", "DELETE "+foreign.path+"/"+list[0].ID.String(), "", foreign.owner); rec.Code != http.StatusNotFound {
+		t.Fatal("another workspace revoked it", rec.Code)
+	}
+	if rec := s.post(t, "198.51.100.20", "DELETE "+s.path+"/"+list[0].ID.String(), "", s.owner); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if status, reason := s.accept(t, token, choose); status != http.StatusBadRequest || reason != "auth.invalid_link" {
+		t.Fatal("revoked link", status, reason)
+	}
+	expired := s.link(t, "late@example.test")
+	if _, err := pool.Exec(t.Context(), "UPDATE workspace_invitations SET expires_at=now() WHERE workspace_id=$1", s.id); err != nil {
+		t.Fatal(err)
+	}
+	if status, reason := s.accept(t, expired, choose); status != http.StatusBadRequest || reason != "auth.invalid_link" {
+		t.Fatal("expired link", status, reason)
+	}
+	if s.role(t, "gone@example.test") != "" || s.role(t, "late@example.test") != "" {
+		t.Fatal("a dead link made a member")
+	}
+	// A revoked invitation still waiting in the queue mails nothing.
+	_, inv := s.invite(t, s.owner, "unsent@example.test", "member")
+	if rec := s.post(t, "198.51.100.20", "DELETE "+s.path+"/"+inv.ID.String(), "", s.owner); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	for _, a := range s.queued(t) {
+		if text := s.deliver(t, a); text != "" {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestInvitationPermissions(t *testing.T) {
+	password.CountHashes(t)
+	s, foreign := newSchool(t), newSchool(t)
+	admin := testdb.SignIn(t, s.accounts, s.member(t, "admin@example.test", "admin"))
+	member := testdb.SignIn(t, s.accounts, s.member(t, "member@example.test", "member"))
+	fresh := s.account(t, "fresh@example.test", false)
+	if err := s.accounts.Q.AddMember(t.Context(), sqlc.AddMemberParams{WorkspaceID: s.id, UserID: fresh.ID, Role: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := s.invite(t, s.owner, "chief@example.test", "owner"); status != http.StatusOK {
+		t.Fatal("an owner may invite an owner", status)
+	}
+	for _, c := range []struct {
+		name   string
+		as     *http.Cookie
+		email  string
+		role   string
+		status int
+	}{
+		{"stranger", foreign.owner, "a@example.test", "member", http.StatusNotFound},
+		{"member", member, "a@example.test", "member", http.StatusForbidden},
+		{"admin promoting", admin, "a@example.test", "admin", http.StatusForbidden},
+		{"admin changing an owner's invitation", admin, "chief@example.test", "member", http.StatusForbidden},
+		{"unconfirmed owner", testdb.SignIn(t, s.accounts, fresh), "a@example.test", "member", http.StatusForbidden},
+		{"admin", admin, "a@example.test", "member", http.StatusOK},
+	} {
+		if status, _ := s.invite(t, c.as, c.email, c.role); status != c.status {
+			t.Errorf("%s: %d, want %d", c.name, status, c.status)
+		}
+	}
+	if rec := s.post(t, "198.51.100.20", "GET "+s.path, "", member); rec.Code != http.StatusForbidden || code(t, rec) != "workspace.managers_only" {
+		t.Error("a member listed invitations", rec.Code)
+	}
+	if rec := s.post(t, "198.51.100.20", s.path, `{"email":"a@example.test","role":"member"}`); rec.Code != http.StatusUnauthorized {
+		t.Error("anonymous", rec.Code)
+	}
+	// One mailbox receives a bounded number of invitations a day.
+	var last int
+	for range 5 {
+		last, _ = s.invite(t, s.owner, "a@example.test", "member")
+	}
+	if last != http.StatusTooManyRequests {
+		t.Error("invitations flood a mailbox", last)
+	}
+	s.queued(t)
+}

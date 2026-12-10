@@ -1,1 +1,2 @@
 AccountEmail password.EmailRenderer
+InvitationEmail password.InvitationRenderer

@@ -1,0 +1,310 @@
+package password
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/ratelimit"
+	"example.com/stack/internal/tenancy"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+type (
+	Invitation struct {
+		ID      uuid.UUID    `json:"id"`
+		Email   string       `json:"email"`
+		Role    tenancy.Role `json:"role" enum:"owner,admin,member"`
+		Expires time.Time    `json:"expires"`
+	}
+	invitationOut  struct{ Body Invitation }
+	invitationList struct {
+		Body []Invitation `nullable:"false"`
+	}
+	inviteIn struct {
+		auth.SessionOnly
+		Body struct {
+			Email string       `json:"email" format:"email" maxLength:"254"`
+			Role  tenancy.Role `json:"role" enum:"owner,admin,member"`
+		}
+	}
+	invitationIn struct {
+		auth.SessionOnly
+		ID uuid.UUID `path:"invitation"`
+	}
+	// OpenInvitation is what the holder of a link sees before accepting.
+	OpenInvitation struct {
+		Workspace string       `json:"workspace"`
+		Email     string       `json:"email"`
+		Role      tenancy.Role `json:"role" enum:"owner,admin,member"`
+		Account   bool         `json:"account" doc:"The address has an account: sign in to accept. Otherwise choose a password"`
+	}
+	acceptIn struct {
+		auth.Public
+		Body struct {
+			Token    string `json:"token" maxLength:"128"`
+			Password string `json:"password,omitempty" minLength:"12" maxLength:"1024" doc:"Only when the address has no account yet"`
+		}
+	}
+)
+
+// Invitations one person may send, and mails one address may receive.
+const inviteLimit, inviteMailLimit = 300, 5
+
+// mayInvite follows the member rules: owners manage every role, admins manage
+// ordinary members.
+func mayInvite(m tenancy.Membership, role tenancy.Role) error {
+	switch {
+	case !m.Role.Manages():
+		return tenancy.ErrManagersOnly
+	case m.Role == tenancy.Admin && role != tenancy.Member:
+		return errInvitationRole
+	}
+	return nil
+}
+
+func inviteError(err error) error {
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return status
+	}
+	return huma.Error500InternalServerError("invitations unavailable")
+}
+
+// invite adds or renews the invitation of one address. Asking again mails the
+// same link again, with the new role and a new week to accept.
+func (s *Service) invite(ctx context.Context, m tenancy.Membership, email string, role tenancy.Role) (sqlc.WorkspaceInvitation, error) {
+	var inv sqlc.WorkspaceInvitation
+	if err := mayInvite(m, role); err != nil {
+		return inv, err
+	}
+	// Anyone can register; only a real mailbox may make this server write to others.
+	if !m.User.VerifiedAt.Valid {
+		return inv, errUnverified
+	}
+	if err := s.allow(ctx, limit{"invite:" + m.User.ID.String(), inviteLimit, time.Hour}); err != nil {
+		return inv, err
+	}
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := s.Q.WithTx(tx)
+		member, err := q.MemberEmail(ctx, sqlc.MemberEmailParams{WorkspaceID: m.Workspace.ID, Email: email})
+		if err != nil {
+			return err
+		}
+		if member {
+			return errAlreadyMember
+		}
+		if err := q.PruneInvitations(ctx, m.Workspace.ID); err != nil {
+			return err
+		}
+		pending, err := q.InvitationTo(ctx, sqlc.InvitationToParams{WorkspaceID: m.Workspace.ID, Email: email})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if err := mayInvite(m, tenancy.Role(pending)); err != nil {
+				return err
+			}
+		}
+		if ok, err := ratelimit.AllowIn(ctx, tx, "invite-mail:"+email, inviteMailLimit, 24*time.Hour); err != nil {
+			return err
+		} else if !ok {
+			return errTooMany.With("this address was invited too often today")
+		}
+		if inv, err = q.SaveInvitation(ctx, sqlc.SaveInvitationParams{WorkspaceID: m.Workspace.ID, Email: email, Role: string(role)}); err != nil {
+			return err
+		}
+		return s.enqueueEmail(ctx, tx, EmailArgs{Invitation: inv.ID})
+	})
+	if err != nil {
+		return inv, inviteError(err)
+	}
+	return inv, nil
+}
+
+func (s *Service) revoke(ctx context.Context, m tenancy.Membership, id uuid.UUID) error {
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := s.Q.WithTx(tx)
+		if !m.Role.Manages() {
+			return tenancy.ErrManagersOnly
+		}
+		role, err := q.InvitationRole(ctx, sqlc.InvitationRoleParams{WorkspaceID: m.Workspace.ID, ID: id})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errInvitationNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := mayInvite(m, tenancy.Role(role)); err != nil {
+			return err
+		}
+		return q.RevokeInvitation(ctx, sqlc.RevokeInvitationParams{WorkspaceID: m.Workspace.ID, ID: id})
+	})
+	if err != nil {
+		return inviteError(err)
+	}
+	return nil
+}
+
+func (s *Service) openInvitation(ctx context.Context, token string) (sqlc.OpenInvitationRow, error) {
+	inv, err := s.Q.OpenInvitation(ctx, tokenDigest(token))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return inv, errLink
+	}
+	if err != nil {
+		return inv, huma.Error500InternalServerError("invitations unavailable")
+	}
+	return inv, nil
+}
+
+// accept joins the workspace. The mailed link proves the address, so a new
+// account starts confirmed and signed in; an existing account must be signed
+// in, because the link alone is no login. options.Provision does not run: the
+// invitation says which workspace the person belongs to.
+func (s *Service) accept(ctx context.Context, in *acceptIn) (*auth.AccountOut, error) {
+	inv, err := s.openInvitation(ctx, in.Body.Token)
+	if err != nil {
+		return nil, err
+	}
+	encoded := ""
+	if inv.Account.Valid {
+		u, err := s.User(ctx)
+		if err != nil {
+			return nil, errInvitationSignIn
+		}
+		if u.ID != uuid.UUID(inv.Account.Bytes) {
+			return nil, errInvitationAccount
+		}
+	} else {
+		if in.Body.Password == "" {
+			return nil, errPasswordRequired
+		}
+		release, err := takeHashSlot()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if encoded, err = Encode(in.Body.Password); err != nil {
+			return nil, errPassword
+		}
+	}
+	var u sqlc.User
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := s.Q.WithTx(tx)
+		joined, err := q.ConsumeInvitation(ctx, sqlc.ConsumeInvitationParams{ID: inv.ID, Digest: tokenDigest(in.Body.Token)})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errLink
+		}
+		if err != nil {
+			return err
+		}
+		id := uuid.UUID(inv.Account.Bytes)
+		if encoded != "" {
+			if id, err = claim(ctx, q, inv.Email); err != nil {
+				return err
+			}
+			if err := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: id, Encoded: encoded}); err != nil {
+				return err
+			}
+		}
+		if err := q.VerifyUser(ctx, id); err != nil {
+			return err
+		}
+		if err := q.SetPending(ctx, sqlc.SetPendingParams{UserID: id, Pending: false}); err != nil {
+			return err
+		}
+		if err := q.JoinWorkspace(ctx, sqlc.JoinWorkspaceParams{WorkspaceID: joined.WorkspaceID, UserID: id, Role: joined.Role}); err != nil {
+			return err
+		}
+		u, err = q.GetUser(ctx, id)
+		return err
+	})
+	if err != nil {
+		return nil, inviteError(err)
+	}
+	if encoded != "" {
+		if err := s.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
+			return nil, err
+		}
+		s.welcome(ctx, u.ID, u.Email)
+	}
+	out := new(auth.AccountOut)
+	out.Body.ID, out.Body.Email, out.Body.Verified = u.ID, u.Email, u.VerifiedAt.Valid
+	return out, nil
+}
+
+// claim creates the account of an invited address, or takes over one that was
+// registered but never confirmed.
+func claim(ctx context.Context, q *sqlc.Queries, email string) (uuid.UUID, error) {
+	u, err := q.RegisterUser(ctx, email)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return u.ID, err
+	}
+	account, err := q.LockAccount(ctx, email)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if !account.Pending {
+		return uuid.Nil, errInvitationSignIn // registered meanwhile
+	}
+	return account.ID, q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: account.ID, Purpose: "verify"})
+}
+
+// RegisterInvitations adds the routes managers use inside a workspace, and the
+// two public ones behind the mailed link. The token travels in the body, never
+// in a URL that logs keep.
+func (s *Service) RegisterInvitations(api huma.API, scope tenancy.Scope) {
+	routes, path := scope.Routes(api), scope.Path("/invitations")
+	auth.Post(routes, s.Service, path, func(ctx context.Context, in *inviteIn) (*invitationOut, error) {
+		m, err := scope.Member(ctx, uuid.Nil)
+		if err != nil {
+			return nil, err
+		}
+		inv, err := s.invite(ctx, m, strings.ToLower(strings.TrimSpace(in.Body.Email)), in.Body.Role)
+		if err != nil {
+			return nil, err
+		}
+		return &invitationOut{invitation(inv)}, nil
+	})
+	auth.Get(routes, s.Service, path, func(ctx context.Context, _ *auth.SessionOnly) (*invitationList, error) {
+		m, err := scope.Member(ctx, uuid.Nil)
+		if err != nil {
+			return nil, err
+		}
+		if !m.Role.Manages() {
+			return nil, tenancy.ErrManagersOnly
+		}
+		rows, err := s.Q.ListInvitations(ctx, m.Workspace.ID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("invitations unavailable")
+		}
+		list := make([]Invitation, 0, len(rows))
+		for _, row := range rows {
+			list = append(list, invitation(row))
+		}
+		return &invitationList{list}, nil
+	})
+	auth.Delete(routes, s.Service, path+"/{invitation}", func(ctx context.Context, in *invitationIn) (*struct{}, error) {
+		m, err := scope.Member(ctx, uuid.Nil)
+		if err != nil {
+			return nil, err
+		}
+		return new(struct{}), s.revoke(ctx, m, in.ID)
+	})
+	auth.Post(api, s.Service, "/api/auth/invitations/open", func(ctx context.Context, in *TokenRequest) (*struct{ Body OpenInvitation }, error) {
+		inv, err := s.openInvitation(ctx, in.Body.Token)
+		if err != nil {
+			return nil, err
+		}
+		return &struct{ Body OpenInvitation }{OpenInvitation{Workspace: inv.Workspace, Email: inv.Email, Role: tenancy.Role(inv.Role), Account: inv.Account.Valid}}, nil
+	})
+	auth.Post(api, s.Service, "/api/auth/invitations/accept", s.accept)
+}
+
+func invitation(row sqlc.WorkspaceInvitation) Invitation {
+	return Invitation{ID: row.ID, Email: row.Email, Role: tenancy.Role(row.Role), Expires: row.ExpiresAt.Time}
+}
