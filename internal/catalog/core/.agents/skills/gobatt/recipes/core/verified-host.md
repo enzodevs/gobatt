@@ -6,7 +6,7 @@ Use the same normalizer for registration and requests: accept DNS hostnames in A
 
 Resolve once into request context. Before login, expose only a dedicated public projection (e.g. display name and public logo); no membership list, settings or private assets. Fail closed on unknown/inactive domains. For private routes, use `tenancy.Scope.Select` to return the registered workspace; if requested path UUID is nonzero and disagrees, return 404, even for a dual member. Call Scope.Member afterward through the normal route flow: selection is not authorization. Scope every resource query. Never route payment webhooks by browser host.
 
-Wire the mux in `configure`, not Huma middleware in `Routes`. `lookupVerified` is product-owned: normalize and query using `r.Queries` saved in `registerApp`, before serving. Return uuid.Nil on refusal; public tenant handlers must refuse that value too.
+Wire the mux in `configure`, not Huma middleware in `Routes`. `lookupVerified` is product-owned: normalize and query using `r.Queries` saved in `o.Start`, before serving. Return uuid.Nil on refusal; public tenant handlers must refuse that value too.
 
 ```go
 type hostKey struct{} // product-private context key

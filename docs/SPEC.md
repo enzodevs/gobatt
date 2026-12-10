@@ -150,7 +150,7 @@ batteries/<name>/
   probes/        # gobatt's own acceptance: plant a defect, require the gate to fail
   recipes/       # agent docs to EXTEND the battery (≤ 60 lines each)
 ```
-The composition root creates `cmd/server/app.go` once. It belongs to the adopter. Add, remove and upgrade preserve an existing copy. Put product dependency choices in `configure` and worker or AI registrations in `registerApp`. The generated registries expose the core pool, sqlc queries, logger, auth service, configured workspace access and HTTP mux, plus the registries of installed batteries.
+The composition root creates `cmd/server/app.go` once. It belongs to the adopter. Add, remove and upgrade preserve an existing copy. Put product dependency choices in `configure`, which runs before the batteries exist; its `options.Start` runs after they do, with the registries and a context that ends at shutdown, so one product value built in `configure` serves routes, battery handlers and jobs. `registerApp` is the older hook for registrations that share nothing with `configure`. The generated registries expose the core pool, sqlc queries, logger, auth service, configured workspace access and HTTP mux, plus the registries of installed batteries.
 
 Guarantees live in shipped code + shipped tests. Example `chat`: a failed tool settles the turn
 with `output-error`; stored parts reproduce the live UI after reload — verified in Go against

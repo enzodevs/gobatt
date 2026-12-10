@@ -1,6 +1,6 @@
 # Decide who may act on a product record
 
-Put typed predicates such as CanReleaseReview(actor, assignment, review) in `internal/<product>/policy.go`. Core owner/admin/member govern workspace administration, not product roles. Load reviewer assignments, ownership and publication state from trusted workspace-qualified rows, never a request body.
+Put typed predicates such as CanReleaseReview(actor, assignment, review) in `internal/<product>/policy.go`. Core owner/admin/member govern workspace administration, not product roles; [product-roles](product-roles.md) is a skeleton for those. Load reviewer assignments, ownership and publication state from trusted workspace-qualified rows, never a request body.
 
 Use `tenancy.Scope.Member(ctx, requested)` for live membership and token workspace binding. For token-capable routes, implement the input's Authorize with `return s.Scope(ctx, "reviews:release")` on `auth.Session`; register that name with accounts.AllowScopes at startup. This caps token authority; it doesn't grant the user the action. Otherwise keep the route session-only.
 

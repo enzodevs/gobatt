@@ -68,14 +68,15 @@ The default includes password auth, transactional mail and durable jobs on DBOS.
 | --- | --- | --- |
 | Code · identity and infrastructure | ADOPT | `auth-password`, `auth-oidc`, `jobs`, `mail`, `blobs` |
 | Code · models and documents | ADOPT | `ai`, `extract`, `vector`, `retrieval` |
-| Code · external events | ADOPT | `payments`, `webhooks` |
-| Recipe only | ADOPT | `cache`, `chat`, `deploy`, `flags`, `geo`, `http-client`, `i18n`, `images`, `mcp`, `money`, `otel`, `pdf`, `quota`, `realtime`, `search`, `xlsx` |
+| Code · events | ADOPT | `payments`, `webhooks`, `realtime` |
+| Recipe only | ADOPT | `cache`, `chat`, `deploy`, `flags`, `geo`, `http-client`, `i18n`, `images`, `mcp`, `money`, `otel`, `pdf`, `quota`, `search`, `xlsx` |
 | Recipe only | TRIAL | `sentry`, `test-plus` |
 | On hold | HOLD | `search-bm25` |
 
 - `ai`: Genkit provider config, a fake model, workspace-scoped tools and a streaming agent endpoint (`POST /api/agent`, AI SDK `useChat` body).
 - `retrieval`: one `Retrieve` gateway over Postgres with full-text, vector and hybrid strategies, each also a model tool. It requires `ai`; full-text search uses plain Postgres, and the optional `vector` battery enables vector and hybrid search; `extract` (Apache Tika) turns uploads into text with citation spans.
-- `jobs`: DBOS Transact in your Postgres. Jobs enqueue inside your transaction; durable workflows, approvals and schedules are its `workflow` recipe.
+- `realtime`: a change committed on one instance wakes open streams on all of them, over Postgres `LISTEN/NOTIFY`.
+- `jobs`: DBOS Transact in your Postgres. Jobs enqueue inside your transaction; recurring work is one `jobs.Schedule` call; durable workflows and approvals are its `workflow` recipe.
 
 Every code battery states how it behaves with several server instances. Run `gobatt show <battery>` for that, plus the exact files, recipes and pinned dependencies.
 
@@ -88,11 +89,11 @@ Every code battery states how it behaves with several server instances. Run `gob
 | Exhaustive enum matches | `gochecksumtype` checks sealed-interface type switches and `exhaustive` checks enum switches. | This applies to types and switches the analyzers recognize. |
 | Ownership, borrowing and data-race freedom in safe Rust | `go test -race` observes concurrent execution. Resource linters catch selected unclosed HTTP bodies and SQL rows. | Go has no compile-time ownership or race check. Unexecuted paths can still race. |
 
-A route registered without an authorization decision does not compile, and direct `huma` route registration fails lint. The full **14-step gate** also starts Compose, regenerates contracts to detect drift, checks build inclusion and formatting, audits lint suppressions, enforces coverage floors, runs required HTTP/SSE cases and calls govulncheck. It verifies trusted scripts and config before execution. [Gate steps](internal/catalog/core/scripts/gate-check.sh) · [Lint policy](.golangci.yml)
+A route registered without an authorization decision does not compile, and direct `huma` route registration fails lint. The full **14-step gate** also starts Compose, regenerates contracts to detect drift, checks build inclusion and formatting, audits lint suppressions, enforces coverage floors, runs an API smoke test (HTTP requests to a local server, no browser) and calls govulncheck. It verifies trusted scripts and config before execution. [Gate steps](internal/catalog/core/scripts/gate-check.sh) · [Lint policy](.golangci.yml)
 
 ## 🧩 How it stays yours
 
-Wire handlers, jobs and tools in `cmd/server/app.go`, registering routes with `auth.Get`/`Post`/… and an input that embeds `auth.Public`, `auth.SignedIn` or `auth.SessionOnly` or implements `Authorize`. Put domain code in `internal/<product>/`. Put product queries in `internal/db/queries/app/` and Goose migrations in `internal/db/migrations/app/`, with sequential IDs starting at 1000000. The generated skill and its battery recipes describe the available hooks. [Registration hook](internal/catalog/core/cmd/server/app.go.tmpl) · [Agent guidance](internal/catalog/core/AGENTS.md)
+Wire handlers, jobs and tools in `cmd/server/app.go`: `configure` builds your service once, `options.Start` completes it with the running batteries and a context that ends at shutdown. Register routes with `auth.Get`/`Post`/… and an input that embeds `auth.Public`, `auth.SignedIn` or `auth.SessionOnly` or implements `Authorize`. Put domain code in `internal/<product>/`. Put product queries in `internal/db/queries/app/` and Goose migrations in `internal/db/migrations/app/`, with sequential IDs starting at 1000000. The generated skill and its battery recipes describe the available hooks. [Registration hook](internal/catalog/core/cmd/server/app.go.tmpl) · [Agent guidance](internal/catalog/core/AGENTS.md)
 
 `gobatt.toml` records the installed batteries and lockset. `upgrade` performs a three-way merge using the pristine scaffold, your working version and the new template. Resolve conflicts and continue, or abort. `doctor` identifies local scaffold edits and dependency drift. Removing a battery retains its migrations and data. A minor release may break generated projects: gobatt 0.2 refuses projects generated by 0.1.x, which keep the 0.1 binary.
 
@@ -102,7 +103,7 @@ Wire handlers, jobs and tools in `cmd/server/app.go`, registering routes with `a
 | --- | --- |
 | `new DIR --module PATH [--with ai,retrieval]` | Create a gated project in a new or empty directory. |
 | `list` · `show NAME` | Browse the catalog, then inspect one entry’s pins, files, recipes and curation. |
-| `add NAME` · `remove NAME` | Change batteries in a clean project. `remove --drop-data NAME` writes a down migration for review. |
+| `add NAME` · `remove NAME` | Change batteries in a clean project and commit the result. `remove --drop-data NAME` writes a down migration for review. |
 | `check` · `doctor` | Run the verified gate, or inspect compatibility, local modifications, dependency drift and called vulnerabilities. |
 | `upgrade --check` · `upgrade` | Preview or merge the bundled lockset. Resolve with `--continue` or roll back with `--abort`. |
 | `prefetch [--core-only] [--with ai,retrieval]` | Warm Go, image, Node and vulnerability caches for one selection before setting `GOBATT_OFFLINE=1`. Without flags it uses the current project’s batteries. |

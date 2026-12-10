@@ -35,7 +35,7 @@ func TestProductRegistries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, field, value string }{{"mail", "Mail", "mailer"}, {"blobs", "Bucket", "bucket"}, {"signed-links", "SignedLinks", "ring"}} {
+	for _, tc := range []struct{ name, field, value string }{{"mail", "Mail", "mailer"}, {"blobs", "Bucket", "bucket"}, {"signed-links", "SignedLinks", "ring"}, {"realtime", "Realtime", "realtimeService"}} {
 		order, err := Resolve(entries, []string{tc.name})
 		if err != nil {
 			t.Fatal(err)
@@ -188,7 +188,7 @@ func TestCoreProductRecipes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"console", "dev-data", "pagination", "product-policy", "secrets", "verified-host"} {
+	for _, name := range []string{"bulk-sql", "console", "dev-data", "pagination", "product-policy", "product-roles", "secrets", "verified-host"} {
 		p := ".agents/skills/gobatt/recipes/core/" + name + ".md"
 		_, checks, ok := strings.Cut(string(files[p]), "\n## Verification\n")
 		if !ok || strings.TrimSpace(checks) == "" || strings.Contains(checks, "\n## ") {
