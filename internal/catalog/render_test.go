@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -263,5 +264,39 @@ func TestInstallationVectorWidth(t *testing.T) {
 	}
 	if _, err := RenderWidth("example.test/portal", "portal", Current, order, 4001); err == nil {
 		t.Fatal("invalid HNSW halfvec width")
+	}
+}
+
+// The password battery mails links to /account/<purpose>: with the web battery
+// each has a public page, and without passwords none is installed.
+func TestMailedLinksHavePages(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	render := func(names ...string) map[string][]byte {
+		order, err := Resolve(entries, names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := Render("example.test/app", "app", Current, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
+	}
+	alone, both := render("web"), render("web", "auth-password")
+	for _, purpose := range []string{"verify", "reset"} {
+		p := "web/src/routes/account." + purpose + ".tsx"
+		if !bytes.Contains(both["internal/password/tokens.go"], []byte(strconv.Quote(purpose))) {
+			t.Errorf("no mail is sent for %s: remove its page", purpose)
+		}
+		want := `createFileRoute("/account/` + purpose + `")({ staticData: { public: true }`
+		if !bytes.Contains(both[p], []byte(want)) {
+			t.Errorf("%s is not a public page", p)
+		}
+		if alone[p] != nil {
+			t.Errorf("%s installed without auth-password", p)
+		}
 	}
 }

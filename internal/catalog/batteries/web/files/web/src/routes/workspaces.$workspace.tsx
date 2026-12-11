@@ -1,7 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ErrorState, Loading, Notice } from "../components";
+import { linkStyle } from "../controls";
 import { isStatus } from "../lib/api";
 import { useAccount, useMembers, useWorkspace } from "../lib/session";
+import { usePageTitle } from "../lib/title";
 
 export const Route = createFileRoute("/workspaces/$workspace")({ component: WorkspacePage });
 
@@ -9,13 +11,14 @@ function WorkspacePage() {
   const account = useAccount();
   const id = Route.useParams().workspace;
   const workspace = useWorkspace(account.id, id);
+  usePageTitle(workspace.data?.name ?? "Workspace");
 
   if (workspace.isPending) return <Loading label="Loading workspace" />;
   if (isStatus(workspace.error, 404, 422))
     return (
       <Notice title="Workspace not found">
         It does not exist or you are not a member.{" "}
-        <Link to="/" className="font-medium text-accent underline underline-offset-4">
+        <Link to="/" className={linkStyle}>
           Your workspaces
         </Link>
       </Notice>
@@ -23,10 +26,10 @@ function WorkspacePage() {
   if (workspace.isError) return <ErrorState error={workspace.error} retry={() => void workspace.refetch()} />;
   return (
     <section aria-labelledby="workspace">
-      <Link to="/" className="text-sm text-muted hover:text-ink">
+      <Link to="/" className="inline-flex min-h-11 items-center text-sm text-muted hover:text-ink">
         ← Workspaces
       </Link>
-      <h1 id="workspace" className="mt-2 truncate text-2xl font-semibold tracking-tight">
+      <h1 id="workspace" className="truncate text-2xl font-semibold tracking-tight">
         {workspace.data.name}
       </h1>
       <Members account={account.id} workspace={id} />
