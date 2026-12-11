@@ -10,7 +10,7 @@ import (
 
 func TestProductRecipes(t *testing.T) {
 	for p, wants := range map[string][]string{
-		"batteries/web/recipes/pages.md":                      {"HideWorkspaceRoutes", "retarget both", "positive"},
+		"batteries/web/recipes/pages.md":                      {"HideWorkspaceRoutes", "retarget both", "positive", "craft.md", "staticData"},
 		"core/.agents/skills/gobatt/recipes/core/dev-data.md": {"internal/testkit", "its own passing test"},
 		"batteries/signed-links/recipes/download-links.md":    {"huma.Resolver", "ctx.URL().RawQuery", "huma.ErrorWithHeaders"},
 	} {
