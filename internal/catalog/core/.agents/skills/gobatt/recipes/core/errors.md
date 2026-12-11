@@ -10,7 +10,7 @@ return nil, errSoldOut.With("row 7 is gone")   // same code, other detail
 problem.Write(w, errSoldOut)                   // in a raw handler, instead of http.Error
 ```
 
-Lint refuses `http.Error` outside tests: it answers plain text, with no code. A handler that serves pages or files to people may keep it with `//nolint:forbidigo // <reason>`.
+Lint refuses `http.Error` outside `_test.go` files: it answers plain text, with no code. A handler that serves pages or files to people, or a test double in an ordinary file, may keep it with `//nolint:forbidigo // <reason>`.
 
 Name codes `<resource>.<reason>`. A code is API: never rename one, and never call `Define` while serving. `detail` is for people and may change.
 

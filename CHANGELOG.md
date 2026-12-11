@@ -2,10 +2,10 @@
 
 ## 0.5.1
 
-Fixes from deploying a public demonstration (Bilhete) and writing account mail for several hosts (Corrige). One breaking change, in lint. No migration.
+Fixes from deploying a public demonstration of one product and writing account mail for several hosts in another. One breaking change, in lint. No migration.
 
 **Action required**
-- **Breaking:** lint refuses `http.Error` outside tests: it answers plain text without a `code`. Answer with `problem.Write`, or add `//nolint:forbidigo // <reason>` where the handler serves pages or files to people. Until then the upgrade waits for `gobatt upgrade --continue`.
+- **Breaking:** lint refuses `http.Error` outside `_test.go` files: it answers plain text without a `code`. Answer with `problem.Write`, or add `//nolint:forbidigo // <reason>` where the handler serves pages or files to people, or is a test double kept in an ordinary file. Until then the upgrade waits for `gobatt upgrade --continue`.
 - Projects without `web` had no `.dockerignore`, so `docker build` sent `.env` to the builder. If you used a remote or shared builder, or pushed a build cache, change the secrets in that `.env`.
 - If you wrote your own `.dockerignore`, the upgrade keeps it: check that it lists `**/.env`, `.env.*`, `**/.var` and `.git`.
 - Request logs now hold the client's network address, which is personal data: check how long you keep logs and what your privacy notice says.
