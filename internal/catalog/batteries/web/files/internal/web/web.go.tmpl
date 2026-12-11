@@ -60,7 +60,7 @@ func Handler(fsys fs.FS) http.Handler {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed) //nolint:forbidigo // a page, not an API answer
 			return
 		}
 		if name == "" {
@@ -77,7 +77,7 @@ func Handler(fsys fs.FS) http.Handler {
 		if serve(w, r, fsys, "index.html") {
 			return
 		}
-		http.Error(w, "app unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "app unavailable", http.StatusServiceUnavailable) //nolint:forbidigo // a page, not an API answer
 	})
 }
 

@@ -74,6 +74,9 @@ linters:
         - pattern: ^huma\.(Get|Post|Put|Patch|Delete|Register)$
           pkg: ^github\.com/danielgtaylor/huma/v2$
           msg: register routes with auth.Get/Post/Put/Patch/Delete/Register so the input type declares its authorization (auth.Public, auth.SignedIn, auth.SessionOnly or an Authorize method)
+        - pattern: ^http\.Error$
+          pkg: ^net/http$
+          msg: answer with problem.Write so the client gets a stable code (recipe core/errors); a handler that serves pages or files to people may use //nolint:forbidigo // reason
     revive:
       rules:
         - name: deep-exit
