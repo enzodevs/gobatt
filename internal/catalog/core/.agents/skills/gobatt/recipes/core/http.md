@@ -12,6 +12,8 @@ A directive named twice counts once, the first time: to allow remote images, rew
 
 **Slow clients.** A client has 30 seconds to take each 64 KB of a response, so streams and large downloads last as long as they keep moving and a stalled client is dropped. Do not set `http.Server.WriteTimeout`: it would cut them off. A route that needs another limit calls `http.NewResponseController(w).SetWriteDeadline(t)`; from then on that deadline is its own to renew.
 
+**Client address.** Each `request` log line names the `client` that rate limits count, so a wrong `TRUSTED_PROXIES` shows there: one private address for every visitor. It is personal data: keep logs only as long as you need them.
+
 **Text.** The route helpers refuse NUL and invalid UTF-8 in any input with 422 `invalid_text`, because Postgres cannot store them. `[]byte` inputs pass unchecked. A raw handler that stores text checks for itself.
 
 ## Verification

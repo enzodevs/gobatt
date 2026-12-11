@@ -65,15 +65,20 @@ func (p Proxies) trusts(addr netip.Addr) bool {
 	return false
 }
 
-// client is the address the request came from. Forwarded addresses count only
-// when the connection itself comes from a trusted proxy, and then the client
-// is the last hop that is not one: anything further left is the sender's claim.
-func (p Proxies) client(r *http.Request) netip.Addr {
+// remote is the address at the other end of the connection.
+func remote(r *http.Request) netip.Addr {
 	port, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
 		return netip.Addr{}
 	}
-	addr := port.Addr().Unmap()
+	return port.Addr().Unmap()
+}
+
+// client is the address the request came from. Forwarded addresses count only
+// when the connection itself comes from a trusted proxy, and then the client
+// is the last hop that is not one: anything further left is the sender's claim.
+func (p Proxies) client(r *http.Request) netip.Addr {
+	addr := remote(r)
 	if !p.trusts(addr) {
 		return addr
 	}
@@ -175,13 +180,13 @@ func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.
 	var warn sync.Once
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w := &progressWriter{ResponseWriter: rw}
-		peer := proxies.client(r)
-		ctx := context.WithValue(r.Context(), clientKey{}, clientName(peer))
-		// A private peer that forwards an address is a proxy nobody declared:
-		// until it is, all its visitors count as one caller.
-		if len(proxies) == 0 && (peer.IsLoopback() || peer.IsPrivate()) && r.Header.Get("X-Forwarded-For") != "" {
+		ctx := context.WithValue(r.Context(), clientKey{}, clientName(proxies.client(r)))
+		// A private peer that forwards an address is a proxy nobody declared, or
+		// one whose address changed: until it is listed, all its visitors count
+		// as one caller.
+		if peer := remote(r); !proxies.trusts(peer) && (peer.IsLoopback() || peer.IsPrivate()) && r.Header.Get("X-Forwarded-For") != "" {
 			warn.Do(func() {
-				log.WarnContext(ctx, "requests arrive through a proxy but TRUSTED_PROXIES is empty: every visitor shares one rate limit", "proxy", peer.String())
+				log.WarnContext(ctx, "requests arrive through a proxy that TRUSTED_PROXIES does not list: its visitors share one rate limit", "proxy", peer.String())
 			})
 		}
 		r = r.WithContext(ctx)
@@ -202,7 +207,7 @@ func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
-		log.InfoContext(ctx, "request", "request_id", id, "method", r.Method)
+		log.InfoContext(ctx, "request", "request_id", id, "method", r.Method, "client", Client(ctx))
 		if r.Body != nil && r.Body != http.NoBody {
 			if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 				problem.Write(w, huma.Error503ServiceUnavailable("request unavailable"))

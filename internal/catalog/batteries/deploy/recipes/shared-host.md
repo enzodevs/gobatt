@@ -24,6 +24,8 @@ services:
     depends_on: { db: { condition: service_healthy } }
     profiles: [ops]
 volumes: { db: {}, blobs: {} }
+networks:        # a fixed address, so TRUSTED_PROXIES survives `docker compose down`
+  default: { ipam: { config: [{ subnet: 10.203.0.0/24, gateway: 10.203.0.1 }] } }
 ```
 
 `.env` on the host (mode 600) holds every variable of `.env.example` that the installed batteries need, with production values:
@@ -36,12 +38,14 @@ HTTP_ADDR=0.0.0.0:8080
 PUBLIC_URL=https://acme.example.com
 COOKIE_SECURE=true
 SESSION_COOKIE_NAME=__Host-session   # new deployments: changing it signs everyone out
-TRUSTED_PROXIES=172.16.0.0/12        # the address the proxy calls from as the app sees it: check `docker network inspect`
+TRUSTED_PROXIES=10.203.0.1           # the gateway above: a proxy on the host calls from it
 ACCOUNT_EMAIL_KEY=...                # openssl rand -hex 32, when auth-password is installed
 BLOB_URL=file:///blobs?create_dir=true&dir_file_mode=0700&no_tmp_dir=true
 ```
 
 Point the existing proxy at `127.0.0.1:3100` and let it keep terminating TLS. It must set `X-Forwarded-For` (Caddy and Traefik do by default; nginx needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`).
+
+If Compose says the subnet overlaps, choose another free one in both places. An existing project takes the new network with `docker compose down && docker compose up -d`; volumes stay. If the proxy is itself a container, put `app` on its network and trust that network's subnet instead.
 
 ## The image runs as user 65532
 
@@ -61,10 +65,8 @@ curl -fsS https://acme.example.com/ready                                  # 204
 
 Every command under `cmd/` is in the image under its directory name: run a product console in `cmd/console` with `docker compose run --rm --entrypoint /console app <command>`.
 
-## A demonstration without real providers
-
-The `local` profile refuses anything but loopback, and `production` refuses fake providers on purpose. For a public demo keep `APP_PROFILE=production` and point each provider at a stand-in you run beside the app: an SMTP catcher with a certificate the app trusts (`SSL_CERT_FILE`) for mail, the provider's test mode for payments. A switch that fakes a provider in production is product code: name it for what it is, default it off and test that it stays off.
+For a public demonstration without real mail or payments, see recipe `demo`.
 
 ## Verification
 
-`/ready` answers 204 through the proxy; two browsers on different networks each get their own rate limit (30 quick anonymous calls from one do not produce 429 for the other); a blob upload survives `docker compose up -d --force-recreate app`.
+`/ready` answers 204 through the proxy; after you open the site, the last `docker compose logs app` lines with `"msg":"request"` show your public address as `client`, not a private one; a blob upload survives `docker compose up -d --force-recreate app`.

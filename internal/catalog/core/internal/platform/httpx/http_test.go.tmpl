@@ -127,6 +127,36 @@ func TestForwardedHeaderLinesAndUndeclaredProxy(t *testing.T) {
 	}
 }
 
+// The log is how an operator sees that TRUSTED_PROXIES is right.
+func TestLogShowsTheClientAndAProxyThatMoved(t *testing.T) {
+	proxies, err := ParseProxies("10.203.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, remote, forwarded, client string
+		warned                          bool
+	}{
+		{"listed proxy", "10.203.0.1:1", "198.51.100.1", "198.51.100.1", false},
+		{"private visitor of a listed proxy", "10.203.0.1:1", "192.168.1.7", "192.168.1.7", false},
+		{"proxy with a new address", "172.19.0.1:1", "198.51.100.1", "172.19.0.1", true},
+		{"private caller without a proxy", "172.19.0.1:1", "", "172.19.0.1", false},
+		{"public caller's own claim", "203.0.113.9:1", "198.51.100.1", "203.0.113.9", false},
+	} {
+		var sink strings.Builder
+		h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), slog.New(slog.NewTextHandler(&sink, nil)), proxies, false)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil)
+		r.RemoteAddr = c.remote
+		if c.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", c.forwarded)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		if log := sink.String(); !strings.Contains(log, " client="+c.client+"\n") || strings.Contains(log, "TRUSTED_PROXIES") != c.warned {
+			t.Errorf("%s: %s", c.name, log)
+		}
+	}
+}
+
 func TestAnonymousCallersBehindProxyDoNotShareABucket(t *testing.T) {
 	proxies, err := ParseProxies("127.0.0.1")
 	if err != nil {

@@ -30,7 +30,7 @@ accessories:
     directories: [data:/var/lib/postgresql/data]
 ```
 
-`TRUSTED_PROXIES` is required behind any proxy: without it every visitor counts as the proxy's address and they all share one rate limit. List only addresses that nothing but your proxy can use.
+`TRUSTED_PROXIES` is required behind any proxy: without it every visitor counts as the proxy's address and they all share one rate limit. List only addresses that nothing but your proxy can use. To check, open the site: `client` in the app's `request` log lines must be your public address. On a host with many Docker networks it may be outside `172.16.0.0/12`.
 
 Put secrets in `.kamal/secrets` (read from your password manager, never committed). Every variable in `.env.example` that the installed batteries need must appear under `env`.
 
