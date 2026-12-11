@@ -38,14 +38,12 @@ func TestSignedInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := "whsec_dGVzdC1zaWduaW5nLXNlY3JldA=="
-	t.Setenv("STRIPE_WEBHOOK_SECRET", key)
-	t.Setenv("STRIPE_WORKSPACE_ID", w.ID.String())
 	j, err := jobs.New(t.Context(), database, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
-	s, err := NewWithOptions(database, j, Options{Workspace: func(_ context.Context, account string) (uuid.UUID, error) {
+	s, err := NewWithOptions(database, j, Options{Config: &Config{Secret: key, Workspace: w.ID.String()}, Workspace: func(_ context.Context, account string) (uuid.UUID, error) {
 		calls++
 		if account == "acct_transient" {
 			return uuid.Nil, errors.New("lookup failed")
@@ -58,7 +56,8 @@ func TestSignedInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := []byte(fmt.Sprintf(`{"id":"evt_test","object":"event","account":"acct_product","api_version":%q,"type":"invoice.created","data":{"object":{"id":"in_test"}}}`, stripe.APIVersion))
+	id := "evt_" + uuid.NewString()
+	body := []byte(fmt.Sprintf(`{"id":%q,"object":"event","account":"acct_product","api_version":%q,"type":"invoice.created","data":{"object":{"id":"in_test"}}}`, id, stripe.APIVersion))
 	h := http.Header{}
 	sig := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: key})
 	h.Set("Stripe-Signature", sig.Header)
@@ -90,7 +89,7 @@ func TestSignedInbox(t *testing.T) {
 	send(body, 204)
 	send(body, 204)
 	var inbox, queued int
-	if err := database.QueryRow(ctx, "SELECT (SELECT count(*) FROM stripe_events WHERE event_id='evt_test'),(SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid LIKE 'stripe-event:%:evt_test')").Scan(&inbox, &queued); err != nil || inbox != 1 || queued != 1 {
+	if err := database.QueryRow(ctx, "SELECT (SELECT count(*) FROM stripe_events WHERE event_id=$1),(SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid LIKE 'stripe-event:%:'||$1)", id).Scan(&inbox, &queued); err != nil || inbox != 1 || queued != 1 {
 		t.Fatalf("deduplication: %d %d %v", inbox, queued, err)
 	}
 	handled := 0
@@ -107,7 +106,7 @@ func TestSignedInbox(t *testing.T) {
 		}
 		return nil
 	}
-	if err := s.ProcessEvent(ctx, EventArgs{w.ID, "evt_test"}); err == nil {
+	if err := s.ProcessEvent(ctx, EventArgs{w.ID, id}); err == nil {
 		t.Fatal("handler failure acknowledged")
 	}
 	var rolledBack bool
@@ -115,7 +114,7 @@ func TestSignedInbox(t *testing.T) {
 		t.Fatal("partial commit", err)
 	}
 	for range 2 {
-		if err := s.ProcessEvent(ctx, EventArgs{w.ID, "evt_test"}); err != nil {
+		if err := s.ProcessEvent(ctx, EventArgs{w.ID, id}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -123,12 +122,26 @@ func TestSignedInbox(t *testing.T) {
 		t.Fatalf("handled %d times", handled)
 	}
 	var processed bool
-	if err := database.QueryRow(ctx, "SELECT processed_at IS NOT NULL FROM stripe_events WHERE event_id='evt_test'").Scan(&processed); err != nil || !processed {
+	if err := database.QueryRow(ctx, "SELECT processed_at IS NOT NULL FROM stripe_events WHERE event_id=$1", id).Scan(&processed); err != nil || !processed {
 		t.Fatal(processed, err)
 	}
 }
 
-type intentStub struct{ keys []string }
+func TestExplicitSettings(t *testing.T) {
+	t.Setenv("STRIPE_API_KEY", "sk_test_environment")
+	if _, err := NewWithOptions(database, nil, Options{}); err == nil {
+		t.Fatal("read the environment without being asked")
+	}
+	if Load().APIKey != "sk_test_environment" {
+		t.Fatal("Load ignored the environment")
+	}
+}
+
+type intentStub struct {
+	intentClient
+	id   string
+	keys []string
+}
 
 func (m *intentStub) Create(ctx context.Context, p *stripe.PaymentIntentCreateParams) (*stripe.PaymentIntent, error) {
 	deadline, ok := ctx.Deadline()
@@ -139,7 +152,7 @@ func (m *intentStub) Create(ctx context.Context, p *stripe.PaymentIntentCreatePa
 	if len(m.keys) == 1 {
 		return nil, context.DeadlineExceeded
 	}
-	return &stripe.PaymentIntent{ID: "pi_test"}, nil
+	return &stripe.PaymentIntent{ID: m.id}, nil
 }
 
 func TestRetryOperation(t *testing.T) {
@@ -152,8 +165,7 @@ func TestRetryOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("STRIPE_API_KEY", "sk_test_fixture")
-	s, err := New(database, jobsService)
+	s, err := NewWithOptions(database, jobsService, Options{Config: &Config{APIKey: "sk_test_fixture"}})
 	if err != nil || s.intents == nil {
 		t.Fatal("client not configured", err)
 	}
@@ -169,7 +181,7 @@ func TestRetryOperation(t *testing.T) {
 	if queue(101) == nil {
 		t.Fatal("changed parameters accepted")
 	}
-	stub := new(intentStub)
+	stub := &intentStub{id: "pi_" + uuid.NewString()}
 	s.intents = stub
 	job := args
 	if s.CreateIntent(ctx, job) == nil {
@@ -181,7 +193,7 @@ func TestRetryOperation(t *testing.T) {
 		}
 	}
 	var key, id string
-	if err := database.QueryRow(ctx, "SELECT idempotency_key::text,intent_id FROM stripe_intent_operations WHERE workspace_id=$1 AND operation_id=$2", args.Workspace, args.Operation).Scan(&key, &id); err != nil || len(stub.keys) != 2 || stub.keys[0] != key || stub.keys[1] != key || id != "pi_test" {
+	if err := database.QueryRow(ctx, "SELECT idempotency_key::text,intent_id FROM stripe_intent_operations WHERE workspace_id=$1 AND operation_id=$2", args.Workspace, args.Operation).Scan(&key, &id); err != nil || len(stub.keys) != 2 || stub.keys[0] != key || stub.keys[1] != key || id != stub.id {
 		t.Fatal("operation not stable", err)
 	}
 }

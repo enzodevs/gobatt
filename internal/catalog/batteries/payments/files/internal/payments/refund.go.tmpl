@@ -1,0 +1,185 @@
+package payments
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/jobs"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/stripe/stripe-go/v87"
+)
+
+type refundClient interface {
+	Create(context.Context, *stripe.RefundCreateParams) (*stripe.Refund, error)
+}
+
+// RefundArgs names one refund: Operation is the caller's stable ID for it and
+// Payment the operation ID its payment intent was queued with.
+type RefundArgs struct {
+	Workspace uuid.UUID `json:"workspace"`
+	Operation uuid.UUID `json:"operation"`
+	Payment   uuid.UUID `json:"payment"`
+}
+
+// RefundHandler reacts to a refund's new status in the transaction that stores it.
+type RefundHandler func(context.Context, pgx.Tx, sqlc.StripeRefundOperation) error
+
+// RefundJob is the jobs name of Stripe refund creation.
+const RefundJob = "stripe_refund_create"
+
+// Statuses of a refund operation, in the order it can move through them. A
+// succeeded refund can still fail when the buyer's bank returns the money.
+const (
+	RefundQueued    = "queued"
+	RefundPending   = "pending"
+	RefundSucceeded = "succeeded"
+	RefundFailed    = "failed"
+)
+
+// refundMetadata carries our key on the Stripe refund, so an event that
+// arrives before the job stored the refund's ID still finds its operation.
+const refundMetadata = "refund_key"
+
+// QueueRefund persists a refund of a payment and enqueues it in the caller's
+// transaction; amount 0 refunds whatever is left. Repeating the call is
+// harmless, and after a failure it tries again.
+func (s *Service) QueueRefund(ctx context.Context, tx pgx.Tx, args RefundArgs, amount int64) error {
+	if s.refunds == nil || args.Workspace == uuid.Nil || args.Operation == uuid.Nil || amount < 0 {
+		return errors.New("invalid or disabled refund")
+	}
+	q := sqlc.New(tx)
+	payment, err := q.PaymentOperation(ctx, sqlc.PaymentOperationParams{WorkspaceID: args.Workspace, OperationID: args.Payment})
+	if err != nil {
+		return fmt.Errorf("refunded payment: %w", err)
+	}
+	if !payment.IntentID.Valid || amount > payment.Amount {
+		return errors.New("refund does not fit its payment")
+	}
+	op, err := q.QueueStripeRefund(ctx, sqlc.QueueStripeRefundParams{WorkspaceID: args.Workspace, OperationID: args.Operation, PaymentID: args.Payment, Amount: amount})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("refund operation parameters changed")
+	}
+	if err != nil || op.Status != RefundQueued {
+		return err
+	}
+	return jobs.EnqueueTx(s.jobs, tx, RefundJob, args, jobID("stripe-refund", args.Workspace, args.Operation, op.Attempt, op.FirstAttempt))
+}
+
+// CreateRefund is the refund job; tests call it directly.
+func (s *Service) CreateRefund(parent context.Context, a RefundArgs) error {
+	if s.refunds == nil {
+		return errors.New("payment client unavailable")
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	op, err := sqlc.New(s.pool).StartStripeRefund(ctx, sqlc.StartStripeRefundParams{WorkspaceID: a.Workspace, OperationID: a.Operation})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Past the key's lifetime a repeated partial refund could pay twice. A full
+	// one cannot: Stripe answers that the charge is already refunded.
+	if op.Amount > 0 && time.Since(op.FirstAttempt.Time) >= keyLifetime {
+		return jobs.Permanent(errors.New("refund operation requires reconciliation"))
+	}
+	key := fmt.Sprintf("%s-%d", op.IdempotencyKey, op.Attempt)
+	params := &stripe.RefundCreateParams{PaymentIntent: &op.IntentID.String}
+	if op.Amount > 0 {
+		params.Amount = &op.Amount
+	}
+	params.SetIdempotencyKey(key)
+	params.AddMetadata(refundMetadata, key)
+	if op.StripeAccount != "" {
+		params.SetStripeAccount(op.StripeAccount)
+	}
+	refund, err := s.refunds.Create(ctx, params)
+	set := sqlc.SettleStripeRefundParams{WorkspaceID: a.Workspace, OperationID: a.Operation, Attempt: op.Attempt}
+	switch code := refusal(err); {
+	case code == string(stripe.ErrorCodeChargeAlreadyRefunded):
+		set.Status = RefundSucceeded
+	case code != "":
+		set.Status, set.Failure = RefundFailed, text(code)
+	case err != nil || refund == nil || refund.ID == "":
+		return errors.New("payment provider unavailable")
+	default:
+		report(&set, refund)
+	}
+	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return s.settle(ctx, tx, set) }); err != nil {
+		return err
+	}
+	if set.Status == RefundFailed {
+		return jobs.Permanent(errors.New("refund failed: " + set.Failure.String))
+	}
+	return nil
+}
+
+// settle moves a refund forward and tells the product, in one transaction.
+func (s *Service) settle(ctx context.Context, tx pgx.Tx, set sqlc.SettleStripeRefundParams) error {
+	op, err := sqlc.New(tx).SettleStripeRefund(ctx, set)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || s.options.HandleRefund == nil {
+		return err
+	}
+	return s.options.HandleRefund(ctx, tx, op)
+}
+
+// settleEvent applies a refund event to the operation that asked for the
+// refund. A refund made elsewhere, such as the Dashboard, has none.
+func (s *Service) settleEvent(ctx context.Context, tx pgx.Tx, event sqlc.StripeEvent) error {
+	if !isRefund(event.Kind) {
+		return nil
+	}
+	var payload stripe.Event
+	var refund stripe.Refund
+	if json.Unmarshal(event.Payload, &payload) != nil || decode(payload, &refund) != nil {
+		return jobs.Permanent(errInvalidEvent)
+	}
+	if refund.PaymentIntent == nil {
+		return nil
+	}
+	op, err := sqlc.New(tx).RefundOperationByProvider(ctx, sqlc.RefundOperationByProviderParams{WorkspaceID: event.WorkspaceID, StripeAccount: payload.Account, IntentID: refund.PaymentIntent.ID, Amount: refund.Amount, RefundID: refund.ID, RefundKey: refund.Metadata[refundMetadata]})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	set := sqlc.SettleStripeRefundParams{WorkspaceID: op.WorkspaceID, OperationID: op.OperationID, Attempt: op.Attempt}
+	report(&set, &refund)
+	return s.settle(ctx, tx, set)
+}
+
+// report copies what Stripe says about a refund into its next state.
+func report(set *sqlc.SettleStripeRefundParams, refund *stripe.Refund) {
+	set.RefundID = text(refund.ID)
+	set.Refunded = refund.Amount
+	set.Status = RefundPending
+	switch refund.Status {
+	case stripe.RefundStatusSucceeded:
+		set.Status = RefundSucceeded
+	case stripe.RefundStatusFailed, stripe.RefundStatusCanceled:
+		set.Status, set.Refunded = RefundFailed, 0
+		set.Failure = text(string(refund.Status))
+		if refund.FailureReason != "" {
+			set.Failure = text(string(refund.FailureReason))
+		}
+	case stripe.RefundStatusPending, stripe.RefundStatusRequiresAction:
+	}
+}
+
+func isRefund(kind string) bool {
+	return strings.HasPrefix(kind, "refund.") || kind == "charge.refund.updated"
+}
+
+func text(s string) pgtype.Text { return pgtype.Text{String: s, Valid: true} }

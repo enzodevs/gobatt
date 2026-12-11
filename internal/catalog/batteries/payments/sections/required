@@ -1,2 +1,3 @@
 internal/payments TestSignedInbox
 internal/payments TestIntentRouting
+internal/payments TestRefund
