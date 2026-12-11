@@ -226,7 +226,7 @@ Versions are today's latest; the lockset is the source of truth after v0.1.
 ### Core
 | Role | Pick | License | Notes |
 |---|---|---|---|
-| Toolchain | Go 1.27.4 | BSD | latest |
+| Toolchain | Go 1.27.5 | BSD | latest |
 | HTTP / CSRF / logs | stdlib ServeMux, CrossOriginProtection, slog | BSD | stdlib is enough |
 | Contract | Huma v2.41.0 (humago) | MIT | Go types → OpenAPI 3.1 |
 | Postgres | PostgreSQL 18.7 image owned by core; pgx v5.13.0 | PostgreSQL/MIT | PG 19.0 per D2 |
@@ -242,7 +242,7 @@ Versions are today's latest; the lockset is the source of truth after v0.1.
 ### Batteries (code = in v0.1; recipe = recipe-only in v0.1)
 | Battery | Pick | Status | License | Requires | v0.1 |
 |---|---|---|---|---|---|
-| auth-password | x/crypto v0.59.0 Argon2id; verification/recovery mail | ADOPT, default | BSD | jobs, mail | code |
+| auth-password | x/crypto v0.60.0 Argon2id; verification/recovery mail | ADOPT, default | BSD | jobs, mail | code |
 | auth-oidc | go-oidc v3.21.0 + x/oauth2 v0.38.0 | ADOPT | Apache/BSD | core | code |
 | jobs | River v0.51.2 (periodic = best effort) | ADOPT | MPL-2.0 (unmodified dep) | core | code |
 | mail | go-mail v0.8.2 | ADOPT | MIT | core | code |

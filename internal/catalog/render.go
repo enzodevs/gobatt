@@ -52,6 +52,11 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 		"tika": lock.Images["tika"], "proxy": lock.Images["tika-ingress"], "app": strconv.Quote(app), "postgres": lock.Images["postgres"],
 	}
 	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
+	// Above what other modules ask for, to clear an advisory; locksets before
+	// 2026.12.17 do not pin it, and `go mod tidy` drops it where nothing imports it.
+	if _, ok := lock.Modules["golang.org/x/net"]; ok {
+		mods = append(mods, "golang.org/x/net")
+	}
 	names := []string{"core"}
 	var interactions []string // apply their migrations after both owners
 	entries, err := listFiles(source)

@@ -75,8 +75,13 @@ func TestDoctorNamesUntestedCombination(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary, err := Doctor(t.Context(), dir)
-	if err != nil || !strings.Contains(summary, "jobs + web") || !strings.Contains(summary, "gobatt check") {
+	if err != nil || !strings.Contains(summary, "outside the published acceptance matrix: jobs, web") || !strings.Contains(summary, "gobatt check") {
 		t.Fatal(summary, err)
+	}
+	// One published row installs every battery, so only a smaller matrix leaves a pair untested.
+	label := matrixCoverage([]string{"jobs", "mail", "web"}, [][]string{{"jobs", "mail"}, {"mail", "web"}})
+	if !strings.Contains(label, "pairs absent from published rows: jobs + web;") {
+		t.Fatal(label)
 	}
 }
 

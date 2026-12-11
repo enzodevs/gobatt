@@ -20,14 +20,11 @@ import (
 // transactions run unchanged. The acceptance suite runs these cases with real gates.
 func stubCommands(t *testing.T) {
 	t.Helper()
-	lock, err := catalog.Lock(catalog.Current)
-	if err != nil {
-		t.Fatal(err)
-	}
 	bin := t.TempDir()
 	for name, script := range map[string]string{
 		"docker": "exit 0", "sqlc": "exit 0", "golangci-lint": "exit 0", "govulncheck": "exit 0", "pnpm": "exit 0",
-		"go":      `if [ "$1" = env ]; then echo go` + lock.Go + `; else echo '{}'; fi`,
+		// Go selects the toolchain the project's go.mod names.
+		"go":      `if [ "$1" = env ]; then sed -n 's/^go \([0-9]\)/go\1/p' go.mod; else echo '{}'; fi`,
 		"python3": `printf 'COMPOSE_PROJECT_NAME=isolated_test\n' >.env`,
 		"bash":    `case "$1" in *check.sh) if [ -f planted ] || { [ -n "${FAIL_CANDIDATE:-}" ] && grep -q auth-password gobatt.toml; }; then echo 'planted failure'; exit 1; fi;; esac; exit 0`,
 	} {
