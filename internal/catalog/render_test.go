@@ -31,6 +31,29 @@ func TestCoreTemplate(t *testing.T) {
 	}
 }
 
+// Secrets and local state stay out of the image builder, with or without the web app.
+func TestBuildContextLeavesSecretsOut(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, names := range [][]string{nil, {"web"}} {
+		order, err := Resolve(entries, names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := Render("example.test/app", "app", Current, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"**/.env", ".env.*", "**/.var", ".git", "**/node_modules", "web/dist"} {
+			if !strings.Contains("\n"+string(files[".dockerignore"]), "\n"+want+"\n") {
+				t.Errorf("%v: %s reaches the image builder", names, want)
+			}
+		}
+	}
+}
+
 func TestProductRegistries(t *testing.T) {
 	entries, err := List()
 	if err != nil {

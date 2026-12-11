@@ -53,6 +53,43 @@ func TestReconcilePreservesUsersAndData(t *testing.T) {
 	}
 }
 
+// Releases before 0.5.1 shipped no .dockerignore without the web battery, so a
+// product wrote its own; one that came with the battery still takes the update.
+func TestUpgradeKeepsTheProductsDockerignore(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, local, want string
+	}{
+		{"none", "", "", "release\n"},
+		{"written by the product", "", "mine\n", "mine\n"},
+		{"from the web battery", "battery\n", "battery\n", "release\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, ".gobatt", "base"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			for p, data := range map[string]string{".dockerignore": tc.local, ".gobatt/base/.dockerignore": tc.base} {
+				if data == "" {
+					continue
+				}
+				if err := write(dir, p, []byte(data)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			conflicts, err := reconcile(t.Context(), dir, map[string][]byte{".dockerignore": []byte("release\n")})
+			if err != nil || len(conflicts) > 0 {
+				t.Fatal(conflicts, err)
+			}
+			for p, want := range map[string]string{".dockerignore": tc.want, ".gobatt/base/.dockerignore": "release\n"} {
+				got, err := os.ReadFile(filepath.Join(dir, p))
+				if err != nil || string(got) != want {
+					t.Fatalf("%s: %q, want %q (%v)", p, got, want, err)
+				}
+			}
+		})
+	}
+}
+
 func TestBatteryBlocksPreserveAdjacentUserText(t *testing.T) {
 	core := "# gobatt:begin core\nsetting\n# gobatt:end core\n"
 	extra := "# gobatt:begin jobs\nqueue\n# gobatt:end jobs\n"

@@ -231,8 +231,8 @@ func reconcileFiles(ctx context.Context, dir string, next map[string][]byte, ret
 			}
 			continue
 		}
-		if !owned && productSource(p) && err == nil {
-			// The product already wrote this page: a starter that arrives later stays in the snapshot.
+		if !owned && err == nil && (productSource(p) || p == ".dockerignore") {
+			// The product wrote this file before a release shipped one: its own stays, and the starter goes to the snapshot.
 			if err := write(dir, ".gobatt/base/"+p, incoming); err != nil {
 				return nil, err
 			}

@@ -1,6 +1,8 @@
 # Keep host installs, builds and secrets out of the image build context.
 **/node_modules
 web/dist
-.env
-.var
+**/.env
+.env.*
+!.env.example
+**/.var
 .git
