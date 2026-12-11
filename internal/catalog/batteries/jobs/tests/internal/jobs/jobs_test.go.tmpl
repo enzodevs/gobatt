@@ -226,3 +226,33 @@ func TestScheduleAcrossInstances(t *testing.T) {
 	}
 	stop(last)
 }
+
+// The statement of the job recipe: a schedule that jobs.Schedule did not create
+// survives a start, and deleting it is safe on every boot, before Start.
+func TestRetireLegacySchedule(t *testing.T) {
+	boot := func(prepare func(dbos.Context) error) []dbos.WorkflowSchedule {
+		t.Helper()
+		s, err := jobs.New(t.Context(), database, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(prepare(s.DBOS), s.Start()); err != nil {
+			t.Fatal(err)
+		}
+		list, err := dbos.ListSchedules(s.DBOS)
+		if err := errors.Join(err, s.Stop(10*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	if got := boot(func(d dbos.Context) error {
+		return dbos.ApplySchedules(d, []dbos.ScheduleSpec{{ScheduleName: "legacy", WorkflowName: "schedule", Schedule: "0 0 3 1 1 *"}})
+	}); len(got) != 1 || got[0].ScheduleName != "legacy" {
+		t.Fatal("a schedule the battery does not own must stay:", got)
+	}
+	for range 2 {
+		if got := boot(func(d dbos.Context) error { return dbos.DeleteSchedule(d, "legacy") }); len(got) != 0 {
+			t.Fatal("legacy schedule still stored:", got)
+		}
+	}
+}
