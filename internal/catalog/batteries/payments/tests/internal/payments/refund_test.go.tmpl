@@ -329,6 +329,16 @@ func TestRefusedRefund(t *testing.T) {
 		t.Fatal("already refunded is success, under a new key", err)
 	}
 	f.want(t, a, RefundSucceeded, "", 0)
+	// A named amount was not refunded by this operation: the money went back another way.
+	for _, amount := range []int64{30, 100} {
+		b := RefundArgs{Workspace: f.workspace, Operation: uuid.New(), Payment: a.Payment}
+		f.queue(t, b, amount)
+		f.fake.replies = []string{`400 {"error":{"type":"invalid_request_error","code":"charge_already_refunded"}}`}
+		if f.CreateRefund(ctx, b) == nil {
+			t.Fatal("a refund that never happened succeeded", amount)
+		}
+		f.want(t, b, RefundFailed, "charge_already_refunded", 0)
+	}
 	// After the key's lifetime only a full refund is safe to repeat.
 	for amount, safe := range map[int64]bool{0: true, 10: false} {
 		b := RefundArgs{Workspace: f.workspace, Operation: uuid.New(), Payment: a.Payment}

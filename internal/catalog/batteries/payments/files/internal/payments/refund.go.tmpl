@@ -104,7 +104,9 @@ func (s *Service) CreateRefund(parent context.Context, a RefundArgs) error {
 	refund, err := s.refunds.Create(ctx, params)
 	set := sqlc.SettleStripeRefundParams{WorkspaceID: a.Workspace, OperationID: a.Operation, Attempt: op.Attempt}
 	switch code := refusal(err); {
-	case code == string(stripe.ErrorCodeChargeAlreadyRefunded):
+	case code == string(stripe.ErrorCodeChargeAlreadyRefunded) && op.Amount == 0:
+		// Nothing was left to refund. A named amount is refused instead: the
+		// money went back through other refunds, not this one.
 		set.Status = RefundSucceeded
 	case code != "":
 		set.Status, set.Failure = RefundFailed, text(code)

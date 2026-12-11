@@ -8,7 +8,7 @@ err := r.Payments.QueueRefund(ctx, tx, payments.RefundArgs{Workspace: w, Operati
 
 `Payment` is the operation ID given to `QueueIntent`; `Operation` is a new stable ID for this refund (one per refund, so two partial refunds have two IDs). `amount` is in minor units; `0` refunds whatever is left. Authorize the caller first: the battery checks only that the payment belongs to the workspace. Platform and connected payments work the same way.
 
-The job moves the operation from `queued` to `pending`, `succeeded` or `failed`. A refund Stripe reports as already made is `succeeded`. Read it with the `RefundOperation` query: `refunded` is what Stripe reported, `failure` why it refused.
+The job moves the operation from `queued` to `pending`, `succeeded` or `failed`. When the payment was already fully refunded some other way (the Dashboard), `0` is `succeeded` with nothing refunded, and a named amount is `failed` with `charge_already_refunded`: look at the payment's refunds before paying anyone again. Read it with the `RefundOperation` query: `refunded` is what Stripe reported, `failure` why it refused.
 
 React in `options.Payments.HandleRefund`, set in `configure`. It runs in the transaction that stores each new status, so mark the order there. Expect `succeeded` to become `failed` days later: the buyer's bank can return the money. Make it safe to run more than once for one status, since a retried refund passes through the same ones.
 
