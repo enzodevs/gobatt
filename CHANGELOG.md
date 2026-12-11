@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.1
+
+Fixes from deploying a public demonstration (Bilhete) and writing account mail for several hosts (Corrige). One breaking change, in lint. No migration.
+
+**Action required**
+- **Breaking:** lint refuses `http.Error` outside tests: it answers plain text without a `code`. Answer with `problem.Write`, or add `//nolint:forbidigo // <reason>` where the handler serves pages or files to people. Until then the upgrade waits for `gobatt upgrade --continue`.
+- Projects without `web` had no `.dockerignore`, so `docker build` sent `.env` to the builder. If you used a remote or shared builder, or pushed a build cache, change the secrets in that `.env`.
+- If you wrote your own `.dockerignore`, the upgrade keeps it: check that it lists `**/.env`, `.env.*`, `**/.var` and `.git`.
+- Request logs now hold the client's network address, which is personal data: check how long you keep logs and what your privacy notice says.
+
+Core
+- `.dockerignore` ships in every project, not only with `web`, and also covers `.env` and `.var` in subfolders.
+- Each `request` log line has `client`, the address rate limits count. Behind a proxy it must be the visitor's address, or `TRUSTED_PROXIES` is wrong.
+- **Fixed:** a `TRUSTED_PROXIES` that no longer listed the proxy was silent, and all visitors shared one rate limit. The server now logs the same warning as when it is empty.
+
+Batteries
+- `auth-password`: `options.AccountEmailFor` replaces `AccountEmail` in a product with several hosts. It also receives a context: `httpx.Origin(ctx)` is the verified host the mail was asked from, to name the tenant or pick the language. `AccountEmail` still works. If you changed `EmailRenderer` in `internal/password/tokens.go` for this, take the release's file and use the new option.
+- `deploy`: the shared-host recipe pins the Compose network, so `TRUSTED_PROXIES` survives `docker compose down`. New recipe `demo`: a mail catcher for a public demonstration, with a certificate the app trusts.
+- `jobs`: the recipe has the statement that removes a `dbos.ApplySchedules` schedule when you move to `jobs.Schedule`.
+- `web`: recipe `account.md` lists the starter's words to translate. The core recipe `verified-host` keeps the domains in memory instead of one query per request.
+
+CLI and gate
+- **Fixed:** `gobatt remove web` failed with "No package.json was found".
+- Lockset 2026.12.18: new trusted hashes for `.golangci.yml` and `.guardrails/golangci.yml`; pins are unchanged.
+
 ## 0.5.0
 
 Fixes from building, deploying and attacking two products (one multi-school with the web app, one selling tickets under load). Breaking where noted; `gobatt upgrade` accepts 0.2, 0.3 and 0.4 projects.
