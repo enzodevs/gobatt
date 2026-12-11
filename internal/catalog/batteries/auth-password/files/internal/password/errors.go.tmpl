@@ -12,6 +12,7 @@ var (
 	errCredentials        = problem.Define(http.StatusUnauthorized, "auth.invalid_credentials", "invalid credentials")
 	errTooMany            = problem.Define(http.StatusTooManyRequests, "auth.too_many_attempts", "too many attempts, try again later")
 	errPassword           = problem.Define(http.StatusBadRequest, "auth.invalid_password", "invalid password length")
+	errPasswordRequired   = problem.Define(http.StatusUnprocessableEntity, "auth.password_required", "choose a password")
 	errLink               = problem.Define(http.StatusBadRequest, "auth.invalid_link", "invalid or expired token")
 	errSessionEnded       = problem.Define(http.StatusUnauthorized, "auth.login_required", "login required")
 	errVerified           = problem.Define(http.StatusConflict, "auth.already_verified", "account already verified")

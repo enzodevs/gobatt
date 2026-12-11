@@ -246,6 +246,7 @@ func TestPersistentDeliveryKey(t *testing.T) {
 // Registration is public and hashing is shared with login: a flood of
 // registrations must be refused before it costs a hash.
 func TestRegistrationAdmission(t *testing.T) {
+	hashes := password.CountHashes(t)
 	s := auth.New(pool, false)
 	t.Cleanup(s.Close)
 	queue, err := jobs.New(t.Context(), pool, slog.Default())
@@ -290,15 +291,17 @@ func TestRegistrationAdmission(t *testing.T) {
 		release()
 		t.Fatal("busy slots admitted a hash", code)
 	}
-	for range 3 {
-		register("admission@example.test")
-	}
-	// Five tries at one address per caller; the refusal costs no hash.
-	if code := register("admission@example.test"); code != http.StatusTooManyRequests {
-		release()
-		t.Fatal("one address repeated without bound", code)
-	}
 	release()
+	// Five tries at one address per caller, two of them above; the refusal costs no hash.
+	for range 3 {
+		if code := register("admission@example.test"); code != http.StatusNoContent {
+			t.Fatal("refused before the limit", code)
+		}
+	}
+	hashes.Store(0)
+	if code := register("admission@example.test"); code != http.StatusTooManyRequests || hashes.Load() != 0 {
+		t.Fatal("one address repeated without bound", code, hashes.Load())
+	}
 	key := sha256.Sum256([]byte("register:198.51.100.77"))
 	if tag, err := pool.Exec(t.Context(), "UPDATE rate_limits SET hits=300 WHERE key=$1", key[:]); err != nil || tag.RowsAffected() != 1 {
 		t.Fatal("no registration counter for the caller's address", err)

@@ -1,8 +1,8 @@
 package password
 
 import (
-	"cmp"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,7 +15,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"log/slog"
 	"os"
 	"strings"
@@ -25,10 +24,13 @@ import (
 type Service struct {
 	*auth.Service
 	Jobs *jobs.Service
-	// RequireVerifiedEmail keeps a new account from signing in until its mailed
-	// link is opened.
+	// RequireVerifiedEmail keeps a new account from signing in until whoever
+	// opens its mailed link chooses its password.
 	RequireVerifiedEmail bool
-	limits               LoginLimits
+	// Key is the DeliveryKey. Without it no network is remembered.
+	Key           []byte
+	limits        LoginLimits
+	accountLimits AccountLimits
 }
 
 // DeliveryKey loads a stable secret kept outside the database and job arguments.
@@ -50,7 +52,7 @@ func New(accounts *auth.Service, queue *jobs.Service) (*Service, error) {
 		return nil, errors.New("password authentication requires accounts")
 	}
 	s := &Service{Service: accounts, Jobs: queue}
-	if err := s.SetLoginLimits(LoginLimits{}); err != nil {
+	if err := errors.Join(s.SetLoginLimits(LoginLimits{}), s.SetAccountLimits(AccountLimits{})); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -108,14 +110,6 @@ func (s *Service) allow(ctx context.Context, limits ...limit) error {
 	return nil
 }
 
-// Registrations per network address across every instance: room for a
-// classroom or an office behind one address, far below what keeps the hash
-// slots busy. The second limit stops one caller from repeating one address.
-const (
-	registerLimit, registerWindow = 300, time.Hour
-	repeatLimit                   = 5
-)
-
 // register answers every admitted request the same way, after the same work:
 // whether the address was free is told only to its owner, by mail. A login
 // right after still tells, unless RequireVerifiedEmail keeps new accounts out.
@@ -126,7 +120,7 @@ func (s *Service) register(ctx context.Context, in *Credentials) (*struct{}, err
 	email := strings.ToLower(strings.TrimSpace(in.Body.Email))
 	// Client is empty only outside an HTTP request, where no caller can flood.
 	if client := httpx.Client(ctx); client != "" {
-		if err := s.allow(ctx, limit{"register:" + client, registerLimit, registerWindow}, limit{"register:" + client + " " + email, repeatLimit, registerWindow}); err != nil {
+		if err := s.allow(ctx, limit{"register:" + client, s.accountLimits.RegisterPerNetwork, time.Hour}, limit{"register:" + client + " " + email, s.accountLimits.RegisterRepeats, time.Hour}); err != nil {
 			return nil, err
 		}
 	}
@@ -139,11 +133,17 @@ func (s *Service) register(ctx context.Context, in *Credentials) (*struct{}, err
 	if err != nil {
 		return nil, errPassword
 	}
+	if s.RequireVerifiedEmail {
+		// Anyone can send this request, so its password must never become the
+		// one the owner confirms: the link asks for it again. It is hashed all
+		// the same, which hides how much the rest of the work varies.
+		encoded = decoy
+	}
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := s.Q.WithTx(tx)
 		u, e := q.RegisterUser(ctx, email)
 		if errors.Is(e, pgx.ErrNoRows) {
-			return s.registerAgain(ctx, tx, email, encoded)
+			return s.registerAgain(ctx, tx, email)
 		}
 		if e != nil {
 			return e
@@ -166,76 +166,33 @@ func (s *Service) register(ctx context.Context, in *Credentials) (*struct{}, err
 	return new(struct{}), nil
 }
 
-// registerAgain handles an address that has an account. The account is
-// untouched and its owner is told. Only a pending one, which nobody ever
-// signed in to, takes the new password and a new link; links mailed for the
-// previous password stop working.
-func (s *Service) registerAgain(ctx context.Context, tx pgx.Tx, email, encoded string) error {
-	q := s.Q.WithTx(tx)
-	u, err := q.LockAccount(ctx, email)
+// registerAgain handles an address that has an account: the account is
+// untouched and its owner is told. A pending one is mailed a new link.
+func (s *Service) registerAgain(ctx context.Context, tx pgx.Tx, email string) error {
+	u, err := s.Q.WithTx(tx).LockAccount(ctx, email)
 	if err != nil {
 		return err
 	}
 	if !u.Pending {
-		ok, err := ratelimit.AllowIn(ctx, tx, "registered-mail:"+u.ID.String(), 1, 24*time.Hour)
+		if s.accountLimits.RegisteredMails < 0 {
+			return nil
+		}
+		ok, err := ratelimit.AllowIn(ctx, tx, "registered-mail:"+u.ID.String(), s.accountLimits.RegisteredMails, 24*time.Hour)
 		if err != nil || !ok {
 			return err
 		}
 		return s.enqueueEmail(ctx, tx, EmailArgs{User: u.ID, Purpose: "registered", Epoch: u.CredentialEpoch})
 	}
-	ok, err := allowVerifyMail(ctx, tx, u.ID)
+	ok, err := s.allowVerifyMail(ctx, tx, u.ID)
 	if err != nil || !ok {
-		return err
-	}
-	if err := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: u.ID, Purpose: "verify"}); err != nil {
-		return err
-	}
-	if err := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: u.ID, Encoded: encoded}); err != nil {
 		return err
 	}
 	return s.enqueueEmail(ctx, tx, EmailArgs{User: u.ID, Purpose: "verify", Epoch: u.CredentialEpoch})
 }
 
 // allowVerifyMail is a day's ceiling: the address may belong to someone else.
-func allowVerifyMail(ctx context.Context, tx pgx.Tx, user uuid.UUID) (bool, error) {
-	return ratelimit.AllowIn(ctx, tx, "verify-mail:"+user.String(), 5, 24*time.Hour)
-}
-
-// LoginLimits bounds login attempts, counted across every instance. A correct
-// password or a completed reset starts an address's count again.
-type LoginLimits struct {
-	// PerNetwork is what one network may try on one address, so a stranger's
-	// wrong passwords lock out only the stranger. Default 10.
-	PerNetwork int
-	// PerAddress is what all networks together may try on one address, except
-	// those its owner signed in from within Remember. Default 200.
-	PerAddress int
-	// AnyAddress is what one network may try on all addresses together: every
-	// attempt costs a password hash. Default 300.
-	AnyAddress int
-	// Window is how long attempts count. Default 15 minutes, at most a day.
-	Window time.Duration
-	// Remember is how long a network stays known after a login. Default 30 days.
-	Remember time.Duration
-}
-
-// SetLoginLimits replaces the limits before serving; a zero field is the default.
-func (s *Service) SetLoginLimits(l LoginLimits) error {
-	l.PerNetwork = cmp.Or(l.PerNetwork, 10)
-	l.PerAddress = cmp.Or(l.PerAddress, 200)
-	l.AnyAddress = cmp.Or(l.AnyAddress, 300)
-	l.Window = cmp.Or(l.Window, 15*time.Minute)
-	l.Remember = cmp.Or(l.Remember, 30*24*time.Hour)
-	if min(l.PerNetwork, l.PerAddress, l.AnyAddress) < 1 || l.Window < time.Second || l.Window > ratelimit.MaxWindow || l.Remember < 0 {
-		return errors.New("login limits: counts and times must be positive and the window at most a day")
-	}
-	s.limits = l
-	return nil
-}
-
-// known is the oldest login that still makes a network known.
-func (l LoginLimits) known() pgtype.Timestamptz {
-	return pgtype.Timestamptz{Time: time.Now().Add(-l.Remember), Valid: true}
+func (s *Service) allowVerifyMail(ctx context.Context, tx pgx.Tx, user uuid.UUID) (bool, error) {
+	return ratelimit.AllowIn(ctx, tx, "verify-mail:"+user.String(), s.accountLimits.ConfirmationMails, 24*time.Hour)
 }
 
 func (s *Service) allowLogin(ctx context.Context, email string) error {
@@ -243,16 +200,16 @@ func (s *Service) allowLogin(ctx context.Context, email string) error {
 	mine, everyone := loginKeys(email, client)
 	limits := []limit{{mine, s.limits.PerNetwork, s.limits.Window}}
 	if client != "" {
-		limits = append(limits, limit{"login-client:" + client, s.limits.AnyAddress, s.limits.Window})
+		limits = append(limits, limit{networkKey(client), s.limits.AnyAddress, s.limits.Window})
 	}
 	if err := s.allow(ctx, limits...); err != nil {
 		return err
 	}
 	refused := s.allow(ctx, limit{everyone, s.limits.PerAddress, s.limits.Window})
-	if !errors.Is(refused, errTooMany) || client == "" {
+	if !errors.Is(refused, errTooMany) || client == "" || len(s.Key) == 0 {
 		return refused
 	}
-	known, err := s.Q.KnownLoginClient(ctx, sqlc.KnownLoginClientParams{Email: email, Client: clientDigest(client), Since: s.limits.known()})
+	known, err := s.Q.KnownLoginClient(ctx, sqlc.KnownLoginClientParams{Email: email, Client: s.clientDigest(email, client), Since: s.limits.known()})
 	if err != nil {
 		return huma.Error503ServiceUnavailable("login unavailable")
 	}
@@ -267,19 +224,44 @@ func loginKeys(email, client string) (mine, everyone string) {
 	return "login:" + email + " " + client, "login:" + email
 }
 
-func clientDigest(client string) []byte {
-	sum := sha256.Sum256([]byte(client))
-	return sum[:]
+// networkKey names the counter of one caller's wrong passwords for any address.
+func networkKey(client string) string { return "login-client:" + client }
+
+// clientDigest stands for one network of one account. It is keyed, because an
+// unkeyed digest of a network address is undone by trying them all.
+func (s *Service) clientDigest(email, client string) []byte {
+	mac := hmac.New(sha256.New, s.Key)
+	mac.Write([]byte("login-client/" + email + "/" + client))
+	return mac.Sum(nil)
 }
 
-// welcome follows a correct password or a completed reset: the owner's failed
+// notWrong takes back the hits of an attempt that was not a wrong password.
+func (s *Service) notWrong(ctx context.Context, keys ...string) {
+	if err := s.Limits.Return(ctx, s.limits.Window, keys...); err != nil {
+		slog.ErrorContext(ctx, "login attempt not taken back", "error", err)
+	}
+}
+
+// ForgetNetworks is the job that deletes networks no login came from within
+// LoginLimits.Remember.
+func (s *Service) ForgetNetworks(ctx context.Context, _ time.Time) error {
+	const batch = 1000
+	for {
+		n, err := s.Q.ForgetLoginClients(ctx, sqlc.ForgetLoginClientsParams{Since: s.limits.known(), Batch: batch})
+		if err != nil || n < batch {
+			return err
+		}
+	}
+}
+
+// welcome follows a password its owner proved or just chose: the failed
 // attempts are forgotten and this network is remembered.
 func (s *Service) welcome(ctx context.Context, user uuid.UUID, email string) {
 	client := httpx.Client(ctx)
 	mine, everyone := loginKeys(email, client)
 	err := s.Limits.Clear(ctx, mine, everyone)
-	if client != "" {
-		err = errors.Join(err, s.Q.RememberLoginClient(ctx, sqlc.RememberLoginClientParams{UserID: user, Client: clientDigest(client), Since: s.limits.known()}))
+	if client != "" && len(s.Key) > 0 {
+		err = errors.Join(err, s.Q.RememberLoginClient(ctx, sqlc.RememberLoginClientParams{UserID: user, Client: s.clientDigest(email, client)}))
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "login limits not cleared", "error", err)
@@ -291,8 +273,11 @@ func (s *Service) login(ctx context.Context, in *Credentials) (*auth.AccountOut,
 	if err := s.allowLogin(ctx, email); err != nil {
 		return nil, err
 	}
+	client := httpx.Client(ctx)
 	release, e := takeHashSlot()
 	if e != nil {
+		mine, _ := loginKeys(email, client)
+		s.notWrong(ctx, mine, networkKey(client))
 		return nil, e
 	}
 	defer release()
@@ -302,7 +287,7 @@ func (s *Service) login(ctx context.Context, in *Credentials) (*auth.AccountOut,
 		return nil, huma.Error503ServiceUnavailable("login unavailable")
 	}
 	encoded := u.Encoded
-	if unknown {
+	if unknown || u.Pending {
 		encoded = decoy
 	}
 	ok, rehash := verify(in.Body.Password, encoded)
@@ -325,6 +310,7 @@ func (s *Service) login(ctx context.Context, in *Credentials) (*auth.AccountOut,
 		return nil, err
 	}
 	s.welcome(ctx, u.ID, email)
+	s.notWrong(ctx, networkKey(client))
 	out := new(auth.AccountOut)
 	out.Body.ID = u.ID
 	out.Body.Email = u.Email

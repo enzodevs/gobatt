@@ -20,8 +20,11 @@ INSERT INTO users(email) VALUES(lower(sqlc.arg(email))) ON CONFLICT(email) DO NO
 SELECT u.id,u.credential_epoch,COALESCE(p.pending,false)::boolean AS pending FROM users u LEFT JOIN password_credentials p ON p.user_id=u.id WHERE u.email=lower(sqlc.arg(email)) FOR UPDATE OF u;
 -- name: SetPending :exec
 UPDATE password_credentials SET pending=$2 WHERE user_id=$1;
+-- name: AwaitsPassword :one
+SELECT EXISTS(SELECT FROM password_credentials WHERE user_id=$1 AND pending);
 -- name: RememberLoginClient :exec
-WITH stale AS (DELETE FROM login_clients l WHERE l.user_id=$1 AND l.client<>$2 AND l.seen_at<sqlc.arg(since)::timestamptz)
 INSERT INTO login_clients(user_id,client) VALUES($1,$2) ON CONFLICT(user_id,client) DO UPDATE SET seen_at=now();
 -- name: KnownLoginClient :one
 SELECT EXISTS(SELECT FROM login_clients c JOIN users u ON u.id=c.user_id WHERE u.email=lower(sqlc.arg(email)) AND c.client=sqlc.arg(client) AND c.seen_at>sqlc.arg(since)::timestamptz);
+-- name: ForgetLoginClients :execrows
+DELETE FROM login_clients WHERE seen_at<sqlc.arg(since)::timestamptz AND (user_id,client) IN (SELECT user_id,client FROM login_clients WHERE seen_at<sqlc.arg(since)::timestamptz LIMIT sqlc.arg(batch));

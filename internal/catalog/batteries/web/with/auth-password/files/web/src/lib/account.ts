@@ -6,13 +6,13 @@ import { keys } from "./session";
 // it would wait unseen and be sent when the connection returns.
 const networkMode = "always";
 
-/** Confirms the address the mailed token was sent to. */
+/** Confirms the address the mailed token was sent to. The answer auth.password_required asks for a password too. */
 export function useVerifyEmail() {
   const qc = useQueryClient();
   return useMutation({
     networkMode,
-    mutationFn: async (token: string) => {
-      unwrap(await api.POST("/api/auth/verify", { body: { token } }));
+    mutationFn: async (body: { token: string; password?: string }) => {
+      unwrap(await api.POST("/api/auth/verify", { body }));
     },
     onSuccess: () => void qc.invalidateQueries({ queryKey: keys.me }),
   });

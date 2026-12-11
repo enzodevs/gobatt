@@ -1,0 +1,100 @@
+package password
+
+import (
+	"cmp"
+	"errors"
+	"time"
+
+	"example.com/stack/internal/platform/ratelimit"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// LoginLimits bounds login attempts, counted across every instance. A correct
+// password or a completed reset starts an address's count again.
+type LoginLimits struct {
+	// PerNetwork is what one network may try on one address, so a stranger's
+	// wrong passwords lock out only the stranger. Default 10.
+	PerNetwork int
+	// PerAddress is what all networks together may try on one address, except
+	// those its owner signed in from within Remember. Default 200.
+	PerAddress int
+	// AnyAddress is the wrong passwords one network may send for all addresses
+	// together. Default 300.
+	AnyAddress int
+	// Window is how long attempts count. Default 15 minutes, at most a day.
+	Window time.Duration
+	// Remember is how long a network stays known after a login. Default 30 days.
+	Remember time.Duration
+}
+
+// SetLoginLimits replaces the limits before serving; a zero field is the default.
+func (s *Service) SetLoginLimits(l LoginLimits) error {
+	l.PerNetwork = cmp.Or(l.PerNetwork, 10)
+	l.PerAddress = cmp.Or(l.PerAddress, 200)
+	l.AnyAddress = cmp.Or(l.AnyAddress, 300)
+	l.Window = cmp.Or(l.Window, 15*time.Minute)
+	l.Remember = cmp.Or(l.Remember, 30*24*time.Hour)
+	if min(l.PerNetwork, l.PerAddress, l.AnyAddress) < 1 || l.Window < time.Second || l.Window > ratelimit.MaxWindow || l.Remember < 0 {
+		return errors.New("login limits: counts and times must be positive and the window at most a day")
+	}
+	s.limits = l
+	return nil
+}
+
+// known is the oldest login that still makes a network known.
+func (l LoginLimits) known() pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: time.Now().Add(-l.Remember), Valid: true}
+}
+
+// AccountLimits bounds registration, password resets and account mail,
+// counted across every instance.
+type AccountLimits struct {
+	// RegisterPerNetwork is the registrations one network may send in an hour:
+	// room for a classroom or an office. Default 300.
+	RegisterPerNetwork int
+	// RegisterRepeats is how many of those may name one address. Default 5.
+	RegisterRepeats int
+	// ResetPerNetwork is the reset links one network may ask for in an hour.
+	// Default 300.
+	ResetPerNetwork int
+	// ResetRepeats is how many of those may name one address. Default 5.
+	ResetRepeats int
+	// ResetPerAddress is what all networks together may ask for one address in
+	// an hour. Default 20.
+	ResetPerAddress int
+	// ConfirmationMails is how many new confirmation links an account is sent
+	// in a day. Default 5.
+	ConfirmationMails int
+	// RegisteredMails is how often a day an owner is told that someone tried
+	// to register their address. Default 1; negative never tells.
+	RegisteredMails int
+	// VerifyLink is how long a confirmation link works. Default a day: the last
+	// one then outlives the day's ConfirmationMails, so a stranger who uses
+	// them up cannot leave the owner without a working link.
+	VerifyLink time.Duration
+	// ResetLink is how long a reset link works. Default 20 minutes.
+	ResetLink time.Duration
+}
+
+func (l AccountLimits) withDefaults() AccountLimits {
+	l.RegisterPerNetwork = cmp.Or(l.RegisterPerNetwork, 300)
+	l.RegisterRepeats = cmp.Or(l.RegisterRepeats, 5)
+	l.ResetPerNetwork = cmp.Or(l.ResetPerNetwork, 300)
+	l.ResetRepeats = cmp.Or(l.ResetRepeats, 5)
+	l.ResetPerAddress = cmp.Or(l.ResetPerAddress, 20)
+	l.ConfirmationMails = cmp.Or(l.ConfirmationMails, 5)
+	l.RegisteredMails = cmp.Or(l.RegisteredMails, 1)
+	l.VerifyLink = cmp.Or(l.VerifyLink, 24*time.Hour)
+	l.ResetLink = cmp.Or(l.ResetLink, 20*time.Minute)
+	return l
+}
+
+// SetAccountLimits replaces the limits before serving; a zero field is the default.
+func (s *Service) SetAccountLimits(l AccountLimits) error {
+	l = l.withDefaults()
+	if min(l.RegisterPerNetwork, l.RegisterRepeats, l.ResetPerNetwork, l.ResetRepeats, l.ResetPerAddress, l.ConfirmationMails) < 1 || min(l.VerifyLink, l.ResetLink) < time.Minute {
+		return errors.New("account limits: counts must be positive and links last a minute or more")
+	}
+	s.accountLimits = l
+	return nil
+}

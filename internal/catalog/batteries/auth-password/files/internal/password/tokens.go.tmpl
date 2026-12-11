@@ -45,6 +45,8 @@ type EmailWorker struct {
 	Mail   *mail.Mailer
 	Origin string
 	Key    []byte
+	// Limits sets how long links work; the zero value is the default.
+	Limits AccountLimits
 }
 
 // LinkToken derives the secret of a mailed link from its identity and the
@@ -102,6 +104,9 @@ func (w *EmailWorker) Work(ctx context.Context, a EmailArgs) error {
 	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		u, e := q.LockUser(ctx, a.User)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return nil // deleted since, or a reset asked for an unknown address
+		}
 		if e != nil {
 			return e
 		}
@@ -128,7 +133,11 @@ ON CONFLICT(user_id,purpose) DO UPDATE SET delivery=excluded.delivery WHERE acco
 		if e := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: u.ID, Purpose: a.Purpose}); e != nil {
 			return e
 		}
-		return q.IssueToken(ctx, sqlc.IssueTokenParams{Digest: digest, UserID: u.ID, Purpose: a.Purpose, ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(20 * time.Minute), Valid: true}})
+		life := w.Limits.withDefaults().ResetLink
+		if a.Purpose == "verify" {
+			life = w.Limits.withDefaults().VerifyLink
+		}
+		return q.IssueToken(ctx, sqlc.IssueTokenParams{Digest: digest, UserID: u.ID, Purpose: a.Purpose, ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(life), Valid: true}})
 	})
 	if err != nil {
 		return fmt.Errorf("issue token: %w", err)
@@ -153,7 +162,8 @@ type (
 	TokenRequest struct {
 		auth.Public
 		Body struct {
-			Token string `json:"token" maxLength:"128"`
+			Token    string `json:"token" maxLength:"128"`
+			Password string `json:"password,omitempty" minLength:"12" maxLength:"1024" doc:"Needed, and used, only after the answer auth.password_required."`
 		}
 	}
 	ResetInput struct {
@@ -165,8 +175,11 @@ type (
 	}
 )
 
+// consume spends a mailed link, which proves the address. A reset sets the
+// password, and so does confirming an account that waited for it: what was
+// typed at registration could be anyone's.
 func (s *Service) consume(ctx context.Context, token, purpose, password string) error {
-	if purpose == "reset" {
+	if password != "" {
 		release, e := takeHashSlot()
 		if e != nil {
 			return e
@@ -184,21 +197,27 @@ func (s *Service) consume(ctx context.Context, token, purpose, password string) 
 		if e != nil {
 			return e
 		}
-		// Either link proves the address: the account may sign in from now on.
 		if e := q.VerifyUser(ctx, id); e != nil {
 			return e
 		}
-		if e := q.SetPending(ctx, sqlc.SetPendingParams{UserID: id, Pending: false}); e != nil || purpose == "verify" {
+		pending, e := q.AwaitsPassword(ctx, id)
+		if e != nil || (purpose == "verify" && !pending) {
 			return e
+		}
+		if password == "" {
+			return errPasswordRequired // the rollback keeps the link
+		}
+		encoded, e := Encode(password)
+		if e != nil {
+			return errPassword
 		}
 		if owner, e = q.GetUser(ctx, id); e != nil {
 			return e
 		}
-		encoded, e := Encode(password)
-		if e != nil {
+		if e := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: id, Encoded: encoded}); e != nil {
 			return e
 		}
-		if e := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: id, Encoded: encoded}); e != nil {
+		if e := q.SetPending(ctx, sqlc.SetPendingParams{UserID: id, Pending: false}); e != nil || purpose == "verify" {
 			return e
 		}
 		if e := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: id, Purpose: purpose}); e != nil {
@@ -209,10 +228,13 @@ func (s *Service) consume(ctx context.Context, token, purpose, password string) 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errLink
 	}
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return status
+	}
 	if err != nil {
 		return huma.Error500InternalServerError("could not update account")
 	}
-	if purpose == "reset" {
+	if owner.ID != uuid.Nil {
 		s.welcome(ctx, owner.ID, owner.Email)
 	}
 	return nil
@@ -241,7 +263,7 @@ func (s *Service) resendVerification(ctx context.Context, _ *auth.SignedIn) (*st
 		if tag.RowsAffected() != 1 {
 			return errTooMany.With("verification requested recently")
 		}
-		if ok, e := allowVerifyMail(ctx, tx, u.ID); e != nil {
+		if ok, e := s.allowVerifyMail(ctx, tx, u.ID); e != nil {
 			return e
 		} else if !ok {
 			return errTooMany.With("too many verification requests today")
@@ -259,23 +281,27 @@ func (s *Service) resendVerification(ctx context.Context, _ *auth.SignedIn) (*st
 func (s *Service) tokenRoutes(api huma.API) {
 	auth.Post(api, s.Service, "/api/auth/resend-verification", s.resendVerification)
 	auth.Post(api, s.Service, "/api/auth/verify", func(ctx context.Context, in *TokenRequest) (*struct{}, error) {
-		return new(struct{}), s.consume(ctx, in.Body.Token, "verify", "")
+		return new(struct{}), s.consume(ctx, in.Body.Token, "verify", in.Body.Password)
 	})
 	auth.Post(api, s.Service, "/api/auth/reset", func(ctx context.Context, in *ResetInput) (*struct{}, error) {
 		return new(struct{}), s.consume(ctx, in.Body.Token, "reset", in.Body.Password)
 	})
 	auth.Post(api, s.Service, "/api/auth/request-reset", func(ctx context.Context, in *ResetRequest) (*struct{}, error) {
-		// Per caller and address, so a stranger cannot use up the owner's
-		// requests, and per address, so nobody's mailbox is flooded.
-		key := "reset:" + strings.ToLower(in.Body.Email)
-		if err := s.allow(ctx, limit{key + " " + httpx.Client(ctx), 5, time.Hour}, limit{key, 20, time.Hour}); err != nil {
+		// Per caller, so nobody fills the queue; per caller and address, so a
+		// stranger cannot use up the owner's requests; and per address, so
+		// nobody's mailbox is flooded.
+		key, client := "reset:"+strings.ToLower(in.Body.Email), httpx.Client(ctx)
+		limits := []limit{{key + " " + client, s.accountLimits.ResetRepeats, time.Hour}, {key, s.accountLimits.ResetPerAddress, time.Hour}}
+		if client != "" {
+			limits = append([]limit{{"reset-client:" + client, s.accountLimits.ResetPerNetwork, time.Hour}}, limits...)
+		}
+		if err := s.allow(ctx, limits...); err != nil {
 			return nil, err
 		}
+		// An unknown address takes the same steps, or the time to answer would
+		// tell: its mail is queued for no user and the worker drops it.
 		u, err := s.Q.GetLogin(ctx, in.Body.Email)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return new(struct{}), nil
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, huma.Error500InternalServerError("request unavailable")
 		}
 		if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {

@@ -1,5 +1,7 @@
 AccountEmail password.EmailRenderer
-// RequireVerifiedEmail makes a new account open its mailed link before it can sign in.
+// RequireVerifiedEmail makes a new account open its mailed link, and choose its password there, before it can sign in.
 RequireVerifiedEmail bool
 // LoginLimits bounds wrong passwords; a zero field keeps its default.
 LoginLimits password.LoginLimits
+// AccountLimits bounds registration, resets and account mail, and says how long mailed links work.
+AccountLimits password.AccountLimits

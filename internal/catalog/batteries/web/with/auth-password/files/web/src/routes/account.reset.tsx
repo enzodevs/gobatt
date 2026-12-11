@@ -37,7 +37,7 @@ function Reset({ token }: { token: string }) {
       <FocusedPage title={refused ? "This link no longer works" : "This link is incomplete"}>
         <p className="mt-2 text-sm text-muted">
           {refused
-            ? "It expired or was already used. A link works once, for 20 minutes."
+            ? "It expired or was already used. A link works once, and only for a short time."
             : "Open it again from the mail, or ask for a new one."}
         </p>
         <Link to="/account/forgot" className={`${buttonStyles.primary} mt-6 w-full`}>

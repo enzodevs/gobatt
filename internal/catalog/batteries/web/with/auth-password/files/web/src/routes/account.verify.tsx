@@ -1,8 +1,11 @@
 import { createFileRoute, Link, useLocation } from "@tanstack/react-router";
+import { useState } from "react";
 import { ErrorState, Loading } from "../components";
-import { Button, buttonStyles, FormError, linkStyle } from "../controls";
+import { Button, buttonStyles, Field, FormError, linkStyle } from "../controls";
 import { useResendVerification, useVerifyEmail } from "../lib/account";
+import { passwordProblem } from "../lib/account-input";
 import { isStatus } from "../lib/api";
+import { isCode } from "../lib/error-code";
 import { explain } from "../lib/explain";
 import { useMe } from "../lib/session";
 import { FocusedPage } from "../pages/focused";
@@ -19,14 +22,23 @@ function Verify({ token }: { token: string }) {
   const me = useMe();
   const verify = useVerifyEmail();
   const resend = useResendVerification();
-  const refused = isStatus(verify.error, 400, 422);
+  // A new account that had to confirm first: the password is chosen here.
+  const [choosing, setChoosing] = useState(false);
+  const askedPassword = isCode(verify.error, "auth.password_required");
+  const refused = isStatus(verify.error, 400, 422) && !askedPassword;
   if (verify.isSuccess || ((!token || refused) && me.data?.verified))
     return (
       <FocusedPage title="Email confirmed">
-        <p className="mt-2 text-sm text-muted">Nothing else to do here.</p>
+        <p className="mt-2 text-sm text-muted">{choosing ? "Sign in with your new password." : "Nothing else to do here."}</p>
         <Link to="/" className={`${buttonStyles.primary} mt-6 w-full`}>
-          Continue
+          {choosing ? "Sign in" : "Continue"}
         </Link>
+      </FocusedPage>
+    );
+  if (choosing && !refused)
+    return (
+      <FocusedPage title="Choose your password">
+        <ChoosePassword verify={verify} token={token} />
       </FocusedPage>
     );
   if (token && !refused)
@@ -36,7 +48,7 @@ function Verify({ token }: { token: string }) {
         <p className="mt-2 text-sm text-muted">Press the button to confirm this address is yours.</p>
         <div className="mt-6 grid gap-3">
           {verify.isError && <FormError>{explain(verify.error)}</FormError>}
-          <Button pending={verify.isPending} onClick={() => verify.mutate(token)}>
+          <Button pending={verify.isPending} onClick={() => verify.mutate({ token }, { onError: (e) => setChoosing(isCode(e, "auth.password_required")) })}>
             {verify.isPending ? "Confirming…" : "Confirm email"}
           </Button>
         </div>
@@ -46,11 +58,48 @@ function Verify({ token }: { token: string }) {
     <FocusedPage title={resend.isSuccess ? "Check your email" : refused ? "This link no longer works" : "Confirm your email"}>
       {!resend.isSuccess && (
         <p className="mt-2 text-sm text-muted">
-          {refused ? "It expired or was already used." : "Open the link in the mail we sent you, or ask for a new one."}
+          {refused ? "It expired, was already used, or a newer mail replaced it." : "Open the link in the mail we sent you, or ask for a new one."}
         </p>
       )}
       <Resend resend={resend} />
     </FocusedPage>
+  );
+}
+
+function ChoosePassword({ verify, token }: { verify: ReturnType<typeof useVerifyEmail>; token: string }) {
+  const [password, setPassword] = useState("");
+  const [checked, setChecked] = useState(false);
+  return (
+    <form
+      noValidate
+      className="mt-2 grid gap-5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setChecked(true);
+        if (verify.isPending) return;
+        if (passwordProblem(password)) e.currentTarget.querySelector("input")?.focus();
+        else verify.mutate({ token, password });
+      }}
+    >
+      {/* Anyone could have typed the one at sign-up, so only this one counts. */}
+      <p className="text-sm text-muted">One last step: the password you will sign in with.</p>
+      <Field
+        label="Password"
+        type="password"
+        name="password"
+        autoComplete="new-password"
+        required
+        hint="At least 12 characters. A short sentence works well."
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        onBlur={() => setChecked(password !== "")}
+        error={checked ? passwordProblem(password) : undefined}
+      />
+      {verify.isError && !isCode(verify.error, "auth.password_required") && <FormError>{explain(verify.error)}</FormError>}
+      <Button type="submit" pending={verify.isPending}>
+        {verify.isPending ? "Saving…" : "Confirm and save password"}
+      </Button>
+    </form>
   );
 }
 
@@ -77,8 +126,8 @@ function Resend({ resend }: { resend: ReturnType<typeof useResendVerification> }
   if (resend.isSuccess)
     return (
       <p className="mt-2 text-sm text-muted">
-        We sent a link to <strong className="break-words text-ink">{me.data.email}</strong>. It works for 20 minutes. If it does not
-        arrive, look in your spam folder.
+        We sent a link to <strong className="break-words text-ink">{me.data.email}</strong>. If it does not arrive, look in your spam
+        folder.
       </p>
     );
   return (

@@ -24,7 +24,7 @@ function ForgotPassword() {
           {/* The same words for every address: the page must not tell who has an account. */}
           <p className="mt-2 text-sm text-muted">
             If <strong className="break-words text-ink">{address}</strong> has an account, a link to set a new password is on its
-            way. It works for 20 minutes. If it does not arrive, look in your spam folder.
+            way. It works for a short time. If it does not arrive, look in your spam folder.
           </p>
           <Button look="quiet" className="mt-6 w-full" onClick={() => request.reset()}>
             Use another address

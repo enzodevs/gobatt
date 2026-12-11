@@ -59,6 +59,15 @@ func TestSharedWindow(t *testing.T) {
 			t.Fatal("a cleared key still counted", i, ok, err)
 		}
 	}
+	// A hit taken back leaves room for one more; one never counted changes nothing.
+	if err := a.Return(t.Context(), time.Hour, "login:alice@example.test", "never counted"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if ok, err := b.Allow(t.Context(), "login:alice@example.test", 5, time.Hour); err != nil || ok != (i == 0) {
+			t.Fatal("a hit taken back", i, ok, err)
+		}
+	}
 	for _, bad := range []struct {
 		key   string
 		limit int

@@ -10,12 +10,14 @@ Fixes from building, deploying and attacking two products (one multi-school with
 - Pages that load anything from another origin (Stripe.js, remote images, presigned uploads): extend `options.ContentPolicy`.
 - Tests that set `STRIPE_*` and call `payments.NewWithOptions`: pass `Config: &payments.Config{...}`.
 - Web apps with `auth-password`: if you edited `web/src/routes/__root.tsx`, let public routes through, or mailed links open behind your sign-in; if you edited `web/src/index.css`, add the color token `--color-control`. The new account pages are in English. Recipe `web/account.md`.
+- Privacy notices of products with `auth-password`: the new table `login_clients` remembers the networks each account signed in from, as keyed digests, for 30 days. Recipe `auth-password/limits.md`.
 - Scripts that look for the gate step `e2e`: it is now `api-smoke`.
 
 Security
 - Lockset 2026.12.17: Go 1.27.5, `golang.org/x/net` v0.64.0 and `golang.org/x/crypto` v0.60.0 clear GO-2026-7038, GO-2026-7051 and GO-2026-7052. New trusted hashes for `scripts/gate-check.sh` and `scripts/e2e.sh`. The upgrade moves the project's Dockerfile and CI to Go 1.27.5.
-- **Fixed: login and registration told who has an account.** Login hashes once whether or not the address exists; registration answers the same for every address and tells the owner by mail. By default one leak remains: registering and then signing in. `options.RequireVerifiedEmail` closes it, and then a new account signs in only after its mailed link is opened.
-- **Fixed: ten wrong passwords locked the owner out.** Attempts count per address and network, with a ceiling per address that does not stop a network the owner used in the last 30 days. `options.LoginLimits` changes the numbers.
+- **Fixed: login and registration told who has an account.** Login hashes once whether or not the address exists; registration answers the same for every address and tells the owner by mail. By default one leak remains: registering and then signing in. `options.RequireVerifiedEmail` closes it: a new account then has no password until whoever opens its mailed link chooses one, so a stranger who registers someone's address never knows it.
+- **Fixed:** the time to answer a password reset request told who has an account. One network may ask for 300 an hour.
+- **Fixed: ten wrong passwords locked the owner out.** Attempts count per address and network, with a ceiling per address that does not stop a network the owner used in the last 30 days. `options.LoginLimits` changes the numbers. One network may also send 300 wrong passwords in 15 minutes over all addresses (`AnyAddress`; correct ones do not count), then every sign-in from it waits: raise it for a large office or school, and set `TRUSTED_PROXIES` behind a proxy, or all visitors are that one network.
 - **Fixed:** a NUL or invalid UTF-8 in text input answered 500; it is now 422 `invalid_text`.
 - **Breaking:** responses carry a Content-Security-Policy: pages load only from their own origin, API answers load nothing. Recipe `http`.
 - A client has 30 seconds to take each 64 KB of a response; a stalled one is dropped, a moving stream or download is not.
@@ -33,6 +35,8 @@ auth-password
 - **Breaking:** `POST /api/auth/register` answers 204 without a body, instead of the account or 409.
 - **Breaking:** `options.AccountEmail` is also called with the purpose `registered`, when someone registers an address that has an account.
 - `options.ClosedRegistration` turns public registration off; `auth-oidc` honours it for first logins.
+- `options.AccountLimits` sets the registration, reset and account mail limits and how long links work, and can turn the `registered` notice off. Confirmation links now last a day (they lasted 20 minutes).
+- With `RequireVerifiedEmail`, `POST /api/auth/verify` answers 422 `auth.password_required` until the body carries the new `password`. The `web` page asks for it.
 - Invitations are a recipe with code to copy (`invitations`), not routes.
 
 payments
@@ -57,7 +61,7 @@ CLI and gate
 - `new`, `add`, `remove` and `upgrade` regenerate the web route tree, and an upgrade keeps a file you already wrote under `web/src` at a path the release adds.
 - The gate's `e2e` step is named `api-smoke`: it sends HTTP requests to a local server and never drives a browser.
 
-Known and not changed: during a rolling deploy, an old instance that restarts removes the schedules only the new version has, until a new instance starts.
+Known and not changed: during a rolling deploy, an old instance that restarts removes the schedules only the new version has, until a new instance starts. An old instance can also take a due time of a schedule, or a job, that only the new version registers; that run is lost. Recipe `jobs/job.md`.
 
 ## 0.4.1
 

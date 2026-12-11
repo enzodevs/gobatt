@@ -1,14 +1,19 @@
 package password_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +28,9 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const secret = "some-test-password"
@@ -40,6 +47,11 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
+	return newWorldOn(t, pool)
+}
+
+func newWorldOn(t *testing.T, pool *pgxpool.Pool) *world {
+	t.Helper()
 	accounts := auth.New(pool, false)
 	t.Cleanup(accounts.Close)
 	queue, err := jobs.New(context.WithoutCancel(t.Context()), pool, slog.New(slog.DiscardHandler))
@@ -50,6 +62,7 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
+	passwords.Key = make([]byte, 32)
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	passwords.Register(api)
@@ -68,7 +81,8 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	w.worker = &password.EmailWorker{Pool: pool, Mail: mailer, Origin: "https://app.example", Key: make([]byte, 32)}
-	t.Cleanup(func() { w.queued(t) }) // other tests count waiting mail
+	w.queued(t) // what other tests left waiting
+	t.Cleanup(func() { w.queued(t) })
 	return w
 }
 
@@ -153,7 +167,7 @@ func (w *world) deliver(t *testing.T, a password.EmailArgs) string {
 		t.Fatal(err)
 	}
 	files, err := os.ReadDir(w.mailDir)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
 	text := ""
@@ -188,7 +202,8 @@ func TestAnswersDoNotRevealAccounts(t *testing.T) {
 	hashes := password.CountHashes(t)
 	w := newWorld(t)
 	w.passwords.RequireVerifiedEmail = true
-	taken, pending := w.account(t, "taken@example.test", false), w.account(t, "pending@example.test", true)
+	taken := w.account(t, "taken@example.test", false)
+	w.account(t, "pending@example.test", true)
 	if _, err := w.accounts.Q.CreateUser(t.Context(), "provider-only@example.test"); err != nil {
 		t.Fatal(err)
 	}
@@ -229,13 +244,6 @@ func TestAnswersDoNotRevealAccounts(t *testing.T) {
 	// A confirmed account kept its password.
 	if got := w.login(t, "198.51.100.3", taken.Email, secret); got != http.StatusOK {
 		t.Error("registration changed a confirmed account", got)
-	}
-	// A pending one took the last password, and the link lets it in.
-	if rec := w.post(t, "198.51.100.3", "/api/auth/verify", `{"token":"`+w.grant(t, pending, "verify")+`"}`); rec.Code != http.StatusNoContent {
-		t.Fatal(rec.Code, rec.Body)
-	}
-	if old, last := w.login(t, "198.51.100.3", pending.Email, secret), w.login(t, "198.51.100.3", pending.Email, "another-password"); old != http.StatusUnauthorized || last != http.StatusOK {
-		t.Error("pending account", old, last)
 	}
 }
 
@@ -308,18 +316,304 @@ func TestLoginLimitsAreTheProducts(t *testing.T) {
 	attempt("203.0.113.43", "a4@example.test", wrong, http.StatusTooManyRequests) // AnyAddress
 }
 
-// A link mailed for one password must not confirm the one that replaced it.
-func TestRepeatedRegistrationVoidsEarlierLink(t *testing.T) {
+// With RequireVerifiedEmail someone who knows only the address never knows the
+// password of the confirmed account, and cannot keep its owner from confirming.
+func TestOnlyTheMailboxChoosesThePassword(t *testing.T) {
 	password.CountHashes(t)
 	w := newWorld(t)
-	u := w.account(t, "again@example.test", true)
-	token := w.grant(t, u, "verify")
-	if rec := w.post(t, "198.51.100.4", "/api/auth/register", `{"email":"again@example.test","password":"another-password"}`); rec.Code != http.StatusNoContent {
+	w.passwords.RequireVerifiedEmail = true
+	const email, owner, owners, strangers = "claimed@example.test", "198.51.100.50", "the-owners-password", "a-strangers-password"
+	confirm := func(token, pass string, want int, reason string) {
+		t.Helper()
+		body := `{"token":"` + token + `"}`
+		if pass != "" {
+			body = `{"token":"` + token + `","password":"` + pass + `"}`
+		}
+		rec := w.post(t, owner, "/api/auth/verify", body)
+		if rec.Code != want || (reason != "" && code(t, rec) != reason) {
+			t.Fatalf("confirm: %d %s, want %d %s", rec.Code, rec.Body, want, reason)
+		}
+	}
+	// Strangers register before and after the owner, from many networks, until
+	// the day's mail is spent. Only the newest link works.
+	link, silent := "", 0
+	for i := range 9 {
+		from, pass := fmt.Sprintf("203.0.113.%d", 100+i), strangers
+		if i == 1 {
+			from, pass = owner, owners
+		}
+		if rec := w.post(t, from, "/api/auth/register", `{"email":"`+email+`","password":"`+pass+`"}`); rec.Code != http.StatusNoContent {
+			t.Fatal(rec.Code, rec.Body)
+		}
+		mails := w.queued(t)
+		if len(mails) == 0 {
+			silent++
+			continue
+		}
+		_, after, ok := strings.Cut(w.deliver(t, mails[0]), "/account/verify#")
+		if !ok {
+			t.Fatal("no link in the mail")
+		}
+		if link != "" {
+			confirm(link, owners, http.StatusBadRequest, "auth.invalid_link")
+		}
+		link = strings.TrimSpace(after)
+	}
+	if silent == 0 {
+		t.Fatal("confirmation mail has no ceiling")
+	}
+	// No more mail comes that day, and the last link lasts until it can.
+	u, err := w.accounts.Q.LockAccount(t.Context(), email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), "UPDATE email_tokens SET expires_at=expires_at-interval '23 hours 59 minutes' WHERE user_id=$1", u.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Opening it without choosing a password confirms nothing and spends nothing.
+	confirm(link, "", http.StatusUnprocessableEntity, "auth.password_required")
+	confirm(link, strings.Repeat("é", 600), http.StatusBadRequest, "auth.invalid_password")
+	for _, pending := range []bool{false, true} { // not even when an operator clears the mark by hand
+		if err := w.accounts.Q.SetPending(t.Context(), sqlc.SetPendingParams{UserID: u.ID, Pending: pending}); err != nil {
+			t.Fatal(err)
+		}
+		for _, pass := range []string{owners, strangers} {
+			if got := w.login(t, "203.0.113.99", email, pass); got != http.StatusUnauthorized {
+				t.Fatal("an unconfirmed account let someone in", pending, got)
+			}
+		}
+	}
+	// Nor does a flood of wrong passwords outlast the confirmation.
+	key := sha256.Sum256([]byte("login:" + email))
+	if tag, err := pool.Exec(t.Context(), "UPDATE rate_limits SET hits=200 WHERE key=$1", key[:]); err != nil || tag.RowsAffected() != 1 {
+		t.Fatal("no counter for the address", err)
+	}
+	confirm(link, owners, http.StatusNoContent, "")
+	if got := w.login(t, "203.0.113.98", email, strangers); got != http.StatusUnauthorized {
+		t.Fatal("a stranger's password was confirmed", got)
+	}
+	if got := w.login(t, owner, email, owners); got != http.StatusOK {
+		t.Fatal("the owner cannot sign in", got)
+	}
+	confirm(link, strangers, http.StatusBadRequest, "auth.invalid_link")
+}
+
+// A password typed with the link of an account that has one changes nothing.
+func TestConfirmationKeepsThePassword(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	u := w.account(t, "keeps@example.test", false)
+	if rec := w.post(t, "198.51.100.51", "/api/auth/verify", `{"token":"`+w.grant(t, u, "verify")+`","password":"another-password"}`); rec.Code != http.StatusNoContent {
 		t.Fatal(rec.Code, rec.Body)
 	}
-	w.queued(t)
-	if rec := w.post(t, "198.51.100.4", "/api/auth/verify", `{"token":"`+token+`"}`); rec.Code != http.StatusBadRequest || code(t, rec) != "auth.invalid_link" {
-		t.Fatal("stale link", rec.Code, rec.Body)
+	if got := w.login(t, "198.51.100.51", u.Email, secret); got != http.StatusOK {
+		t.Fatal(got)
+	}
+}
+
+// An office behind one address signs in as often as it likes: only wrong
+// passwords count against the network.
+func TestCorrectPasswordsDoNotExhaustTheNetwork(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	u := w.account(t, "office@example.test", false)
+	if err := w.passwords.SetLoginLimits(password.LoginLimits{PerNetwork: 2, AnyAddress: 2}); err != nil {
+		t.Fatal(err)
+	}
+	const office = "198.51.100.60"
+	for i := range 4 {
+		if got := w.login(t, office, u.Email, secret); got != http.StatusOK {
+			t.Fatal("correct login", i, got)
+		}
+	}
+	// Nor does an attempt the busy server never checked.
+	release := password.HoldHashSlots()
+	for range 4 {
+		if got := w.login(t, office, u.Email, secret); got != http.StatusTooManyRequests {
+			release()
+			t.Fatal("busy", got)
+		}
+	}
+	release()
+	if got := w.login(t, office, u.Email, secret); got != http.StatusOK {
+		t.Fatal("busy answers used up the attempts", got)
+	}
+	for i, email := range []string{"o1@example.test", "o2@example.test", u.Email} {
+		want := http.StatusUnauthorized
+		if i == 2 {
+			want = http.StatusTooManyRequests
+		}
+		if got := w.login(t, office, email, "a-wrong-password"); got != want {
+			t.Fatal("wrong password", i, got)
+		}
+	}
+}
+
+func TestAccountLimitsAreTheProducts(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	for _, bad := range []password.AccountLimits{{RegisterPerNetwork: -1}, {RegisterRepeats: -1}, {ResetPerNetwork: -1}, {ResetRepeats: -1}, {ResetPerAddress: -1}, {ConfirmationMails: -1}, {VerifyLink: time.Second}, {ResetLink: -time.Hour}} {
+		if w.passwords.SetAccountLimits(bad) == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	limits := password.AccountLimits{
+		RegisterPerNetwork: 4, RegisterRepeats: 2, ResetPerNetwork: 3, ResetRepeats: 1, ResetPerAddress: 2,
+		ConfirmationMails: 1, RegisteredMails: -1, VerifyLink: 2 * time.Hour, ResetLink: 3 * time.Hour,
+	}
+	if err := w.passwords.SetAccountLimits(limits); err != nil {
+		t.Fatal(err)
+	}
+	w.worker.Limits = limits
+	u, pending := w.account(t, "policy@example.test", false), w.account(t, "policy-pending@example.test", true)
+	send := func(from, path, email string, want int) {
+		t.Helper()
+		rec := w.post(t, from, path, `{"email":"`+email+`","password":"another-password"}`)
+		if rec.Code != want {
+			t.Fatalf("%s %s from %s: %d, want %d", path, email, from, rec.Code, want)
+		}
+	}
+	lasts := func(user uuid.UUID, purpose string, want time.Duration) {
+		t.Helper()
+		mails := w.queued(t)
+		if len(mails) != 1 || mails[0].Purpose != purpose {
+			t.Fatal("mail", mails)
+		}
+		w.deliver(t, mails[0])
+		var until time.Time
+		if err := pool.QueryRow(t.Context(), "SELECT expires_at FROM email_tokens WHERE user_id=$1 AND purpose=$2", user, purpose).Scan(&until); err != nil || time.Until(until).Round(time.Minute) != want {
+			t.Fatal(purpose, "link lasts", time.Until(until), err)
+		}
+	}
+	const register, reset = "/api/auth/register", "/api/auth/request-reset"
+	send("198.51.100.70", register, u.Email, 204)
+	if mails := w.queued(t); len(mails) != 0 {
+		t.Fatal("the notice is off", mails)
+	}
+	send("198.51.100.70", register, pending.Email, 204)
+	lasts(pending.ID, "verify", limits.VerifyLink)
+	send("198.51.100.70", register, pending.Email, 204)
+	if mails := w.queued(t); len(mails) != 0 {
+		t.Fatal("over the day's confirmation mail", mails)
+	}
+	send("198.51.100.70", register, pending.Email, 429) // RegisterRepeats
+	send("198.51.100.70", register, "policy-late@example.test", 429) // RegisterPerNetwork
+	reset1 := `{"email":"` + u.Email + `"}`
+	if rec := w.post(t, "198.51.100.71", reset, reset1); rec.Code != 204 {
+		t.Fatal(rec.Code)
+	}
+	lasts(u.ID, "reset", limits.ResetLink)
+	for i, c := range []struct {
+		from, email string
+		want        int
+	}{
+		{"198.51.100.71", u.Email, 429}, // ResetRepeats
+		{"198.51.100.72", u.Email, 204},
+		{"198.51.100.73", u.Email, 429}, // ResetPerAddress
+		{"198.51.100.71", "policy-other@example.test", 204},
+		{"198.51.100.71", "policy-third@example.test", 429}, // ResetPerNetwork
+	} {
+		if rec := w.post(t, c.from, reset, `{"email":"`+c.email+`"}`); rec.Code != c.want {
+			t.Fatal("reset", i, rec.Code, "want", c.want)
+		}
+	}
+}
+
+// The networks kept for the login limits do not give addresses away and go
+// when no login refreshes them.
+func TestNetworksAreKeyedAndForgotten(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	const home = "198.51.100.80"
+	a, b := w.account(t, "net-a@example.test", false), w.account(t, "net-b@example.test", false)
+	stored := func(u sqlc.User) (clients [][]byte) {
+		t.Helper()
+		if err := pool.QueryRow(t.Context(), "SELECT coalesce(array_agg(client),'{}') FROM login_clients WHERE user_id=$1", u.ID).Scan(&clients); err != nil {
+			t.Fatal(err)
+		}
+		return clients
+	}
+	key := w.passwords.Key
+	w.passwords.Key = nil
+	if got := w.login(t, home, a.Email, secret); got != http.StatusOK || len(stored(a)) != 0 {
+		t.Fatal("a network was stored without a key", got)
+	}
+	w.passwords.Key = bytes.Repeat([]byte{7}, 32)
+	if got := w.login(t, home, a.Email, secret); got != http.StatusOK || len(stored(a)) != 1 {
+		t.Fatal(got)
+	}
+	other := stored(a)[0]
+	if _, err := pool.Exec(t.Context(), "DELETE FROM login_clients WHERE user_id=$1", a.ID); err != nil {
+		t.Fatal(err)
+	}
+	w.passwords.Key = key
+	for _, u := range []sqlc.User{a, b, a} {
+		if got := w.login(t, home, u.Email, secret); got != http.StatusOK {
+			t.Fatal(got)
+		}
+	}
+	mine, theirs := stored(a), stored(b)
+	if len(mine) != 1 || len(theirs) != 1 || bytes.Equal(mine[0], theirs[0]) || bytes.Equal(mine[0], other) {
+		t.Fatalf("%x %x %x: want one each, by account and key", mine, theirs, other)
+	}
+	// More stale rows than one batch, of an account that never comes back.
+	if _, err := pool.Exec(t.Context(), "INSERT INTO login_clients(user_id,client,seen_at) SELECT $1,int4send(n),now()-interval '31 days' FROM generate_series(1,2500) n", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.passwords.ForgetNetworks(t.Context(), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored(a)) != 1 || len(stored(b)) != 1 {
+		t.Fatal("kept", len(stored(a)), len(stored(b)))
+	}
+}
+
+// statements records what a request asks of the database.
+type statements []string
+
+func (s *statements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	*s = append(*s, q.SQL)
+	return ctx
+}
+
+func (s *statements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Asking for a reset does the same work whether or not the address has an
+// account: no hash, and the same statements, the queued mail included.
+func TestResetRequestsLookAlike(t *testing.T) {
+	hashes := password.CountHashes(t)
+	seen := new(statements)
+	cfg := pool.Config()
+	cfg.ConnConfig.Tracer = seen
+	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(traced.Close)
+	w := newWorldOn(t, traced)
+	w.account(t, "resets@example.test", false)
+	ask := func(email string) ([]string, password.EmailArgs) {
+		t.Helper()
+		hashes.Store(0)
+		*seen = nil
+		rec := w.post(t, "198.51.100.90", "/api/auth/request-reset", `{"email":"`+email+`"}`)
+		ran := slices.Clone(*seen)
+		mails := w.queued(t)
+		if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || hashes.Load() != 0 || len(mails) != 1 {
+			t.Fatal(email, rec.Code, rec.Body, hashes.Load(), mails)
+		}
+		return ran, mails[0]
+	}
+	known, knownMail := ask("resets@example.test")
+	unknown, unknownMail := ask("nobody-resets@example.test")
+	if !slices.Equal(known, unknown) || !slices.ContainsFunc(known, func(q string) bool { return strings.Contains(q, "workflow_status") }) {
+		t.Errorf("known address:\n%s\nunknown address:\n%s", strings.Join(known, "\n"), strings.Join(unknown, "\n"))
+	}
+	if text := w.deliver(t, knownMail); !strings.Contains(text, "/account/reset#") {
+		t.Error("no link for the account", text)
+	}
+	if text := w.deliver(t, unknownMail); text != "" {
+		t.Error("mail for an unknown address", text)
 	}
 }
 
