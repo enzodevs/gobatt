@@ -90,7 +90,9 @@ func checkProvider(t *testing.T, issuer, slug string) {
 	if err := (&oidcauth.Service{Service: s}).RegisterProvider(ctx, routes, oidcauth.Config{Issuer: issuer, Slug: slug, ClientID: "test", ClientSecret: "unused", PublicURL: "http://localhost"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"state", "nonce", "email", "success", "success"} {
+	for i, mode := range []string{"state", "nonce", "email", "closed", "success", "success"} {
+		// Closed registration refuses a new identity and still admits a known one.
+		s.RegistrationClosed = mode == "closed" || i == 5
 		session, e := s.Sessions.Load(ctx, "")
 		if e != nil {
 			t.Fatal(e)

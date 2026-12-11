@@ -1,0 +1,20 @@
+package password
+
+import (
+	"net/http"
+
+	"example.com/stack/internal/platform/problem"
+)
+
+var (
+	// One answer for an unknown address, a wrong password and a pending account:
+	// telling them apart tells who has an account.
+	errCredentials        = problem.Define(http.StatusUnauthorized, "auth.invalid_credentials", "invalid credentials")
+	errTooMany            = problem.Define(http.StatusTooManyRequests, "auth.too_many_attempts", "too many attempts, try again later")
+	errPassword           = problem.Define(http.StatusBadRequest, "auth.invalid_password", "invalid password length")
+	errLink               = problem.Define(http.StatusBadRequest, "auth.invalid_link", "invalid or expired token")
+	errSessionEnded       = problem.Define(http.StatusUnauthorized, "auth.login_required", "login required")
+	errVerified           = problem.Define(http.StatusConflict, "auth.already_verified", "account already verified")
+	errRegistrationClosed = problem.Define(http.StatusForbidden, "auth.registration_closed", "registration is closed")
+	errRegistration       = problem.Define(http.StatusConflict, "auth.registration_refused", "could not create account")
+)

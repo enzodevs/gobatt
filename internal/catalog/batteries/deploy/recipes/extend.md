@@ -19,6 +19,7 @@ env:
     APP_PROFILE: production
     HTTP_ADDR: 0.0.0.0:8080
     PUBLIC_URL: https://acme.example.com
+    SESSION_COOKIE_NAME: __Host-session   # new deployments: changing it signs everyone out
     TRUSTED_PROXIES: 172.16.0.0/12   # the Docker networks kamal-proxy calls from
   secret: [DATABASE_URL]    # add GEMINI_API_KEY, STRIPE_* … as installed
 accessories:

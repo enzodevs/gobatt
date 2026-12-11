@@ -1,3 +1,7 @@
 internal/password TestAccountLifecycle
+internal/password TestAnswersDoNotRevealAccounts
 internal/password TestConcurrentRecovery
+internal/password TestLoginLimitsAreTheProducts
 internal/password TestPasswordPolicy
+internal/password TestRegistrationSignsIn
+internal/password TestStrangerCannotLockTheOwnerOut

@@ -1,0 +1,79 @@
+package problem_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"example.com/stack/internal/platform/problem"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+)
+
+var errSoldOut = problem.Define(http.StatusConflict, "probe.sold_out", "no seats left")
+
+type input struct {
+	Body struct {
+		Seats int `json:"seats" minimum:"1"`
+	}
+}
+
+func TestEveryErrorCarriesACode(t *testing.T) {
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("test", "1"))
+	for path, err := range map[string]error{
+		"/defined":  errSoldOut.With("row 7 is gone"),
+		"/standard": huma.Error404NotFound("no such event"),
+		"/wrapped":  huma.ErrorWithHeaders(errSoldOut, http.Header{"Retry-After": {"1"}}),
+		"/plain":    http.ErrBodyNotAllowed,
+	} {
+		huma.Post(api, path, func(context.Context, *input) (*struct{}, error) { return nil, err })
+	}
+	mux.HandleFunc("POST /raw", func(w http.ResponseWriter, _ *http.Request) {
+		problem.Write(w, huma.Error429TooManyRequests("slow down"))
+	})
+	for _, c := range []struct {
+		path, body string
+		status     int
+		code       string
+	}{
+		{"/defined", `{"seats":1}`, 409, "probe.sold_out"},
+		{"/wrapped", `{"seats":1}`, 409, "probe.sold_out"},
+		{"/standard", `{"seats":1}`, 404, "not_found"},
+		{"/plain", `{"seats":1}`, 500, "internal_server_error"},
+		{"/standard", `{"seats":0}`, 422, "validation_failed"},
+		{"/raw", "", 429, "too_many_requests"},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, c.path, strings.NewReader(c.body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var got struct {
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != c.status || got.Code != c.code || got.Detail == "" {
+			t.Errorf("%s %s: %d %s %v", c.path, c.body, w.Code, w.Body, err)
+		}
+		if ct := w.Header().Get("Content-Type"); ct != "application/problem+json" {
+			t.Errorf("%s: content type %q", c.path, ct)
+		}
+	}
+	if errSoldOut.Detail != "no seats left" {
+		t.Fatal("With changed the shared error")
+	}
+	// The contract types the code, so a generated client rejects a misspelled one.
+	model := api.OpenAPI().Components.Schemas.Map()["ErrorModel"]
+	if model == nil || !slices.Contains(model.Required, "code") {
+		t.Fatal("the contract does not require a code")
+	}
+	for _, want := range []any{"probe.sold_out", "not_found", "validation_failed"} {
+		if !slices.Contains(model.Properties["code"].Enum, want) {
+			t.Errorf("contract misses the code %v", want)
+		}
+	}
+}

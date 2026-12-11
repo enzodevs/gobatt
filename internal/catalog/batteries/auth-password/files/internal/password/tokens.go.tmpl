@@ -13,8 +13,8 @@ import (
 
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/platform/mail"
-	"example.com/stack/internal/platform/ratelimit"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -31,9 +31,13 @@ type EmailArgs struct {
 	Purpose  string    `json:"purpose"`
 	Epoch    int64     `json:"epoch"`
 	Delivery uuid.UUID `json:"delivery"`
+	// Origin is the verified host the request came through; empty means PUBLIC_URL.
+	Origin string `json:"origin,omitempty"`
 }
 
-// EmailRenderer supplies the subject and optional plain-text introduction.
+// EmailRenderer supplies the subject and optional plain-text introduction. The
+// purpose is "verify", "reset", or "registered": someone tried to register an
+// address that has an account already.
 type EmailRenderer func(purpose string) (subject, intro string)
 type EmailWorker struct {
 	Render EmailRenderer
@@ -43,16 +47,57 @@ type EmailWorker struct {
 	Key    []byte
 }
 
+// LinkToken derives the secret of a mailed link from its identity and the
+// DeliveryKey, so a retry mails the same link and no job argument or table
+// holds it. Store the digest. Start the identity with what the link is for.
+func LinkToken(key []byte, identity string) (token string, digest []byte) {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(identity))
+	token = hex.EncodeToString(mac.Sum(nil))
+	return token, TokenDigest(token)
+}
+
+// TokenDigest finds the stored digest of a token that came back from a link.
+func TokenDigest(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return sum[:]
+}
+
+func (w *EmailWorker) send(ctx context.Context, a EmailArgs, email, subject, intro, path string) error {
+	origin := a.Origin
+	if origin == "" {
+		origin = w.Origin
+	}
+	body := origin + path
+	if intro != "" {
+		body = intro + "\n\n" + body
+	}
+	return w.Mail.Send(ctx, email, subject, body)
+}
+
+func (w *EmailWorker) registered(ctx context.Context, a EmailArgs) error {
+	u, err := sqlc.New(w.Pool).GetUser(ctx, a.User)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("registered account: %w", err)
+	}
+	subject, intro := "You already have an account", "Someone, maybe you, tried to register with this address. You already have an account: sign in, or reset the password if you forgot it. If it was not you, ignore this message."
+	if w.Render != nil {
+		subject, intro = w.Render(a.Purpose)
+	}
+	return w.send(ctx, a, u.Email, subject, intro, "/")
+}
+
 func (w *EmailWorker) Work(ctx context.Context, a EmailArgs) error {
 	if len(w.Key) != 32 || a.Delivery.Version() != 7 {
 		return errors.New("invalid email delivery identity or key")
 	}
-	mac := hmac.New(sha256.New, w.Key)
-	if _, err := fmt.Fprintf(mac, "%s/%s/%d/%s", a.User, a.Purpose, a.Epoch, a.Delivery); err != nil {
-		return err
+	if a.Purpose == "registered" {
+		return w.registered(ctx, a)
 	}
-	token := hex.EncodeToString(mac.Sum(nil))
-	digest := sha256.Sum256([]byte(token))
+	token, digest := LinkToken(w.Key, fmt.Sprintf("%s/%s/%d/%s", a.User, a.Purpose, a.Epoch, a.Delivery))
 	var email string
 	err := pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
@@ -68,7 +113,7 @@ func (w *EmailWorker) Work(ctx context.Context, a EmailArgs) error {
 ON CONFLICT(user_id,purpose) DO UPDATE SET delivery=excluded.delivery WHERE account_email_deliveries.delivery < excluded.delivery RETURNING true`, u.ID, a.Purpose, a.Delivery).Scan(&issued)
 		if errors.Is(e, pgx.ErrNoRows) {
 			var valid bool
-			if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM email_tokens WHERE digest=$1 AND expires_at>now())", digest[:]).Scan(&valid); e != nil {
+			if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM email_tokens WHERE digest=$1 AND expires_at>now())", digest).Scan(&valid); e != nil {
 				return e
 			}
 			if valid {
@@ -83,7 +128,7 @@ ON CONFLICT(user_id,purpose) DO UPDATE SET delivery=excluded.delivery WHERE acco
 		if e := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: u.ID, Purpose: a.Purpose}); e != nil {
 			return e
 		}
-		return q.IssueToken(ctx, sqlc.IssueTokenParams{Digest: digest[:], UserID: u.ID, Purpose: a.Purpose, ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(20 * time.Minute), Valid: true}})
+		return q.IssueToken(ctx, sqlc.IssueTokenParams{Digest: digest, UserID: u.ID, Purpose: a.Purpose, ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(20 * time.Minute), Valid: true}})
 	})
 	if err != nil {
 		return fmt.Errorf("issue token: %w", err)
@@ -91,15 +136,11 @@ ON CONFLICT(user_id,purpose) DO UPDATE SET delivery=excluded.delivery WHERE acco
 	if email == "" {
 		return nil
 	}
-	subject, body := a.Purpose+" your account", w.Origin+"/account/"+a.Purpose+"#"+token
+	subject, intro := a.Purpose+" your account", ""
 	if w.Render != nil {
-		var intro string
 		subject, intro = w.Render(a.Purpose)
-		if intro != "" {
-			body = intro + "\n\n" + body
-		}
 	}
-	return w.Mail.Send(ctx, email, subject, body)
+	return w.send(ctx, a, email, subject, intro, "/account/"+a.Purpose+"#"+token)
 }
 
 type (
@@ -132,18 +173,26 @@ func (s *Service) consume(ctx context.Context, token, purpose, password string) 
 		}
 		defer release()
 	}
-	digest := sha256.Sum256([]byte(token))
+	digest := TokenDigest(token)
+	var owner sqlc.User
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := s.Q.WithTx(tx)
-		if _, e := q.LockGrantOwner(ctx, sqlc.LockGrantOwnerParams{Digest: digest[:], Purpose: purpose}); e != nil {
+		if _, e := q.LockGrantOwner(ctx, sqlc.LockGrantOwnerParams{Digest: digest, Purpose: purpose}); e != nil {
 			return e
 		}
-		id, e := q.ConsumeToken(ctx, sqlc.ConsumeTokenParams{Digest: digest[:], Purpose: purpose})
+		id, e := q.ConsumeToken(ctx, sqlc.ConsumeTokenParams{Digest: digest, Purpose: purpose})
 		if e != nil {
 			return e
 		}
-		if purpose == "verify" {
-			return q.VerifyUser(ctx, id)
+		// Either link proves the address: the account may sign in from now on.
+		if e := q.VerifyUser(ctx, id); e != nil {
+			return e
+		}
+		if e := q.SetPending(ctx, sqlc.SetPendingParams{UserID: id, Pending: false}); e != nil || purpose == "verify" {
+			return e
+		}
+		if owner, e = q.GetUser(ctx, id); e != nil {
+			return e
 		}
 		encoded, e := Encode(password)
 		if e != nil {
@@ -158,10 +207,13 @@ func (s *Service) consume(ctx context.Context, token, purpose, password string) 
 		return q.InvalidateSessions(ctx, id)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return huma.Error400BadRequest("invalid or expired token")
+		return errLink
 	}
 	if err != nil {
 		return huma.Error500InternalServerError("could not update account")
+	}
+	if purpose == "reset" {
+		s.welcome(ctx, owner.ID, owner.Email)
 	}
 	return nil
 }
@@ -177,25 +229,24 @@ func (s *Service) resendVerification(ctx context.Context, _ *auth.SignedIn) (*st
 			return e
 		}
 		if u.CredentialEpoch != account.CredentialEpoch {
-			return huma.Error401Unauthorized("login required")
+			return errSessionEnded
 		}
 		if u.VerifiedAt.Valid {
-			return huma.Error409Conflict("account already verified")
+			return errVerified
 		}
 		tag, e := tx.Exec(ctx, "UPDATE password_credentials SET verify_requested_at=now() WHERE user_id=$1 AND verify_requested_at<=now()-interval '1 minute'", u.ID)
 		if e != nil {
 			return e
 		}
 		if tag.RowsAffected() != 1 {
-			return huma.Error429TooManyRequests("verification requested recently")
+			return errTooMany.With("verification requested recently")
 		}
-		// A day's ceiling: the address may belong to someone else.
-		if ok, e := ratelimit.AllowIn(ctx, tx, "verify-mail:"+u.ID.String(), 5, 24*time.Hour); e != nil {
+		if ok, e := allowVerifyMail(ctx, tx, u.ID); e != nil {
 			return e
 		} else if !ok {
-			return huma.Error429TooManyRequests("too many verification requests today")
+			return errTooMany.With("too many verification requests today")
 		}
-		return s.enqueueEmail(tx, EmailArgs{User: u.ID, Purpose: "verify", Epoch: u.CredentialEpoch})
+		return s.enqueueEmail(ctx, tx, EmailArgs{User: u.ID, Purpose: "verify", Epoch: u.CredentialEpoch})
 	})
 	if status, ok := errors.AsType[huma.StatusError](err); ok {
 		return nil, status
@@ -214,12 +265,11 @@ func (s *Service) tokenRoutes(api huma.API) {
 		return new(struct{}), s.consume(ctx, in.Body.Token, "reset", in.Body.Password)
 	})
 	auth.Post(api, s.Service, "/api/auth/request-reset", func(ctx context.Context, in *ResetRequest) (*struct{}, error) {
-		// Reset requests per email address across every instance, checked
-		// before the lookup so the answer does not reveal whether it exists.
-		if ok, err := s.Limits.Allow(ctx, "reset:"+strings.ToLower(in.Body.Email), 5, time.Hour); err != nil {
-			return nil, huma.Error503ServiceUnavailable("request unavailable")
-		} else if !ok {
-			return nil, huma.Error429TooManyRequests("too many reset requests")
+		// Per caller and address, so a stranger cannot use up the owner's
+		// requests, and per address, so nobody's mailbox is flooded.
+		key := "reset:" + strings.ToLower(in.Body.Email)
+		if err := s.allow(ctx, limit{key + " " + httpx.Client(ctx), 5, time.Hour}, limit{key, 20, time.Hour}); err != nil {
+			return nil, err
 		}
 		u, err := s.Q.GetLogin(ctx, in.Body.Email)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -229,7 +279,7 @@ func (s *Service) tokenRoutes(api huma.API) {
 			return nil, huma.Error500InternalServerError("request unavailable")
 		}
 		if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-			return s.enqueueEmail(tx, EmailArgs{User: u.ID, Purpose: "reset", Epoch: u.CredentialEpoch})
+			return s.enqueueEmail(ctx, tx, EmailArgs{User: u.ID, Purpose: "reset", Epoch: u.CredentialEpoch})
 		}); err != nil {
 			return nil, huma.Error500InternalServerError("request unavailable")
 		}

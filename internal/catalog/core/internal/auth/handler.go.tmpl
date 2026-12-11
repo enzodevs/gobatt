@@ -23,5 +23,5 @@ func (s *Service) Handler(next http.Handler, middleware func(http.Handler) http.
 		next = middleware(next)
 	}
 	exempt := func(r *http.Request) bool { return s.unlimited[r.Method+" "+r.URL.Path] }
-	return httpx.Wrap(s.Sessions.LoadAndSave(s.Bearer(httpx.LimitAPI(next, s.Subject, exempt))), log, s.Proxies, s.Sessions.Cookie.Secure)
+	return s.ContentPolicy.Handler(httpx.Wrap(s.Sessions.LoadAndSave(s.Bearer(httpx.LimitAPI(next, s.Subject, exempt))), log, s.Proxies, s.Sessions.Cookie.Secure))
 }

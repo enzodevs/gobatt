@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/problem"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -74,7 +75,7 @@ func (s *Service) AllowScopes(names ...string) {
 func (s *Service) Scope(ctx context.Context, scope string) error {
 	if t := tokenFrom(ctx); t != nil {
 		if !slices.Contains(t.scopes, scope) {
-			return huma.Error403Forbidden("this API token lacks the scope " + scope)
+			return errScopeMissing.With("this API token lacks the scope " + scope)
 		}
 		t.admitted = true
 	}
@@ -116,7 +117,7 @@ func (s *Service) Bearer(next http.Handler) http.Handler {
 		}
 		t, err := s.token(r.Context(), raw)
 		if err != nil {
-			http.Error(w, "invalid API token", http.StatusUnauthorized)
+			problem.Write(w, errInvalidToken)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tokenKey{}, t)))
@@ -189,7 +190,7 @@ type (
 // or revoke tokens.
 func (s *Service) sessionUser(ctx context.Context) (sqlc.User, error) {
 	if tokenFrom(ctx) != nil {
-		return sqlc.User{}, huma.Error403Forbidden("use a browser session to manage API tokens")
+		return sqlc.User{}, errSessionRequired
 	}
 	return s.User(ctx)
 }
@@ -203,11 +204,11 @@ func (s *Service) registerTokens(api huma.API) {
 		scopes := slices.Compact(slices.Sorted(slices.Values(in.Body.Scopes)))
 		for _, scope := range scopes {
 			if !slices.Contains(s.scopes, scope) {
-				return nil, huma.Error422UnprocessableEntity("unknown scope " + scope)
+				return nil, errUnknownScope.With("unknown scope " + scope)
 			}
 		}
 		if _, err = s.Q.MemberRole(ctx, sqlc.MemberRoleParams{WorkspaceID: in.Body.Workspace, UserID: u.ID}); err != nil {
-			return nil, huma.Error404NotFound("workspace not found")
+			return nil, errWorkspace
 		}
 		prefix, secret, hash, err := newToken()
 		if err != nil {
@@ -250,7 +251,7 @@ func (s *Service) registerTokens(api huma.API) {
 			return nil, huma.Error500InternalServerError("tokens unavailable")
 		}
 		if n == 0 {
-			return nil, huma.Error404NotFound("token not found")
+			return nil, errTokenNotFound
 		}
 		return new(struct{}), nil
 	})

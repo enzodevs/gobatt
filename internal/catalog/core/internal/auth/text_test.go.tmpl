@@ -1,0 +1,59 @@
+package auth_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"example.com/stack/internal/auth"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+)
+
+type textIn struct {
+	auth.Public
+	ID     string `path:"id"`
+	Search string `query:"search"`
+	Body   struct {
+		Title string            `json:"title,omitempty"`
+		Tags  []string          `json:"tags,omitempty"`
+		Meta  map[string]any    `json:"meta,omitempty"`
+		Raw   json.RawMessage   `json:"raw,omitempty"`
+		Owner *struct{ N string } `json:"owner,omitempty"`
+		File  []byte            `json:"file,omitempty"`
+	}
+}
+
+// Postgres cannot store NUL or invalid UTF-8: every input is checked once, in
+// the route helper, before a query could answer 500.
+func TestTextMustBeStorable(t *testing.T) {
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("text", "1"))
+	auth.Post(api, nil, "/text/{id}", func(context.Context, *textIn) (*struct{}, error) { return new(struct{}), nil })
+	for _, c := range []struct {
+		path, body string
+		status     int
+	}{
+		{"/text/a?search=b", `{"title":"plain, acentuação e 日本語","tags":["\\u0000"],"meta":{"k":[1,null]},"raw":{"k":"v"},"file":"AAEC/w=="}`, http.StatusNoContent},
+		{"/text/a%00", `{}`, http.StatusUnprocessableEntity},
+		{"/text/a?search=%00", `{}`, http.StatusUnprocessableEntity},
+		{"/text/a?search=%ff", `{}`, http.StatusUnprocessableEntity},
+		{"/text/a", `{"title":"a\u0000b"}`, http.StatusUnprocessableEntity},
+		{"/text/a", `{"tags":["ok","\u0000"]}`, http.StatusUnprocessableEntity},
+		{"/text/a", `{"meta":{"deep":[{"k":"\u0000"}]}}`, http.StatusUnprocessableEntity},
+		{"/text/a", `{"meta":{"\u0000":1}}`, http.StatusUnprocessableEntity},
+		{"/text/a", `{"raw":{"k":"\u0000"}}`, http.StatusUnprocessableEntity},
+		{"/text/a", `{"owner":{"N":"\u0000"}}`, http.StatusUnprocessableEntity},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, c.path, strings.NewReader(c.body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != c.status || (c.status != http.StatusNoContent && !strings.Contains(w.Body.String(), `"invalid_text"`)) {
+			t.Errorf("%s %s: %d %s", c.path, c.body, w.Code, w.Body)
+		}
+	}
+}

@@ -1,5 +1,5 @@
 -- name: GetLogin :one
-SELECT u.*,p.encoded FROM users u JOIN password_credentials p ON p.user_id=u.id WHERE u.email=lower(sqlc.arg(email));
+SELECT u.*,p.encoded,p.pending FROM users u JOIN password_credentials p ON p.user_id=u.id WHERE u.email=lower(sqlc.arg(email));
 -- name: SetPassword :exec
 INSERT INTO password_credentials(user_id,encoded) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET encoded=excluded.encoded;
 -- name: IssueToken :exec
@@ -14,3 +14,14 @@ DELETE FROM email_tokens WHERE user_id=$1 AND purpose=$2;
 DELETE FROM email_tokens WHERE digest=$1 AND purpose=$2 AND expires_at>now() RETURNING user_id;
 -- name: InvalidateSessions :exec
 UPDATE users SET credential_epoch=credential_epoch+1 WHERE id=$1;
+-- name: RegisterUser :one
+INSERT INTO users(email) VALUES(lower(sqlc.arg(email))) ON CONFLICT(email) DO NOTHING RETURNING *;
+-- name: LockAccount :one
+SELECT u.id,u.credential_epoch,COALESCE(p.pending,false)::boolean AS pending FROM users u LEFT JOIN password_credentials p ON p.user_id=u.id WHERE u.email=lower(sqlc.arg(email)) FOR UPDATE OF u;
+-- name: SetPending :exec
+UPDATE password_credentials SET pending=$2 WHERE user_id=$1;
+-- name: RememberLoginClient :exec
+WITH stale AS (DELETE FROM login_clients l WHERE l.user_id=$1 AND l.client<>$2 AND l.seen_at<sqlc.arg(since)::timestamptz)
+INSERT INTO login_clients(user_id,client) VALUES($1,$2) ON CONFLICT(user_id,client) DO UPDATE SET seen_at=now();
+-- name: KnownLoginClient :one
+SELECT EXISTS(SELECT FROM login_clients c JOIN users u ON u.id=c.user_id WHERE u.email=lower(sqlc.arg(email)) AND c.client=sqlc.arg(client) AND c.seen_at>sqlc.arg(since)::timestamptz);

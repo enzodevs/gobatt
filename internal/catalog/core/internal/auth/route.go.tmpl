@@ -23,7 +23,7 @@ type Session struct{ accounts *Service }
 // User returns the signed-in user (cookie session or API token), or a 401.
 func (s Session) User(ctx context.Context) (sqlc.User, error) {
 	if s.accounts == nil {
-		return sqlc.User{}, huma.Error401Unauthorized("login required")
+		return sqlc.User{}, errLogin
 	}
 	return s.accounts.User(ctx)
 }
@@ -36,7 +36,7 @@ func (s Session) ViaToken(ctx context.Context) bool { return tokenFrom(ctx) != n
 //	func (listIn) Authorize(ctx context.Context, s auth.Session) error { return s.Scope(ctx, "reports:read") }
 func (s Session) Scope(ctx context.Context, scope string) error {
 	if s.accounts == nil {
-		return huma.Error401Unauthorized("login required")
+		return errLogin
 	}
 	return s.accounts.Scope(ctx, scope)
 }
@@ -61,7 +61,7 @@ type SessionOnly struct{}
 
 func (SessionOnly) Authorize(ctx context.Context, s Session) error {
 	if s.ViaToken(ctx) {
-		return huma.Error403Forbidden("use a browser session for this operation")
+		return errSessionRequired
 	}
 	_, err := s.User(ctx)
 	return err
@@ -75,6 +75,9 @@ type input[I any] interface {
 func guard[I, O any, P input[I]](accounts *Service, h func(context.Context, *I) (*O, error)) func(context.Context, *I) (*O, error) {
 	checkInput(reflect.TypeFor[I]())
 	return func(ctx context.Context, in *I) (*O, error) {
+		if !storable(reflect.ValueOf(in)) {
+			return nil, errText
+		}
 		if err := P(in).Authorize(ctx, Session{accounts}); err != nil {
 			if _, ok := errors.AsType[huma.StatusError](err); ok {
 				return nil, err

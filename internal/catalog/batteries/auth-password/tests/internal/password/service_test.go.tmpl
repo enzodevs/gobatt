@@ -95,10 +95,10 @@ func TestAccountLifecycle(t *testing.T) {
 	}
 	credentials := `{"email":"alice@example.test","password":"some-test-password"}`
 	call("/api/auth/resend-verification", "{}", 401)
-	s.Provision = func(context.Context, pgx.Tx, uuid.UUID) error { return errors.New("invitation required") }
+	s.Provision = func(context.Context, pgx.Tx, uuid.UUID) error { return errors.New("not provisioned") }
 	call("/api/auth/register", credentials, 409)
 	s.Provision = auth.PersonalWorkspace
-	call("/api/auth/register", credentials, 200)
+	call("/api/auth/register", credentials, 204)
 	call("/api/auth/login", credentials, 200)
 	var acct struct {
 		ID uuid.UUID `json:"id"`
@@ -278,17 +278,25 @@ func TestRegistrationAdmission(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
-	if code := register("admission@example.test"); code != http.StatusOK {
+	if code := register("admission@example.test"); code != http.StatusNoContent {
 		t.Fatal("first registration", code)
 	}
 	release := password.HoldHashSlots()
-	if code := register("Admission@example.test"); code != http.StatusConflict {
+	if code := register("Admission@example.test"); code != http.StatusTooManyRequests {
 		release()
-		t.Fatal("a taken address reached the hash", code)
+		t.Fatal("a taken address answered without the work of a new one", code)
 	}
 	if code := register("admission-new@example.test"); code != http.StatusTooManyRequests {
 		release()
 		t.Fatal("busy slots admitted a hash", code)
+	}
+	for range 3 {
+		register("admission@example.test")
+	}
+	// Five tries at one address per caller; the refusal costs no hash.
+	if code := register("admission@example.test"); code != http.StatusTooManyRequests {
+		release()
+		t.Fatal("one address repeated without bound", code)
 	}
 	release()
 	key := sha256.Sum256([]byte("register:198.51.100.77"))

@@ -5,13 +5,20 @@ import (
 	"errors"
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/problem"
 	"example.com/stack/internal/tenancy"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"net/http"
 	"strings"
 	"time"
+)
+
+var (
+	errCursor   = problem.Define(http.StatusUnprocessableEntity, "notification.invalid_cursor", "invalid cursor")
+	errNotFound = problem.Define(http.StatusNotFound, "notification.not_found", "notification not found")
 )
 
 // Insert runs on the command's tx-bound queries (q.WithTx(tx)). Supply a stable occurrence ID and a safe summary.
@@ -62,7 +69,7 @@ func Register(api huma.API, scope tenancy.Scope) {
 			t, e := time.Parse(time.RFC3339Nano, stamp)
 			uid, k := uuid.Parse(id)
 			if e != nil || k != nil {
-				return nil, huma.Error422UnprocessableEntity("invalid cursor")
+				return nil, errCursor
 			}
 			q.BeforeTime = pgtype.Timestamptz{Time: t, Valid: true}
 			q.BeforeID = uid
@@ -116,7 +123,7 @@ func Register(api huma.API, scope tenancy.Scope) {
 		}
 		stamp, err := scope.Service.Q.ReadNotification(ctx, sqlc.ReadNotificationParams{WorkspaceID: w.ID, UserID: u.ID, ID: in.ID})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, huma.Error404NotFound("notification not found")
+			return nil, errNotFound
 		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("inbox update failed")

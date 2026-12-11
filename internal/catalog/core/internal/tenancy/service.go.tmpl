@@ -59,11 +59,11 @@ func (s Service) Member(ctx context.Context, id uuid.UUID) (Membership, error) {
 func (s Service) member(ctx context.Context, id uuid.UUID, u sqlc.User) (Membership, error) {
 	// An API token works in one workspace; any other looks absent.
 	if bound, ok := auth.TokenWorkspace(ctx); ok && bound != id {
-		return Membership{}, huma.Error404NotFound("workspace not found")
+		return Membership{}, ErrWorkspaceNotFound
 	}
 	row, e := s.Q.ResolveWorkspace(ctx, sqlc.ResolveWorkspaceParams{WorkspaceID: id, UserID: u.ID})
 	if errors.Is(e, pgx.ErrNoRows) {
-		return Membership{}, huma.Error404NotFound("workspace not found")
+		return Membership{}, ErrWorkspaceNotFound
 	}
 	if e != nil {
 		return Membership{}, huma.Error500InternalServerError("workspace lookup failed")

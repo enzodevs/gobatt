@@ -1,0 +1,18 @@
+package tenancy
+
+import (
+	"net/http"
+
+	"example.com/stack/internal/platform/problem"
+)
+
+var (
+	// ErrWorkspaceNotFound refuses a workspace that is absent or not the caller's.
+	ErrWorkspaceNotFound = problem.Define(http.StatusNotFound, "workspace.not_found", "workspace not found")
+	// ErrManagersOnly refuses a member who is neither owner nor admin.
+	ErrManagersOnly = problem.Define(http.StatusForbidden, "workspace.managers_only", "only owners and admins may do this")
+
+	errMemberNotFound  = problem.Define(http.StatusNotFound, "workspace.member_not_found", "member not found")
+	errMemberForbidden = problem.Define(http.StatusForbidden, "workspace.member_forbidden", "not allowed to change this member")
+	errLastOwner       = problem.Define(http.StatusConflict, "workspace.last_owner", "a workspace keeps at least one owner")
+)

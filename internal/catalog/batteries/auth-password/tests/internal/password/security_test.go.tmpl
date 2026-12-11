@@ -1,0 +1,415 @@
+package password_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/jobs"
+	"example.com/stack/internal/password"
+	"example.com/stack/internal/platform/httpx"
+	"example.com/stack/internal/platform/mail"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/dbos-inc/dbos-transact-golang/dbos"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+const secret = "some-test-password"
+
+// world serves the battery through the production chain, with mail in a directory.
+type world struct {
+	accounts  *auth.Service
+	passwords *password.Service
+	handler  http.Handler
+	worker   *password.EmailWorker
+	queue    dbos.Client
+	mailDir  string
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	accounts := auth.New(pool, false)
+	t.Cleanup(accounts.Close)
+	queue, err := jobs.New(context.WithoutCancel(t.Context()), pool, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	passwords, err := password.New(accounts, queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("test", "1"))
+	passwords.Register(api)
+	w := &world{accounts: accounts, passwords: passwords, queue: queue.DBOS, mailDir: filepath.Join(t.TempDir(), "mail")}
+	// The product recognizes one host; its middleware vouches for that one only.
+	w.handler = accounts.Handler(mux, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if r.Host == "school.example" {
+				r = r.WithContext(httpx.WithOrigin(r.Context(), "https://school.example"))
+			}
+			next.ServeHTTP(rw, r)
+		})
+	}, slog.New(slog.DiscardHandler))
+	mailer, err := mail.New(mail.Config{Profile: "local", MailDir: w.mailDir}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.worker = &password.EmailWorker{Pool: pool, Mail: mailer, Origin: "https://app.example", Key: make([]byte, 32)}
+	t.Cleanup(func() { w.queued(t) }) // other tests count waiting mail
+	return w
+}
+
+// post sends a JSON body from one network address.
+func (w *world) post(t *testing.T, from, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.RemoteAddr = from + ":4000"
+	rec := httptest.NewRecorder()
+	w.handler.ServeHTTP(rec, r)
+	return rec
+}
+
+func (w *world) login(t *testing.T, from, email, pass string) int {
+	t.Helper()
+	return w.post(t, from, "/api/auth/login", `{"email":"`+email+`","password":"`+pass+`"}`).Code
+}
+
+// account creates a user whose password is secret.
+func (w *world) account(t *testing.T, email string, pending bool) sqlc.User {
+	t.Helper()
+	u, err := w.accounts.Q.CreateUser(t.Context(), email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := password.Encode(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.accounts.Q.SetPassword(t.Context(), sqlc.SetPasswordParams{UserID: u.ID, Encoded: encoded}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.accounts.Q.SetPending(t.Context(), sqlc.SetPendingParams{UserID: u.ID, Pending: pending}); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// grant issues a mailed token for u without the mail.
+func (w *world) grant(t *testing.T, u sqlc.User, purpose string) string {
+	t.Helper()
+	token := uuid.NewString()
+	digest := sha256.Sum256([]byte(token))
+	if err := w.accounts.Q.IssueToken(t.Context(), sqlc.IssueTokenParams{Digest: digest[:], UserID: u.ID, Purpose: purpose, ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(time.Minute), Valid: true}}); err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// queued returns and removes the account mail waiting in the queue, oldest first.
+func (w *world) queued(t *testing.T) []password.EmailArgs {
+	t.Helper()
+	waiting, err := dbos.ListWorkflows(w.queue, dbos.WithFilterWorkflowIDPrefix("email:"), dbos.WithFilterLoadInput(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []password.EmailArgs
+	for _, job := range waiting {
+		raw, ok := job.Input.(string)
+		if !ok {
+			t.Fatalf("job input is %T", job.Input)
+		}
+		var envelope struct {
+			Args password.EmailArgs `json:"args"`
+		}
+		if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+			t.Fatal(raw, err)
+		}
+		out = append(out, envelope.Args)
+		if err := dbos.DeleteWorkflows(w.queue, []string{job.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+// deliver runs one queued mail and returns its text.
+func (w *world) deliver(t *testing.T, a password.EmailArgs) string {
+	t.Helper()
+	if err := w.worker.Work(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(w.mailDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := ""
+	for _, f := range files {
+		name := filepath.Join(w.mailDir, f.Name())
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+		text += string(data)
+	}
+	return text
+}
+
+func code(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(rec.Code, rec.Body, err)
+	}
+	return body.Code
+}
+
+// With RequireVerifiedEmail neither an answer nor the work behind it tells who
+// has an account. Work is counted in password hashes, which dwarf everything else.
+func TestAnswersDoNotRevealAccounts(t *testing.T) {
+	hashes := password.CountHashes(t)
+	w := newWorld(t)
+	w.passwords.RequireVerifiedEmail = true
+	taken, pending := w.account(t, "taken@example.test", false), w.account(t, "pending@example.test", true)
+	if _, err := w.accounts.Q.CreateUser(t.Context(), "provider-only@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	w.queued(t)
+	purposes := map[string]int{}
+	for _, email := range []string{"new@example.test", "taken@example.test", "TAKEN@example.test", "pending@example.test", "provider-only@example.test"} {
+		hashes.Store(0)
+		rec := w.post(t, "198.51.100.1", "/api/auth/register", `{"email":"`+email+`","password":"another-password"}`)
+		if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || hashes.Load() != 1 {
+			t.Errorf("register %s: %d %q after %d hashes", email, rec.Code, rec.Body, hashes.Load())
+		}
+		for _, a := range w.queued(t) {
+			purposes[a.Purpose]++
+			text := w.deliver(t, a)
+			if a.Purpose == "registered" && (strings.Contains(text, "#") || !strings.Contains(text, "https://app.example/")) {
+				t.Error("the notice carries a token", text)
+			}
+		}
+	}
+	// The second registration of the taken address mailed its owner nothing more.
+	if purposes["verify"] != 2 || purposes["registered"] != 2 {
+		t.Error("account mail", purposes)
+	}
+	var first string
+	for _, c := range []struct{ email, pass string }{
+		{"nobody@example.test", secret}, {"taken@example.test", "a-wrong-password"}, {"new@example.test", "another-password"},
+		{"pending@example.test", "another-password"}, {"provider-only@example.test", secret},
+	} {
+		hashes.Store(0)
+		rec := w.post(t, "198.51.100.2", "/api/auth/login", `{"email":"`+c.email+`","password":"`+c.pass+`"}`)
+		if first == "" {
+			first = rec.Body.String()
+		}
+		if rec.Code != http.StatusUnauthorized || rec.Body.String() != first || hashes.Load() != 1 {
+			t.Errorf("login %s: %d %s after %d hashes", c.email, rec.Code, rec.Body, hashes.Load())
+		}
+	}
+	// A confirmed account kept its password.
+	if got := w.login(t, "198.51.100.3", taken.Email, secret); got != http.StatusOK {
+		t.Error("registration changed a confirmed account", got)
+	}
+	// A pending one took the last password, and the link lets it in.
+	if rec := w.post(t, "198.51.100.3", "/api/auth/verify", `{"token":"`+w.grant(t, pending, "verify")+`"}`); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if old, last := w.login(t, "198.51.100.3", pending.Email, secret), w.login(t, "198.51.100.3", pending.Email, "another-password"); old != http.StatusUnauthorized || last != http.StatusOK {
+		t.Error("pending account", old, last)
+	}
+}
+
+// By default a new account signs in at once. A taken address answers alike and
+// keeps its password: only the login that follows tells, as the recipe says.
+func TestRegistrationSignsIn(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	taken := w.account(t, "holder@example.test", false)
+	for _, c := range []struct {
+		email, mailed string
+		login         int
+	}{{"newcomer@example.test", "verify", http.StatusOK}, {taken.Email, "registered", http.StatusUnauthorized}} {
+		rec := w.post(t, "198.51.100.30", "/api/auth/register", `{"email":"`+c.email+`","password":"another-password"}`)
+		if mails := w.queued(t); rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || len(mails) != 1 || mails[0].Purpose != c.mailed {
+			t.Error(c.email, rec.Code, rec.Body, mails)
+		}
+		if got := w.login(t, "198.51.100.30", c.email, "another-password"); got != c.login {
+			t.Error(c.email, "login", got)
+		}
+	}
+	if got := w.login(t, "198.51.100.30", taken.Email, secret); got != http.StatusOK {
+		t.Error("registration changed an account", got)
+	}
+	// Turning the option on later locks out nobody who has an account.
+	w.passwords.RequireVerifiedEmail = true
+	if got := w.login(t, "198.51.100.30", "newcomer@example.test", "another-password"); got != http.StatusOK {
+		t.Error("an existing account was locked out", got)
+	}
+	// Closed registration refuses before any work.
+	w.accounts.RegistrationClosed = true
+	if rec := w.post(t, "198.51.100.30", "/api/auth/register", `{"email":"late@example.test","password":"another-password"}`); rec.Code != http.StatusForbidden || code(t, rec) != "auth.registration_closed" {
+		t.Error("registration is open", rec.Code, rec.Body)
+	}
+}
+
+func TestLoginLimitsAreTheProducts(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	u := w.account(t, "limits@example.test", false)
+	for _, bad := range []password.LoginLimits{{PerNetwork: -1}, {PerAddress: -1}, {AnyAddress: -1}, {Window: 25 * time.Hour}, {Window: time.Millisecond}, {Remember: -1}} {
+		if w.passwords.SetLoginLimits(bad) == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	if err := w.passwords.SetLoginLimits(password.LoginLimits{PerNetwork: 2, PerAddress: 4, AnyAddress: 3, Window: time.Hour, Remember: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	attempt := func(from, email, pass string, want int) {
+		t.Helper()
+		if got := w.login(t, from, email, pass); got != want {
+			t.Fatalf("%s from %s: %d, want %d", email, from, got, want)
+		}
+	}
+	const wrong = "a-wrong-password"
+	attempt("198.51.100.40", u.Email, secret, http.StatusOK) // and is known from now on
+	for _, from := range []string{"203.0.113.40", "203.0.113.41"} {
+		attempt(from, u.Email, wrong, http.StatusUnauthorized)
+		attempt(from, u.Email, wrong, http.StatusUnauthorized)
+		attempt(from, u.Email, wrong, http.StatusTooManyRequests) // PerNetwork
+	}
+	attempt("203.0.113.42", u.Email, secret, http.StatusTooManyRequests) // PerAddress
+	if _, err := pool.Exec(t.Context(), "UPDATE login_clients SET seen_at=now()-interval '2 hours' WHERE user_id=$1", u.ID); err != nil {
+		t.Fatal(err)
+	}
+	attempt("198.51.100.40", u.Email, secret, http.StatusTooManyRequests) // Remember
+	for _, email := range []string{"a1@example.test", "a2@example.test", "a3@example.test"} {
+		attempt("203.0.113.43", email, wrong, http.StatusUnauthorized)
+	}
+	attempt("203.0.113.43", "a4@example.test", wrong, http.StatusTooManyRequests) // AnyAddress
+}
+
+// A link mailed for one password must not confirm the one that replaced it.
+func TestRepeatedRegistrationVoidsEarlierLink(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	u := w.account(t, "again@example.test", true)
+	token := w.grant(t, u, "verify")
+	if rec := w.post(t, "198.51.100.4", "/api/auth/register", `{"email":"again@example.test","password":"another-password"}`); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	w.queued(t)
+	if rec := w.post(t, "198.51.100.4", "/api/auth/verify", `{"token":"`+token+`"}`); rec.Code != http.StatusBadRequest || code(t, rec) != "auth.invalid_link" {
+		t.Fatal("stale link", rec.Code, rec.Body)
+	}
+}
+
+func TestStrangerCannotLockTheOwnerOut(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	owner := w.account(t, "owner@example.test", false)
+	const home, travel, stranger = "198.51.100.10", "198.51.100.11", "203.0.113.10"
+	if got := w.login(t, home, owner.Email, secret); got != http.StatusOK {
+		t.Fatal(got)
+	}
+	for range 10 {
+		if got := w.login(t, stranger, owner.Email, "a-wrong-password"); got != http.StatusUnauthorized {
+			t.Fatal(got)
+		}
+	}
+	if rec := w.post(t, stranger, "/api/auth/login", `{"email":"owner@example.test","password":"`+secret+`"}`); rec.Code != http.StatusTooManyRequests || code(t, rec) != "auth.too_many_attempts" {
+		t.Fatal("guessing is unbounded", rec.Code, rec.Body)
+	}
+	if got := w.login(t, travel, owner.Email, secret); got != http.StatusOK {
+		t.Fatal("a stranger locked the owner out", got)
+	}
+	// A flood from many networks reaches the ceiling for the address.
+	flood := func() {
+		t.Helper()
+		w.login(t, stranger, "owner@example.test", "a-wrong-password")
+		w.login(t, "203.0.113.11", "owner@example.test", "a-wrong-password")
+		key := sha256.Sum256([]byte("login:owner@example.test"))
+		if tag, err := pool.Exec(t.Context(), "UPDATE rate_limits SET hits=200 WHERE key=$1", key[:]); err != nil || tag.RowsAffected() != 1 {
+			t.Fatal("no counter for the address", err)
+		}
+		if got := w.login(t, "203.0.113.12", owner.Email, secret); got != http.StatusTooManyRequests {
+			t.Fatal("the ceiling does not hold on an unknown network", got)
+		}
+	}
+	flood()
+	// The owner still signs in where they did before, which clears it.
+	if got := w.login(t, home, owner.Email, secret); got != http.StatusOK {
+		t.Fatal("the flood locked the owner out at home", got)
+	}
+	if got := w.login(t, "198.51.100.12", owner.Email, secret); got != http.StatusOK {
+		t.Fatal("a login did not clear the ceiling", got)
+	}
+	// From a new network a reset does the same, even while the flood goes on.
+	flood()
+	reset := `{"token":"` + w.grant(t, owner, "reset") + `","password":"` + secret + `"}`
+	if rec := w.post(t, "198.51.100.13", "/api/auth/reset", reset); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	flood()
+	if got := w.login(t, "198.51.100.13", owner.Email, secret); got != http.StatusOK {
+		t.Fatal("a reset did not let the owner in", got)
+	}
+	// An address without an account reaches the same limits.
+	for range 10 {
+		w.login(t, stranger, "nobody-here@example.test", secret)
+	}
+	if got := w.login(t, stranger, "nobody-here@example.test", secret); got != http.StatusTooManyRequests {
+		t.Fatal("limits reveal accounts", got)
+	}
+}
+
+func TestLinksFollowTheVerifiedHost(t *testing.T) {
+	w := newWorld(t)
+	u := w.account(t, "hosts@example.test", false)
+	w.queued(t)
+	for host, want := range map[string]string{
+		"school.example":   "https://school.example/account/reset#",
+		"attacker.example": "https://app.example/account/reset#",
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/request-reset", strings.NewReader(`{"email":"`+u.Email+`"}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Forwarded-Host", "school.example")
+		r.Host = host
+		rec := httptest.NewRecorder()
+		w.handler.ServeHTTP(rec, r)
+		mails := w.queued(t)
+		if rec.Code != http.StatusNoContent || len(mails) != 1 {
+			t.Fatal(rec.Code, len(mails))
+		}
+		if text := w.deliver(t, mails[0]); !strings.Contains(text, want) {
+			t.Errorf("%s: %s", host, text)
+		}
+	}
+	// Mail queued by an earlier release has no origin.
+	old := password.EmailArgs{}
+	if err := json.Unmarshal([]byte(`{"user":"`+u.ID.String()+`","purpose":"reset","epoch":0,"delivery":"`+uuid.Must(uuid.NewV7()).String()+`"}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if text := w.deliver(t, old); !strings.Contains(text, "https://app.example/account/reset#") {
+		t.Error(text)
+	}
+}

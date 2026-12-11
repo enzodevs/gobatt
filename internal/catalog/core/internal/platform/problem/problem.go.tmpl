@@ -1,0 +1,101 @@
+// Package problem gives every API error a stable, machine-readable code, so a
+// client never has to match on the English detail.
+//
+// Importing it is enough for huma's own helpers: huma.Error404NotFound answers
+// with the code of its status, "not_found". Define a named error only where a
+// client must tell it apart from others with the same status.
+package problem
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+)
+
+// ErrorModel is the body of every API error: RFC 9457 problem details and a code.
+type ErrorModel struct { //nolint:errname // the type names the contract's schema, which clients already use
+	Title  string              `json:"title,omitempty" example:"Bad Request" doc:"A short summary of the status"`
+	Status int                 `json:"status,omitempty" example:"400" doc:"HTTP status code"`
+	Code   Code                `json:"code"`
+	Detail string              `json:"detail,omitempty" doc:"What went wrong, for a person; match on code instead"`
+	Errors []*huma.ErrorDetail `json:"errors,omitempty" doc:"The fields that failed validation"`
+}
+
+func (e *ErrorModel) Error() string  { return e.Detail }
+func (e *ErrorModel) GetStatus() int { return e.Status }
+
+// ContentType answers with the problem media type.
+func (e *ErrorModel) ContentType(ct string) string {
+	return (&huma.ErrorModel{}).ContentType(ct)
+}
+
+// With is the same error with a more specific detail.
+func (e *ErrorModel) With(detail string) *ErrorModel {
+	out := *e
+	out.Detail = detail
+	return &out
+}
+
+// Code names an error. In the contract it is an enum of every defined code.
+type Code string
+
+var defined []string
+
+func (Code) Schema(huma.Registry) *huma.Schema {
+	names := slices.Clone(defined)
+	for status := 400; status < 600; status++ {
+		if http.StatusText(status) != "" {
+			names = append(names, string(statusCode(status)))
+		}
+	}
+	slices.Sort(names)
+	s := &huma.Schema{Type: huma.TypeString, Description: "Stable machine-readable reason: match on this, never on detail"}
+	for _, name := range slices.Compact(names) {
+		s.Enum = append(s.Enum, name)
+	}
+	return s
+}
+
+// Define declares an error for a package variable, which a handler returns:
+//
+//	var errSoldOut = problem.Define(http.StatusConflict, "order.sold_out", "no seats left")
+//
+// Codes are part of the API contract: never rename one, and never call Define
+// while serving, or the code misses the contract.
+func Define(status int, code, detail string) *ErrorModel {
+	defined = append(defined, code)
+	return &ErrorModel{Title: http.StatusText(status), Status: status, Code: Code(code), Detail: detail}
+}
+
+// Write answers a raw handler's request with err:
+//
+//	problem.Write(w, huma.Error400BadRequest("invalid event"))
+func Write(w http.ResponseWriter, err huma.StatusError) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(err.GetStatus())
+	json.NewEncoder(w).Encode(err) //nolint:errcheck,errchkjson,gosec // the status is sent; a failed write means the client left
+}
+
+func statusCode(status int) Code {
+	return Code(strings.NewReplacer(" ", "_", "-", "_", "'", "").Replace(strings.ToLower(http.StatusText(status))))
+}
+
+var validationFailed = Define(http.StatusUnprocessableEntity, "validation_failed", "validation failed").Code
+
+func init() {
+	standard := huma.NewError
+	huma.NewError = func(status int, detail string, errs ...error) huma.StatusError {
+		e := &ErrorModel{Title: http.StatusText(status), Status: status, Code: statusCode(status), Detail: detail}
+		if m, ok := errors.AsType[*huma.ErrorModel](standard(status, detail, errs...)); ok {
+			e.Errors = m.Errors
+		}
+		if status == http.StatusUnprocessableEntity && len(e.Errors) > 0 {
+			e.Code = validationFailed
+		}
+		return e
+	}
+}

@@ -51,6 +51,14 @@ func TestSharedWindow(t *testing.T) {
 	if ok, err := a.Allow(t.Context(), "login:bob@example.test", 5, time.Hour); err != nil || !ok {
 		t.Fatal("a different key shared the window", ok, err)
 	}
+	if err := a.Clear(t.Context(), "login:alice@example.test", "never counted"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 6 {
+		if ok, err := b.Allow(t.Context(), "login:alice@example.test", 5, time.Hour); err != nil || ok != (i < 5) {
+			t.Fatal("a cleared key still counted", i, ok, err)
+		}
+	}
 	for _, bad := range []struct {
 		key   string
 		limit int

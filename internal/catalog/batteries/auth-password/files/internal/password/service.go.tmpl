@@ -1,7 +1,9 @@
 package password
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"example.com/stack/internal/auth"
@@ -9,8 +11,12 @@ import (
 	"example.com/stack/internal/jobs"
 	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/platform/ids"
+	"example.com/stack/internal/platform/ratelimit"
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -19,6 +25,10 @@ import (
 type Service struct {
 	*auth.Service
 	Jobs *jobs.Service
+	// RequireVerifiedEmail keeps a new account from signing in until its mailed
+	// link is opened.
+	RequireVerifiedEmail bool
+	limits               LoginLimits
 }
 
 // DeliveryKey loads a stable secret kept outside the database and job arguments.
@@ -39,16 +49,21 @@ func New(accounts *auth.Service, queue *jobs.Service) (*Service, error) {
 	if accounts == nil {
 		return nil, errors.New("password authentication requires accounts")
 	}
-	return &Service{Service: accounts, Jobs: queue}, nil
+	s := &Service{Service: accounts, Jobs: queue}
+	if err := s.SetLoginLimits(LoginLimits{}); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
-// enqueueEmail schedules account mail in tx with a fresh time-ordered delivery ID.
-func (s *Service) enqueueEmail(tx pgx.Tx, a EmailArgs) error {
+// enqueueEmail schedules account mail in tx with a fresh time-ordered delivery
+// ID. Its link leads back to the verified host this request came through.
+func (s *Service) enqueueEmail(ctx context.Context, tx pgx.Tx, a EmailArgs) error {
 	id, err := ids.New()
 	if err != nil {
 		return err
 	}
-	a.Delivery = id
+	a.Delivery, a.Origin = id, httpx.Origin(ctx)
 	return jobs.EnqueueTx(s.Jobs, tx, EmailJob, a, "email:"+id.String())
 }
 
@@ -73,83 +88,229 @@ func takeHashSlot() (func(), error) {
 	}
 }
 
-// Registrations per network address across every instance: room for a
-// classroom or an office behind one address, far below what keeps the hash
-// slots busy. Hashing is the scarce resource login shares, so both checks
-// below run before it.
-const registerLimit, registerWindow = 300, time.Hour
+type limit struct {
+	key  string
+	hits int
+	per  time.Duration
+}
 
-func (s *Service) register(ctx context.Context, in *Credentials) (*auth.AccountOut, error) {
-	// Client is empty only outside an HTTP request, where no caller can flood.
-	if client := httpx.Client(ctx); client != "" {
-		if ok, err := s.Limits.Allow(ctx, "register:"+client, registerLimit, registerWindow); err != nil {
-			return nil, huma.Error503ServiceUnavailable("registration unavailable")
+// allow counts a hit on each limit and refuses at the first one exceeded. It
+// runs before any hash, the scarce resource, and before any account lookup:
+// the refusal says nothing about who has an account.
+func (s *Service) allow(ctx context.Context, limits ...limit) error {
+	for _, l := range limits {
+		if ok, err := s.Limits.Allow(ctx, l.key, l.hits, l.per); err != nil {
+			return huma.Error503ServiceUnavailable("accounts unavailable")
 		} else if !ok {
-			return nil, huma.Error429TooManyRequests("too many registrations")
+			return errTooMany
 		}
 	}
-	email := strings.TrimSpace(in.Body.Email)
-	var taken bool
-	if err := s.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE email=lower($1))", email).Scan(&taken); err != nil {
-		return nil, huma.Error503ServiceUnavailable("registration unavailable")
-	} else if taken {
-		return nil, huma.Error409Conflict("could not create account")
+	return nil
+}
+
+// Registrations per network address across every instance: room for a
+// classroom or an office behind one address, far below what keeps the hash
+// slots busy. The second limit stops one caller from repeating one address.
+const (
+	registerLimit, registerWindow = 300, time.Hour
+	repeatLimit                   = 5
+)
+
+// register answers every admitted request the same way, after the same work:
+// whether the address was free is told only to its owner, by mail. A login
+// right after still tells, unless RequireVerifiedEmail keeps new accounts out.
+func (s *Service) register(ctx context.Context, in *Credentials) (*struct{}, error) {
+	if s.RegistrationClosed {
+		return nil, errRegistrationClosed
 	}
-	release, e := takeHashSlot()
-	if e != nil {
-		return nil, e
+	email := strings.ToLower(strings.TrimSpace(in.Body.Email))
+	// Client is empty only outside an HTTP request, where no caller can flood.
+	if client := httpx.Client(ctx); client != "" {
+		if err := s.allow(ctx, limit{"register:" + client, registerLimit, registerWindow}, limit{"register:" + client + " " + email, repeatLimit, registerWindow}); err != nil {
+			return nil, err
+		}
+	}
+	release, err := takeHashSlot()
+	if err != nil {
+		return nil, err
 	}
 	defer release()
 	encoded, err := Encode(in.Body.Password)
 	if err != nil {
-		return nil, huma.Error400BadRequest("invalid password length")
+		return nil, errPassword
 	}
-	var u sqlc.User
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := s.Q.WithTx(tx)
-		var e error
-		u, e = q.CreateUser(ctx, email)
+		u, e := q.RegisterUser(ctx, email)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return s.registerAgain(ctx, tx, email, encoded)
+		}
 		if e != nil {
 			return e
 		}
 		if e := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: u.ID, Encoded: encoded}); e != nil {
 			return e
 		}
+		if e := q.SetPending(ctx, sqlc.SetPendingParams{UserID: u.ID, Pending: s.RequireVerifiedEmail}); e != nil {
+			return e
+		}
 		if e := s.Provision(ctx, tx, u.ID); e != nil {
 			return e
 		}
-		return s.enqueueEmail(tx, EmailArgs{User: u.ID, Purpose: "verify"})
+		return s.enqueueEmail(ctx, tx, EmailArgs{User: u.ID, Purpose: "verify"})
 	})
 	if err != nil {
-		return nil, huma.Error409Conflict("could not create account")
+		slog.WarnContext(ctx, "registration refused", "error", err)
+		return nil, errRegistration
 	}
-	out := new(auth.AccountOut)
-	out.Body.ID = u.ID
-	out.Body.Email = u.Email
-	return out, nil
+	return new(struct{}), nil
 }
 
-// Login attempts per email address across every instance.
-const loginLimit, loginWindow = 10, 15 * time.Minute
+// registerAgain handles an address that has an account. The account is
+// untouched and its owner is told. Only a pending one, which nobody ever
+// signed in to, takes the new password and a new link; links mailed for the
+// previous password stop working.
+func (s *Service) registerAgain(ctx context.Context, tx pgx.Tx, email, encoded string) error {
+	q := s.Q.WithTx(tx)
+	u, err := q.LockAccount(ctx, email)
+	if err != nil {
+		return err
+	}
+	if !u.Pending {
+		ok, err := ratelimit.AllowIn(ctx, tx, "registered-mail:"+u.ID.String(), 1, 24*time.Hour)
+		if err != nil || !ok {
+			return err
+		}
+		return s.enqueueEmail(ctx, tx, EmailArgs{User: u.ID, Purpose: "registered", Epoch: u.CredentialEpoch})
+	}
+	ok, err := allowVerifyMail(ctx, tx, u.ID)
+	if err != nil || !ok {
+		return err
+	}
+	if err := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: u.ID, Purpose: "verify"}); err != nil {
+		return err
+	}
+	if err := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: u.ID, Encoded: encoded}); err != nil {
+		return err
+	}
+	return s.enqueueEmail(ctx, tx, EmailArgs{User: u.ID, Purpose: "verify", Epoch: u.CredentialEpoch})
+}
+
+// allowVerifyMail is a day's ceiling: the address may belong to someone else.
+func allowVerifyMail(ctx context.Context, tx pgx.Tx, user uuid.UUID) (bool, error) {
+	return ratelimit.AllowIn(ctx, tx, "verify-mail:"+user.String(), 5, 24*time.Hour)
+}
+
+// LoginLimits bounds login attempts, counted across every instance. A correct
+// password or a completed reset starts an address's count again.
+type LoginLimits struct {
+	// PerNetwork is what one network may try on one address, so a stranger's
+	// wrong passwords lock out only the stranger. Default 10.
+	PerNetwork int
+	// PerAddress is what all networks together may try on one address, except
+	// those its owner signed in from within Remember. Default 200.
+	PerAddress int
+	// AnyAddress is what one network may try on all addresses together: every
+	// attempt costs a password hash. Default 300.
+	AnyAddress int
+	// Window is how long attempts count. Default 15 minutes, at most a day.
+	Window time.Duration
+	// Remember is how long a network stays known after a login. Default 30 days.
+	Remember time.Duration
+}
+
+// SetLoginLimits replaces the limits before serving; a zero field is the default.
+func (s *Service) SetLoginLimits(l LoginLimits) error {
+	l.PerNetwork = cmp.Or(l.PerNetwork, 10)
+	l.PerAddress = cmp.Or(l.PerAddress, 200)
+	l.AnyAddress = cmp.Or(l.AnyAddress, 300)
+	l.Window = cmp.Or(l.Window, 15*time.Minute)
+	l.Remember = cmp.Or(l.Remember, 30*24*time.Hour)
+	if min(l.PerNetwork, l.PerAddress, l.AnyAddress) < 1 || l.Window < time.Second || l.Window > ratelimit.MaxWindow || l.Remember < 0 {
+		return errors.New("login limits: counts and times must be positive and the window at most a day")
+	}
+	s.limits = l
+	return nil
+}
+
+// known is the oldest login that still makes a network known.
+func (l LoginLimits) known() pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: time.Now().Add(-l.Remember), Valid: true}
+}
+
+func (s *Service) allowLogin(ctx context.Context, email string) error {
+	client := httpx.Client(ctx)
+	mine, everyone := loginKeys(email, client)
+	limits := []limit{{mine, s.limits.PerNetwork, s.limits.Window}}
+	if client != "" {
+		limits = append(limits, limit{"login-client:" + client, s.limits.AnyAddress, s.limits.Window})
+	}
+	if err := s.allow(ctx, limits...); err != nil {
+		return err
+	}
+	refused := s.allow(ctx, limit{everyone, s.limits.PerAddress, s.limits.Window})
+	if !errors.Is(refused, errTooMany) || client == "" {
+		return refused
+	}
+	known, err := s.Q.KnownLoginClient(ctx, sqlc.KnownLoginClientParams{Email: email, Client: clientDigest(client), Since: s.limits.known()})
+	if err != nil {
+		return huma.Error503ServiceUnavailable("login unavailable")
+	}
+	if !known {
+		return errTooMany
+	}
+	return nil
+}
+
+// loginKeys names the counters of one caller's attempts on email and of everyone's.
+func loginKeys(email, client string) (mine, everyone string) {
+	return "login:" + email + " " + client, "login:" + email
+}
+
+func clientDigest(client string) []byte {
+	sum := sha256.Sum256([]byte(client))
+	return sum[:]
+}
+
+// welcome follows a correct password or a completed reset: the owner's failed
+// attempts are forgotten and this network is remembered.
+func (s *Service) welcome(ctx context.Context, user uuid.UUID, email string) {
+	client := httpx.Client(ctx)
+	mine, everyone := loginKeys(email, client)
+	err := s.Limits.Clear(ctx, mine, everyone)
+	if client != "" {
+		err = errors.Join(err, s.Q.RememberLoginClient(ctx, sqlc.RememberLoginClientParams{UserID: user, Client: clientDigest(client), Since: s.limits.known()}))
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "login limits not cleared", "error", err)
+	}
+}
 
 func (s *Service) login(ctx context.Context, in *Credentials) (*auth.AccountOut, error) {
-	if ok, err := s.Limits.Allow(ctx, "login:"+strings.ToLower(in.Body.Email), loginLimit, loginWindow); err != nil {
-		return nil, huma.Error503ServiceUnavailable("login unavailable")
-	} else if !ok {
-		return nil, huma.Error429TooManyRequests("too many login attempts")
+	email := strings.ToLower(in.Body.Email)
+	if err := s.allowLogin(ctx, email); err != nil {
+		return nil, err
 	}
 	release, e := takeHashSlot()
 	if e != nil {
 		return nil, e
 	}
 	defer release()
-	u, err := s.Q.GetLogin(ctx, in.Body.Email)
-	if err != nil {
-		return nil, huma.Error401Unauthorized("invalid credentials")
+	u, err := s.Q.GetLogin(ctx, email)
+	unknown := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !unknown {
+		return nil, huma.Error503ServiceUnavailable("login unavailable")
 	}
-	ok, rehash := verify(in.Body.Password, u.Encoded)
-	if !ok {
-		return nil, huma.Error401Unauthorized("invalid credentials")
+	encoded := u.Encoded
+	if unknown {
+		encoded = decoy
+	}
+	ok, rehash := verify(in.Body.Password, encoded)
+	if !ok || unknown || u.Pending {
+		if s.RequireVerifiedEmail {
+			return nil, errCredentials.With("invalid credentials, or the address is not confirmed yet")
+		}
+		return nil, errCredentials
 	}
 	if rehash {
 		encoded, e := Encode(in.Body.Password)
@@ -163,6 +324,7 @@ func (s *Service) login(ctx context.Context, in *Credentials) (*auth.AccountOut,
 	if err := s.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
 		return nil, err
 	}
+	s.welcome(ctx, u.ID, email)
 	out := new(auth.AccountOut)
 	out.Body.ID = u.ID
 	out.Body.Email = u.Email

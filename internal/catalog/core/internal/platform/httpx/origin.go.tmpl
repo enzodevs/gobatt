@@ -1,0 +1,29 @@
+package httpx
+
+import (
+	"context"
+	"net/url"
+)
+
+type originKey struct{}
+
+// WithOrigin records the public origin a request arrived at, such as
+// "https://school.example", so mailed links lead back to it. Call it from
+// product middleware after the host matched a verified registration, and build
+// origin from that registration: an unchecked Host header would let anyone
+// mail your users a link to their own site. Anything but a bare origin is
+// ignored.
+func WithOrigin(ctx context.Context, origin string) context.Context {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.Scheme+"://"+u.Host != origin {
+		return ctx
+	}
+	return context.WithValue(ctx, originKey{}, origin)
+}
+
+// Origin is the verified origin of this request, or "" when the product serves
+// one host and links use PUBLIC_URL.
+func Origin(ctx context.Context) string {
+	s, _ := ctx.Value(originKey{}).(string)
+	return s
+}
