@@ -192,7 +192,7 @@ type (
 // typed at registration could be anyone's.
 func (s *Service) consume(ctx context.Context, token, purpose, password string) error {
 	if password != "" {
-		release, e := takeHashSlot()
+		release, e := takeHashSlot(ctx)
 		if e != nil {
 			return e
 		}

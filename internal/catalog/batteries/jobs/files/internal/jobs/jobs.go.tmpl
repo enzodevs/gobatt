@@ -29,6 +29,11 @@ const (
 	workflowName = "job"
 	// Attempts per job, with backoff from one second up to five minutes.
 	maxRetries = 10
+	// pollInterval is how often a worker asks the queue for work. A poll
+	// starts as many jobs as it has free slots, so short jobs start at up to
+	// JOB_CONCURRENCY every pollInterval; DBOS's default of one second capped
+	// a worker at JOB_CONCURRENCY jobs a second with the machine idle.
+	pollInterval = 100 * time.Millisecond
 	// Version lets a new build run jobs queued by the previous one. Bump it
 	// only when a multi-step workflow changes its steps incompatibly, after
 	// draining the old workers (DBOS__APPVERSION overrides it).
@@ -73,7 +78,7 @@ func New(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) (*Service, e
 	if err != nil {
 		return nil, err
 	}
-	if _, err := dbos.RegisterQueue(d, queueName, dbos.WithWorkerConcurrency(cfg.Concurrency)); err != nil {
+	if _, err := dbos.RegisterQueue(d, queueName, dbos.WithWorkerConcurrency(cfg.Concurrency), dbos.WithQueueBasePollingInterval(pollInterval)); err != nil {
 		return nil, err
 	}
 	s := &Service{DBOS: d, Enabled: cfg.Enabled, handlers: map[string]func(context.Context, json.RawMessage) error{}, schedules: map[string]schedule{}}

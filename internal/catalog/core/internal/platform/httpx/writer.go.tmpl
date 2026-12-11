@@ -18,6 +18,15 @@ const (
 type progressWriter struct {
 	http.ResponseWriter
 	owned bool
+	// status is what the handler answered, for the request log; 0 until then.
+	status int
+}
+
+func (w *progressWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *progressWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -39,6 +48,9 @@ func (w *progressWriter) extend() error {
 }
 
 func (w *progressWriter) Write(b []byte) (written int, err error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
 	for {
 		chunk := b[:min(len(b), writeChunk)]
 		if err := w.extend(); err != nil {

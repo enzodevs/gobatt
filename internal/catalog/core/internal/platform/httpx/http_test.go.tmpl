@@ -157,6 +157,32 @@ func TestLogShowsTheClientAndAProxyThatMoved(t *testing.T) {
 	}
 }
 
+// One line per request, after the handler, says what was asked and how it ended.
+func TestRequestLogCarriesPathStatusAndDuration(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		h      http.HandlerFunc
+		status string
+	}{
+		{"explicit status", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }, "418"},
+		{"body only", func(w http.ResponseWriter, _ *http.Request) {
+			if _, err := w.Write([]byte("ok")); err != nil {
+				t.Error(err)
+			}
+		}, "200"},
+		{"nothing written", func(http.ResponseWriter, *http.Request) {}, "200"},
+		{"panic", func(http.ResponseWriter, *http.Request) { panic("boom") }, "500"},
+	} {
+		var sink strings.Builder
+		h := Wrap(c.h, slog.New(slog.NewTextHandler(&sink, nil)), nil, false)
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/things/7?secret=1", nil))
+		log := sink.String()
+		if strings.Count(log, "msg=request ") != 1 || !strings.Contains(log, " path=/api/things/7 status="+c.status+" duration_ms=") || strings.Contains(log, "secret") {
+			t.Errorf("%s: %s", c.name, log)
+		}
+	}
+}
+
 func TestAnonymousCallersBehindProxyDoNotShareABucket(t *testing.T) {
 	proxies, err := ParseProxies("127.0.0.1")
 	if err != nil {

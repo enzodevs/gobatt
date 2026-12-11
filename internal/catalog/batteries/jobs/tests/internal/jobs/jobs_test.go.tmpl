@@ -128,6 +128,50 @@ func TestTransactionalEnqueue(t *testing.T) {
 	}
 }
 
+// Short jobs must not wait a second for each batch of JOB_CONCURRENCY: with
+// the queue polled once a second these 24 took six seconds.
+func TestShortJobsStartWithoutWaitingForTheNextSecond(t *testing.T) {
+	t.Setenv("WORKER_IN_SERVER", "true")
+	t.Setenv("JOB_CONCURRENCY", "4")
+	s, err := jobs.New(t.Context(), database, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total = 24
+	var ran sync.WaitGroup
+	ran.Add(total)
+	if err := jobs.Register(s, "quick", func(context.Context, note) error { ran.Done(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range total {
+		if err := jobs.EnqueueTx(s, tx, "quick", note{}, fmt.Sprintf("quick-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Stop(5 * time.Second); err != nil {
+			t.Error(err)
+		}
+	})
+	done := make(chan struct{})
+	go func() { ran.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("24 short jobs with 4 slots were not all started in 3 seconds")
+	}
+}
+
 func TestScheduleSpecs(t *testing.T) {
 	s, err := jobs.New(t.Context(), database, slog.New(slog.DiscardHandler))
 	if err != nil {

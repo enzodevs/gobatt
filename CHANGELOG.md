@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.2
+
+Fixes from a load test of one product on a small server. Nothing breaking. No migration.
+
+**Action required**
+- The `request` log line is now written when the request ends, not when it starts, and has `path`, `status` and `duration_ms`. Change log queries or alerts that expected one line before the handler ran. The query string is not logged.
+- If you raised `JOB_CONCURRENCY` only to start more short jobs a second, you can lower it again: it now bounds how many run together, nothing else.
+
+Core
+- Each `request` log line has the path, the status answered and the duration in milliseconds.
+- `slog` calls that do not go through the server's logger (product code, some batteries) now write JSON like the rest, instead of text among the JSON lines.
+- `ratelimit`: the comment on `Allow` says that windows start on the clock, so a burst across a boundary passes up to twice the limit.
+
+Batteries
+- `jobs`: **Fixed:** a worker started at most `JOB_CONCURRENCY` jobs a second, with the machine idle, because the queue was polled once a second. Free slots are now refilled ten times a second: with the default of 4, short jobs start at up to 40 a second instead of 4.
+- `auth-password`: a sign-in, registration or reset that finds both hash slots taken waits up to two seconds for one before answering 429, so a burst of honest sign-ins is served late instead of refused. `gobatt show auth-password` states the cost: about four sign-ins a second per CPU.
+
 ## 0.5.1
 
 Fixes from deploying a public demonstration of one product and writing account mail for several hosts in another. One breaking change, in lint. No migration.

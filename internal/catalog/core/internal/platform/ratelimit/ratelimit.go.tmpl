@@ -20,7 +20,9 @@ type Limiter struct{ Pool *pgxpool.Pool }
 
 // Allow records one hit for key in the current fixed window of length per and
 // reports whether the window still holds at most limit hits. Keys are stored
-// as SHA-256 digests, so an email address can be part of a key.
+// as SHA-256 digests, so an email address can be part of a key. Windows start
+// on the clock (every minute, every hour), so a burst that straddles a boundary
+// passes up to twice limit: choose limit as half of what must never happen.
 func (l Limiter) Allow(ctx context.Context, key string, limit int, per time.Duration) (bool, error) {
 	return AllowIn(ctx, l.Pool, key, limit, per)
 }
