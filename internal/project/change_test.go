@@ -109,3 +109,27 @@ func TestUpstreamRenameKeepsEditedSourceForResolution(t *testing.T) {
 		t.Fatal(string(data), err)
 	}
 }
+
+// The product and the batteries both add pages, so generation derives the
+// route tree instead of trusting either copy.
+func TestGenerateDerivesRouteTree(t *testing.T) {
+	stubCommands(t)
+	dir := filepath.Join(t.TempDir(), "app")
+	if _, err := New(t.Context(), dir, "example.test/routes", []string{"web"}); err != nil {
+		t.Fatal(err)
+	}
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "pnpm.log")
+	t.Setenv("PNPM_LOG", log)
+	if err := os.WriteFile(filepath.Join(bin, "pnpm"), []byte("#!/bin/sh\necho \"$@\" >>\"$PNPM_LOG\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := generate(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(log)
+	install, routes := strings.Index(string(got), "--dir web install"), strings.Index(string(got), "--dir web run --if-present routes")
+	if err != nil || install < 0 || routes < install {
+		t.Fatalf("%v\n%s", err, got)
+	}
+}

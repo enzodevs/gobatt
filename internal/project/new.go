@@ -144,6 +144,14 @@ func generate(ctx context.Context, dir string, formatPaths ...string) error {
 	if err := installBatteryPackages(ctx, dir); err != nil {
 		return err
 	}
+	// Batteries and the product both add pages, so the route tree is derived from the files present.
+	if _, err := fs.Stat(os.DirFS(dir), "web/src/routes"); err == nil {
+		if _, err := command(ctx, dir, "pnpm", "--dir", "web", "run", "--if-present", "routes"); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 
 	format := append([]string{"golangci-lint", "fmt"}, formatPaths...)
 	for _, args := range [][]string{{"sqlc", "generate"}, {"go", "mod", "tidy"}, {"pnpm", "--dir", "tools/schema", "install", "--frozen-lockfile"}, {"scripts/gen.sh"}, format, format} {
