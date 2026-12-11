@@ -145,7 +145,10 @@ func generate(ctx context.Context, dir string, formatPaths ...string) error {
 		return err
 	}
 	// Batteries and the product both add pages, so the route tree is derived from the files present.
-	if _, err := fs.Stat(os.DirFS(dir), "web/src/routes"); err == nil {
+	// Without the web battery, its empty folders or the product's own pages may remain.
+	_, app := fs.Stat(os.DirFS(dir), "web/package.json")
+	_, routes := fs.Stat(os.DirFS(dir), "web/src/routes")
+	if err := errors.Join(app, routes); err == nil {
 		if _, err := command(ctx, dir, "pnpm", "--dir", "web", "run", "--if-present", "routes"); err != nil {
 			return err
 		}

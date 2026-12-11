@@ -1,6 +1,7 @@
 package project
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -168,5 +169,12 @@ func TestGenerateDerivesRouteTree(t *testing.T) {
 	install, routes := strings.Index(string(got), "--dir web install"), strings.Index(string(got), "--dir web run --if-present routes")
 	if err != nil || install < 0 || routes < install {
 		t.Fatalf("%v\n%s", err, got)
+	}
+	// Removing the battery leaves its folders, and pages the product wrote.
+	if err := errors.Join(removeFile(dir, "web/package.json"), os.Remove(log), generate(t.Context(), dir)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(log); err != nil || strings.Contains(string(got), "--dir web") {
+		t.Fatalf("pnpm ran in a removed web app: %v\n%s", err, got)
 	}
 }
