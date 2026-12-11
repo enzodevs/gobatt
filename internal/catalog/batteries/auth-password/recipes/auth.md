@@ -22,7 +22,13 @@ Set options in `configure` in `cmd/server/app.go`; do not edit `internal/passwor
 
 ## Mail
 
-`options.AccountEmail` returns a subject and introduction for `verify`, `reset` and `registered`; the worker appends the private link. Links use `PUBLIC_URL`; with several hosts, follow the core `verified-host` recipe.
+`options.AccountEmail` returns a subject and introduction for `verify`, `reset` and `registered`; the worker appends the private link. Without it all three are in English. Links use `PUBLIC_URL`; with several hosts, follow the core `verified-host` recipe, and name the host or pick its language with `AccountEmailFor` instead:
+
+```go
+options.AccountEmailFor = func(ctx context.Context, purpose string) (subject, intro string) {
+    return product.AccountMail(httpx.Origin(ctx), purpose) // "https://school.example", or "" for PUBLIC_URL
+}
+```
 
 `ACCOUNT_EMAIL_KEY` must be the same 32 random bytes in hex on every instance and after every restart; local scaffolds generate one in `.env`.
 

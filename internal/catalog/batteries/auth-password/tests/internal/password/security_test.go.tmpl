@@ -676,6 +676,37 @@ func TestStrangerCannotLockTheOwnerOut(t *testing.T) {
 	}
 }
 
+// The mail is written in a job, long after the request that named the host.
+func TestMailCanNameTheVerifiedHost(t *testing.T) {
+	w := newWorld(t)
+	w.worker.Render = func(string) (string, string) { return "unaware of hosts", "" }
+	w.worker.RenderFor = func(ctx context.Context, purpose string) (string, string) {
+		return purpose + " at [" + httpx.Origin(ctx) + "]", ""
+	}
+	for host, origin := range map[string]string{"school.example": "https://school.example", "attacker.example": ""} {
+		taken := w.account(t, "taken@"+host, false)
+		for _, c := range []struct{ purpose, path, body string }{
+			{"reset", "/api/auth/request-reset", `{"email":"` + taken.Email + `"}`},
+			{"registered", "/api/auth/register", `{"email":"` + taken.Email + `","password":"` + secret + `"}`},
+			{"verify", "/api/auth/register", `{"email":"new@` + host + `","password":"` + secret + `"}`},
+		} {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, c.path, strings.NewReader(c.body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-Forwarded-Host", "school.example")
+			r.Host = host
+			rec := httptest.NewRecorder()
+			w.handler.ServeHTTP(rec, r)
+			mails := w.queued(t)
+			if rec.Code != http.StatusNoContent || len(mails) != 1 {
+				t.Fatal(host, c.purpose, rec.Code, len(mails))
+			}
+			if text := w.deliver(t, mails[0]); !strings.Contains(text, "Subject: "+c.purpose+" at ["+origin+"]\n") {
+				t.Errorf("%s: %s", host, text)
+			}
+		}
+	}
+}
+
 func TestLinksFollowTheVerifiedHost(t *testing.T) {
 	w := newWorld(t)
 	u := w.account(t, "hosts@example.test", false)

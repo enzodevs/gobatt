@@ -1,4 +1,6 @@
 AccountEmail password.EmailRenderer
+// AccountEmailFor replaces AccountEmail in a product with several hosts: httpx.Origin(ctx) is the one the mail was asked from.
+AccountEmailFor password.HostEmailRenderer
 // RequireVerifiedEmail makes a new account open its mailed link, and choose its password there, before it can sign in.
 RequireVerifiedEmail bool
 // LoginLimits bounds wrong passwords; a zero field keeps its default.

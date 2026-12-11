@@ -14,6 +14,8 @@
 - A 400 means the link expired or was used: offer a new one. A 429 or a lost connection keeps what was typed.
 - Hooks are in `lib/account.ts`; input rules and their test in `lib/account-input.ts`.
 
+**In another language.** Besides `src/routes` and `src/pages`, the starter's words are in `components.tsx`, `controls.tsx`, `lib/explain.ts` (and its test) and `lib/account-input.ts`. Set `lang` and the title in `index.html`, and `APP_NAME` in `lib/title.ts`, which arrives as "App". `explain` shows the API's English `detail`: translate by `code`. The mail is English too until you set `options.AccountEmail`.
+
 **After upgrading a project that edited its pages.** `routes/__root.tsx` is yours, so the upgrade leaves it alone and the new pages sit behind your sign-in until you let public routes through. With your own root component still named `Shell`:
 
 ```tsx
@@ -26,7 +28,7 @@ function Root() {
 }
 ```
 
-The new pages are in English and draw input borders with the color token `control`. If you edited `web/src/index.css`, copy `--color-control` (light and dark) from `.gobatt/base/web/src/index.css`.
+The new pages draw input borders with the color token `control`. If you edited `web/src/index.css`, copy `--color-control` (light and dark) from `.gobatt/base/web/src/index.css`.
 
 A page your project already had at the same file path is kept as it is. If another file under `src/routes` serves the same URL, delete one of the two.
 

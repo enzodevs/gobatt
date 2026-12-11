@@ -4,5 +4,5 @@ passwords.Key,passwords.RequireVerifiedEmail=emailKey,options.RequireVerifiedEma
 if err:=passwords.SetLoginLimits(options.LoginLimits);err!=nil{return err}
 if err:=passwords.SetAccountLimits(options.AccountLimits);err!=nil{return err}
 passwords.Register(api)
-if err:=jobs.Register(jobService,password.EmailJob,(&password.EmailWorker{Pool:pool,Mail:mailer,Origin:cfg.PublicURL,Key:emailKey,Render:options.AccountEmail,Limits:options.AccountLimits}).Work);err!=nil{return err}
+if err:=jobs.Register(jobService,password.EmailJob,(&password.EmailWorker{Pool:pool,Mail:mailer,Origin:cfg.PublicURL,Key:emailKey,Render:options.AccountEmail,RenderFor:options.AccountEmailFor,Limits:options.AccountLimits}).Work);err!=nil{return err}
 if err:=jobs.Schedule(jobService,"forget_login_networks","1h",passwords.ForgetNetworks);err!=nil{return err}

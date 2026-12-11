@@ -39,8 +39,15 @@ type EmailArgs struct {
 // purpose is "verify", "reset", or "registered": someone tried to register an
 // address that has an account already.
 type EmailRenderer func(purpose string) (subject, intro string)
+
+// HostEmailRenderer is an EmailRenderer that knows where the mail was asked
+// from: httpx.Origin(ctx) is that verified host, as when the request came in,
+// or "" for PUBLIC_URL.
+type HostEmailRenderer func(ctx context.Context, purpose string) (subject, intro string)
 type EmailWorker struct {
 	Render EmailRenderer
+	// RenderFor replaces Render.
+	RenderFor HostEmailRenderer
 	Pool   *pgxpool.Pool
 	Mail   *mail.Mailer
 	Origin string
@@ -77,6 +84,17 @@ func (w *EmailWorker) send(ctx context.Context, a EmailArgs, email, subject, int
 	return w.Mail.Send(ctx, email, subject, body)
 }
 
+// words is the product's subject and introduction, or the given ones.
+func (w *EmailWorker) words(ctx context.Context, a EmailArgs, subject, intro string) (productSubject, productIntro string) {
+	switch {
+	case w.RenderFor != nil:
+		return w.RenderFor(httpx.WithOrigin(ctx, a.Origin), a.Purpose)
+	case w.Render != nil:
+		return w.Render(a.Purpose)
+	}
+	return subject, intro
+}
+
 func (w *EmailWorker) registered(ctx context.Context, a EmailArgs) error {
 	u, err := sqlc.New(w.Pool).GetUser(ctx, a.User)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -85,10 +103,7 @@ func (w *EmailWorker) registered(ctx context.Context, a EmailArgs) error {
 	if err != nil {
 		return fmt.Errorf("registered account: %w", err)
 	}
-	subject, intro := "You already have an account", "Someone, maybe you, tried to register with this address. You already have an account: sign in, or reset the password if you forgot it. If it was not you, ignore this message."
-	if w.Render != nil {
-		subject, intro = w.Render(a.Purpose)
-	}
+	subject, intro := w.words(ctx, a, "You already have an account", "Someone, maybe you, tried to register with this address. You already have an account: sign in, or reset the password if you forgot it. If it was not you, ignore this message.")
 	return w.send(ctx, a, u.Email, subject, intro, "/")
 }
 
@@ -145,10 +160,7 @@ ON CONFLICT(user_id,purpose) DO UPDATE SET delivery=excluded.delivery WHERE acco
 	if email == "" {
 		return nil
 	}
-	subject, intro := a.Purpose+" your account", ""
-	if w.Render != nil {
-		subject, intro = w.Render(a.Purpose)
-	}
+	subject, intro := w.words(ctx, a, a.Purpose+" your account", "")
 	return w.send(ctx, a, email, subject, intro, "/account/"+a.Purpose+"#"+token)
 }
 
