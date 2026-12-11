@@ -7,6 +7,8 @@ import (
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/jobs"
 	"example.com/stack/internal/platform/env"
+	"example.com/stack/internal/platform/problem"
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -210,25 +212,25 @@ func decode(event stripe.Event, object any) error {
 
 func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Secret == "" && s.cfg.ConnectSecret == "" {
-		http.Error(w, "integration disabled", http.StatusServiceUnavailable)
+		problem.Write(w, huma.Error503ServiceUnavailable("integration disabled"))
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		problem.Write(w, huma.Error400BadRequest("invalid request body"))
 		return
 	}
 	event, err := s.verify(body, r)
 	id, kind, account := event.ID, string(event.Type), event.Account
 	if err != nil || id == "" || kind == "" || len(id) > 255 || len(kind) > 255 {
-		http.Error(w, "invalid event", http.StatusBadRequest)
+		problem.Write(w, huma.Error400BadRequest("invalid event"))
 		return
 	}
 	ctx := r.Context()
 	workspace := s.workspace
 	if account != "" {
 		if s.options.Workspace == nil {
-			http.Error(w, "Connect routing disabled", http.StatusBadRequest)
+			problem.Write(w, huma.Error400BadRequest("Connect routing disabled"))
 			return
 		}
 		workspace, err = s.options.Workspace(ctx, account)
@@ -238,13 +240,13 @@ func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil || workspace == uuid.Nil {
-			http.Error(w, "account unavailable", http.StatusServiceUnavailable)
+			problem.Write(w, huma.Error503ServiceUnavailable("account unavailable"))
 			return
 		}
 	}
 	paid, err := paymentOf(event)
 	if err != nil {
-		http.Error(w, "invalid payment event", http.StatusBadRequest)
+		problem.Write(w, huma.Error400BadRequest("invalid payment event"))
 		return
 	}
 	if paid.intent != "" {
@@ -252,7 +254,7 @@ func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case e == nil:
 			if (account != "" && op.WorkspaceID != workspace) || !paid.agrees(op) {
-				http.Error(w, "payment operation mismatch", http.StatusBadRequest)
+				problem.Write(w, huma.Error400BadRequest("payment operation mismatch"))
 				return
 			}
 			workspace = op.WorkspaceID
@@ -260,12 +262,12 @@ func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 			// A refund of a payment made elsewhere routes like any other event.
 		default:
 			// The webhook can arrive before the intent worker records the provider ID.
-			http.Error(w, "operation unavailable", http.StatusServiceUnavailable)
+			problem.Write(w, huma.Error503ServiceUnavailable("operation unavailable"))
 			return
 		}
 	}
 	if workspace == uuid.Nil {
-		http.Error(w, "unroutable event", http.StatusBadRequest)
+		problem.Write(w, huma.Error400BadRequest("unroutable event"))
 		return
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -276,7 +278,7 @@ func (s *Service) Receive(w http.ResponseWriter, r *http.Request) {
 		return jobs.EnqueueTx(s.jobs, tx, EventJob, EventArgs{workspace, id}, "stripe-event:"+workspace.String()+":"+id)
 	})
 	if err != nil {
-		http.Error(w, "inbox unavailable", http.StatusServiceUnavailable)
+		problem.Write(w, huma.Error503ServiceUnavailable("inbox unavailable"))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

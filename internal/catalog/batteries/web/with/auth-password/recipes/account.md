@@ -4,7 +4,8 @@
 
 **Do this in a new product**
 1. Link the sign-in form to the reset request: `<Link to="/account/forgot">Forgot your password?</Link>`.
-2. In the shell (`routes/__root.tsx`), if the product wants confirmed addresses, show one line while `account.verified` is false, with `<Link to="/account/verify">Confirm your email</Link>`. That page sends a new link to a signed-in account.
+2. A sign-up form posts to `/api/auth/register`, which answers 204 with no body for every address, taken or free. Post the same credentials to login next: a new account signs in at once. With `RequireVerifiedEmail`, show "check your mail" instead.
+3. In the shell (`routes/__root.tsx`), if the product wants confirmed addresses, show one line while `account.verified` is false, with `<Link to="/account/verify">Confirm your email</Link>`. That page sends a new link to a signed-in account.
 
 **Keep when you edit**
 - The token stays in the URL fragment: never send it in a query string, log it or store it.

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -69,6 +70,9 @@ func TestSignedInbox(t *testing.T) {
 		s.Receive(rec, req)
 		if rec.Code != want {
 			t.Fatalf("response: %d %s", rec.Code, rec.Body.String())
+		}
+		if code := map[int]string{400: `"code":"bad_request"`, 503: `"code":"service_unavailable"`}[want]; !strings.Contains(rec.Body.String(), code) {
+			t.Fatalf("no stable code: %s", rec.Body)
 		}
 	}
 	future := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: key, Timestamp: time.Now().Add(webhook.DefaultTolerance + time.Minute)})
