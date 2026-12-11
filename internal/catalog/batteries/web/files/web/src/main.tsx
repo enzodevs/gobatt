@@ -18,11 +18,15 @@ const queryClient: QueryClient = new QueryClient({
       }
     },
   }),
-  defaultOptions: { queries: { retry: shouldRetry, refetchOnWindowFocus: false } },
+  defaultOptions: {
+    // "always" makes a request fail at once when offline, so the page can say so; by default it would wait silently.
+    queries: { networkMode: "always", refetchOnReconnect: true, retry: shouldRetry, refetchOnWindowFocus: false },
+    mutations: { networkMode: "always" },
+  },
 });
 
 // The route tree is generated from src/routes (pnpm routes): a file there is a route.
-const router = createRouter({ routeTree });
+const router = createRouter({ routeTree, scrollRestoration: true });
 
 // Registering the router types every Link, navigate and redirect: a path,
 // param or search value no route accepts fails `pnpm typecheck`.

@@ -57,6 +57,14 @@ func exerciseUpgrade(t *testing.T, interrupt bool) {
 	if err := write(dir, guard, []byte("product guard")); err != nil {
 		t.Fatal(err)
 	}
+	// A page this release adds, which the product had already written itself.
+	const page = "web/src/routes/account.reset.tsx"
+	if err := removeFile(dir, ".gobatt/base/"+page); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, page, []byte("product page")); err != nil {
+		t.Fatal(err)
+	}
 	if summary, err := Doctor(t.Context(), dir); err != nil || strings.Contains(summary, guard) {
 		t.Fatal(summary, err)
 	}
@@ -142,6 +150,12 @@ func exerciseUpgrade(t *testing.T, interrupt bool) {
 		}
 		if got, err := os.ReadFile(filepath.Join(dir, guard)); err != nil || string(got) != "product guard" {
 			t.Fatal("product guard overwritten", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, page)); err != nil || string(got) != "product page" {
+			t.Fatal("product page overwritten", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, ".gobatt", "base", page)); err != nil || string(got) != string(files[page]) {
+			t.Fatal("snapshot misses the added page", err)
 		}
 		got, err := os.ReadFile(filepath.Join(dir, owned))
 		if err != nil || string(got) != local {

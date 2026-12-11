@@ -70,8 +70,8 @@ export function useSignOut() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async () => {
-      const { response } = await api.POST("/api/auth/logout");
-      if (!response.ok && response.status !== 401) throw new Error(response.statusText || `HTTP ${response.status}`);
+      const { error, response } = await api.POST("/api/auth/logout");
+      if (response.status !== 401) unwrap({ error, response });
     },
     onSuccess: () => {
       qc.removeQueries({ queryKey: keys.account });

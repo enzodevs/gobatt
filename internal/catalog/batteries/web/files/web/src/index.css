@@ -8,6 +8,7 @@
   --color-ink: oklch(0.23 0.012 255);
   --color-muted: oklch(0.48 0.012 255);
   --color-line: oklch(0.91 0.005 255);
+  --color-control: oklch(0.6 0.012 255); /* input borders: 3:1 on surface */
   --color-accent: oklch(0.48 0.13 258);
   --color-danger: oklch(0.52 0.17 27);
 }
@@ -19,6 +20,7 @@
     --color-ink: oklch(0.94 0.004 255);
     --color-muted: oklch(0.72 0.01 255);
     --color-line: oklch(0.31 0.01 255);
+    --color-control: oklch(0.56 0.012 255);
     --color-accent: oklch(0.75 0.11 258);
     --color-danger: oklch(0.72 0.15 27);
   }
@@ -33,5 +35,22 @@
   }
   :focus-visible {
     @apply outline-2 outline-offset-2 outline-accent;
+  }
+}
+
+@layer components {
+  .loading {
+    animation: appear 150ms ease-out 200ms backwards;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .loading {
+      animation-duration: 1ms;
+    }
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
   }
 }
