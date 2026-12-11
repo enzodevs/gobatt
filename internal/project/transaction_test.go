@@ -463,3 +463,33 @@ func TestChangesNeverCommitUnrelatedWork(t *testing.T) {
 		}
 	}
 }
+
+func TestCommitSummaryCountsFiles(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := command(t.Context(), dir, "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.test"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	git("init", "-q")
+	git("commit", "-q", "--allow-empty", "-m", "start")
+	for _, c := range []struct {
+		files []string
+		want  string
+	}{{nil, "(0 files)"}, {[]string{"a"}, "(1 file)"}, {[]string{"b", "c d"}, "(2 files)"}} {
+		before := git("rev-parse", "HEAD")
+		for _, name := range c.files {
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		git("add", "-A")
+		git("commit", "-q", "--allow-empty", "-m", "change")
+		if got, err := committed(t.Context(), dir, before); err != nil || !strings.HasSuffix(got, c.want) {
+			t.Errorf("%q, %v: want %s", got, err, c.want)
+		}
+	}
+}

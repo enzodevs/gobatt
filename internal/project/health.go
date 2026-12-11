@@ -466,7 +466,15 @@ func committed(ctx context.Context, dir, before string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("committed %s (%d files)", subject, strings.Count(paths, "\n")+1), nil
+	count := 0
+	for range strings.Lines(paths) {
+		count++
+	}
+	unit := "files"
+	if count == 1 {
+		unit = "file"
+	}
+	return fmt.Sprintf("committed %s (%d %s)", subject, count, unit), nil
 }
 
 func States(dir string) (map[string]string, error) {
