@@ -26,6 +26,8 @@ function Root() {
 }
 ```
 
+The new pages are in English and draw input borders with the color token `control`. If you edited `web/src/index.css`, copy `--color-control` (light and dark) from `.gobatt/base/web/src/index.css`.
+
 A page your project already had at the same file path is kept as it is. If another file under `src/routes` serves the same URL, delete one of the two.
 
 Check by hand once: sign up, open the mailed link signed out, confirm, then open it again and see the expired state.
