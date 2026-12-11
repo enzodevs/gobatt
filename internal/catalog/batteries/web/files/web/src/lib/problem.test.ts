@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiError, isCode, isStatus, shouldRetry, unwrap } from "./problem.ts";
+import { ApiError, isStatus, shouldRetry, unwrap } from "./problem.ts";
 
 const answer = (status: number, statusText = "") => new Response(null, { status, statusText });
 
@@ -9,10 +9,6 @@ test("unwrap returns 2xx data and throws the problem detail otherwise", () => {
   assert.throws(
     () => unwrap({ error: { status: 403, detail: "only owners" }, response: answer(403, "Forbidden") }),
     (e) => isStatus(e, 403) && (e as ApiError).message === "only owners",
-  );
-  assert.throws(
-    () => unwrap({ error: { code: "workspace.not_found" }, response: answer(404) }),
-    (e) => isCode(e, "conflict", "workspace.not_found") && !isCode(e, "not_found"),
   );
   assert.throws(() => unwrap({ error: "", response: answer(502) }), (e) => isStatus(e, 502) && (e as Error).message === "HTTP 502");
 });

@@ -1,7 +1,4 @@
-import type { components } from "../../../api/schema.d.ts";
-
-/** Every reason the API gives for an error, from the contract. Match on it, never on the message. */
-export type ErrorCode = components["schemas"]["ErrorModel"]["code"];
+import type { ErrorCode } from "./error-code.ts";
 
 /** A non-2xx API answer. Queries throw it instead of caching an error body as data. */
 export class ApiError extends Error {
@@ -34,9 +31,6 @@ export function unwrap<T>({ data, error, response }: Result<T>): T {
 
 export const isStatus = (error: unknown, ...status: number[]) =>
   error instanceof ApiError && status.includes(error.status);
-
-export const isCode = (error: unknown, ...code: ErrorCode[]) =>
-  error instanceof ApiError && error.code !== undefined && code.includes(error.code);
 
 /** Repeating a 4xx answer gives the same answer; network errors and 5xx get one more try. */
 export const shouldRetry = (count: number, error: unknown) =>

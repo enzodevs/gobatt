@@ -1,4 +1,5 @@
-import { api, isCode } from "./api";
+import { api } from "./api";
+import { isCode } from "./error-code";
 
 // Never called. `pnpm typecheck` fails if the generated client stops rejecting
 // calls the contract does not allow, so the types cannot silently become `any`.
