@@ -10,6 +10,8 @@ Multi-step work that must survive restarts between steps (wait for an approval, 
 
 Recurring work: `jobs.Schedule(r.Jobs, "expire_holds", "30s", func(ctx context.Context, due time.Time) error {...})` beside `jobs.Register`. The second string is an interval that divides a minute, an hour or a day, or a five-field cron in UTC (`"0 3 * * *"`). Each due time runs once across restarts and instances; removing the call stops the schedule. Keep the run short and idempotent: claim rows with `FOR UPDATE SKIP LOCKED`, and enqueue a job for anything that must be retried for long. Do not call `dbos.CreateSchedule`: it fails on the second boot.
 
+Rolling deploys: old and new instances share one queue, so an old one can take a due time of a schedule, or a job, that only the new version registers. It fails there and is not tried again. When one lost run matters, stop the old workers first, or register the handler in one release and enqueue it in the next. An old instance that restarts also removes schedules only the new version has, until a new one starts.
+
 Set `JOB_CONCURRENCY` (per process, 1–1000, default 4) and `WORKER_IN_SERVER=false` on web-only processes. With several hosts, give each a stable `DBOS__VMID`; work in flight on a host that is gone for good resumes when a process starts once with that host's ID.
 
 Test a rolled-back transaction (no run), a duplicate id (one run) and a permanent failure (no retry). Finish with `gobatt check`.
