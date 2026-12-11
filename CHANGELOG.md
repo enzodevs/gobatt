@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.5.0
+
+Fixes from building, deploying and attacking two products (one multi-school with the web app, one selling tickets under load). Breaking where noted; `gobatt upgrade` accepts 0.2, 0.3 and 0.4 projects.
+
+**Action required**
+- Migrations `auth-password/00102` and `payments/00603`, if those batteries are installed.
+- Sign-up pages: `POST /api/auth/register` now answers 204 with no body, also for a taken address. Post the same credentials to login next.
+- Pages that load anything from another origin (Stripe.js, remote images, presigned uploads): extend `options.ContentPolicy`.
+- Tests that set `STRIPE_*` and call `payments.NewWithOptions`: pass `Config: &payments.Config{...}`.
+- Web apps with `auth-password`: if you edited `web/src/routes/__root.tsx`, let public routes through, or mailed links open behind your sign-in; if you edited `web/src/index.css`, add the color token `--color-control`. The new account pages are in English. Recipe `web/account.md`.
+- Scripts that look for the gate step `e2e`: it is now `api-smoke`.
+
+Security
+- Lockset 2026.12.17: Go 1.27.5, `golang.org/x/net` v0.64.0 and `golang.org/x/crypto` v0.60.0 clear GO-2026-7038, GO-2026-7051 and GO-2026-7052. New trusted hashes for `scripts/gate-check.sh` and `scripts/e2e.sh`. The upgrade moves the project's Dockerfile and CI to Go 1.27.5.
+- **Fixed: login and registration told who has an account.** Login hashes once whether or not the address exists; registration answers the same for every address and tells the owner by mail. By default one leak remains: registering and then signing in. `options.RequireVerifiedEmail` closes it, and then a new account signs in only after its mailed link is opened.
+- **Fixed: ten wrong passwords locked the owner out.** Attempts count per address and network, with a ceiling per address that does not stop a network the owner used in the last 30 days. `options.LoginLimits` changes the numbers.
+- **Fixed:** a NUL or invalid UTF-8 in text input answered 500; it is now 422 `invalid_text`.
+- **Breaking:** responses carry a Content-Security-Policy: pages load only from their own origin, API answers load nothing. Recipe `http`.
+- A client has 30 seconds to take each 64 KB of a response; a stalled one is dropped, a moving stream or download is not.
+- Deploy recipes set `SESSION_COOKIE_NAME=__Host-session` for new deployments. Changing it in an existing one signs everyone out.
+
+Core
+- **Breaking:** every API error is a problem document with a stable `code`, which the contract lists; match on it, not on the text. Define your own with `problem.Define` (recipe `errors`). Errors that were plain text (rate limit, cross-origin, panic, readiness, webhooks, payments) are JSON too. Code that asserted `*huma.ErrorModel` uses `*problem.ErrorModel`.
+- `appOptions.Start func(ctx, registries) error` runs after the batteries are built and before routes and workers; its `ctx` ends when the server stops. Build the product's service once in `configure` and let battery handlers, `Routes` and `Start` share it, with no package variable. `registerApp` still runs.
+- **Breaking:** a route whose input embeds an unexported struct with path, query, header, cookie or form fields stops the server at startup with a message: those fields were silently empty. Export the embedded type.
+- `testdb.Address()` gives each simulated client of a test its own address, so rate limits do not leak between tests.
+- `httpx.WithOrigin` names the verified host of a request for links in mail; `ratelimit.Limiter.Clear` forgets counters.
+- New recipes: `errors`, `http`, `product-roles` (a team table and typed roles) and `bulk-sql` (the multi-array insert sqlc accepts).
+
+auth-password
+- **Breaking:** `POST /api/auth/register` answers 204 without a body, instead of the account or 409.
+- **Breaking:** `options.AccountEmail` is also called with the purpose `registered`, when someone registers an address that has an account.
+- `options.ClosedRegistration` turns public registration off; `auth-oidc` honours it for first logins.
+- Invitations are a recipe with code to copy (`invitations`), not routes.
+
+payments
+- Refunds: `Service.QueueRefund` refunds all or part of a payment in the caller's transaction, and `payments.Options.HandleRefund` hears the result. Subscribe the Stripe endpoint to `refund.created`, `refund.updated` and `refund.failed`. Recipe `refund`.
+- Refund events and `charge.refunded` go to the workspace of the payment they are about and must fit its amount and currency, instead of going to `STRIPE_WORKSPACE_ID`.
+- **Fixed: a payment intent Stripe refused could never be created,** because every retry reused the idempotency key. The refusal is stored; calling `QueueIntent` again retries with a new key.
+- `Service.ClientSecret` reads the buyer's client secret from Stripe; nothing is stored.
+- **Breaking:** `payments.NewWithOptions` does not read the environment and fails without `Options.Config`; `payments.New` is removed. The server still reads `STRIPE_*`.
+
+jobs and realtime
+- `jobs.Schedule(r.Jobs, name, "30s" or "0 3 * * *", run)` runs recurring work once per due time, across restarts and instances; a schedule removed from the code stops. Intervals follow the clock, cron has five fields in UTC. A product that called `dbos.ApplySchedules` keeps working; when it moves to `jobs.Schedule`, delete the old schedule (`dbos.DeleteSchedule`) or both run.
+- `realtime` is now a code battery (`gobatt add realtime`): `realtime.Notify(ctx, tx, topic)` wakes the subscribers of a topic on every instance when the transaction commits, over one connection per instance that reconnects and recovers missed changes. Its recipe holds the event stream; projects lose the recipe file until they add the battery.
+
+web
+- With `auth-password`, the starter has pages for the mailed links: confirm email, forgotten password and new password. A route with `staticData: { public: true }` renders without the sign-in shell.
+- Offline requests fail at once with a message. New starter controls, skip link, focus on navigation, page titles and error page. `isCode(error, "...")` is checked against the contract's codes by `tsc`.
+- New recipes `craft` and `craft-rules` on building pages that match the starter.
+
+CLI and gate
+- `gobatt add`, `remove` and `upgrade` report the commit they made, and a refusal in a dirty tree names the files. `gobatt <command> --help` says what each commits.
+- **Breaking:** `gobatt upgrade --continue` refuses untracked files that the upgrade did not create; `git add` the ones that belong to it.
+- `new`, `add`, `remove` and `upgrade` regenerate the web route tree, and an upgrade keeps a file you already wrote under `web/src` at a path the release adds.
+- The gate's `e2e` step is named `api-smoke`: it sends HTTP requests to a local server and never drives a browser.
+
+Known and not changed: during a rolling deploy, an old instance that restarts removes the schedules only the new version has, until a new instance starts.
+
 ## 0.4.1
 
 Fixes from deploying, load testing and security testing the same product behind a reverse proxy. No code change is needed in products. **Action required when the server runs behind a reverse proxy (Kamal included): set `TRUSTED_PROXIES`.** Without it all visitors still count as one caller, and they now also share one registration limit; the server logs a warning when it sees this.
