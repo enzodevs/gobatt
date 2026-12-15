@@ -25,18 +25,23 @@ options.LoginCodeMail = func(ctx context.Context, m logincode.Mail) (subject, bo
 }
 ```
 
-- `options.LoginCodeLimits` sets mails per hour (`PerNetwork`, `Repeats`) and per `Life` (`PerAddress`), wrong codes per address and day (`Wrong`) and `Life`. Think twice before raising `Wrong`: each guess has one chance in a million.
-- `options.ClosedRegistration` and `options.Provision` work as with the other sign-in batteries.
+- `options.LoginCodeLimits` sets mails per hour (`PerNetwork`, `Repeats`) and per `Life` (`PerAddress`), wrong codes per address and day (`Wrong`) and `Life`. Each guess has one chance in a million.
+
+## A signed-in person
+
+- **Prove it is you:** `POST /api/auth/prove/code/request`, then `POST /api/auth/prove/code` `{request, code}`. Opens changes that answer 403 `auth.proof_required`.
+- **Add or change the address:** `POST /api/auth/email/request` `{email}`, then `POST /api/auth/email` `{request, code}`. It needs a recent proof; 409 `auth.email_taken` comes only after the code.
+- `options.CodeNoticeMail` writes these mails: `m.Purpose` is `prove`, `address` or `moved` (no code).
 
 ## With other sign-in batteries
 
 - The code reaches the account that owns the address, however it was created. If that address was never proved, its sessions and API tokens end and its password stops working, because a stranger may have registered it. Its owner sets a new password with a reset.
-- `auth-oidc` never links by address: someone whose account was opened by code cannot start using Google with the same address. The other way round works, and means that whoever reads the address an account was opened with can enter it, even after its owner moved to another one at Google. When an address changes hands, change `users.email` or delete the account.
+- Whoever reads the account's address can enter it. When an address changes hands, the owner must change it or delete the account.
 - Removing `auth-password` keeps its table. Before adding it back, run `UPDATE password_credentials SET pending=true`, or passwords typed by strangers work again. Owners set new ones with a reset.
 
 ## With several hosts
 
-The link leads to the verified host it was asked from, and signs in to the whole product, not to one workspace. Whoever controls that host's DNS can read it. Pass a customer's own domain to `httpx.WithOrigin` only if you accept that; without it, links use `PUBLIC_URL`.
+The link leads to the verified host it was asked from, and signs in to the whole product, not to one workspace. Whoever controls that host's DNS can read it: pass a customer's own domain to `httpx.WithOrigin` only if you accept that.
 
 ## Change the battery
 

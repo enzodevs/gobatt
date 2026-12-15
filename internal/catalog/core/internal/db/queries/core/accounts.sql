@@ -1,5 +1,10 @@
 -- name: CreateUser :one
-INSERT INTO users(email) VALUES(lower(sqlc.arg(email))) RETURNING *;
+-- An empty email opens an account without one.
+INSERT INTO users(email) VALUES(NULLIF(lower(sqlc.arg(email)::text),'')) RETURNING *;
+-- name: LockAccountRow :one
+SELECT * FROM users WHERE id=$1 FOR UPDATE;
+-- name: SetUserEmail :exec
+UPDATE users SET email=lower(sqlc.arg(email)::text),verified_at=now() WHERE id=$1;
 -- name: GetUser :one
 SELECT * FROM users WHERE id=$1;
 -- name: CreateWorkspace :one

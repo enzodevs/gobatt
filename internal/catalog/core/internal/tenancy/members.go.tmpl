@@ -20,7 +20,7 @@ import (
 type (
 	MemberInfo struct {
 		User  uuid.UUID `json:"user"`
-		Email string    `json:"email"`
+		Email string    `json:"email,omitempty"`
 		Role  Role      `json:"role" enum:"owner,admin,member"`
 	}
 	membersIn struct {
@@ -61,7 +61,7 @@ func (s Service) registerMembers(api huma.API) {
 		}
 		list := make([]MemberInfo, 0, len(rows))
 		for _, r := range rows {
-			list = append(list, MemberInfo{User: r.ID, Email: r.Email, Role: Role(r.Role)})
+			list = append(list, MemberInfo{User: r.ID, Email: r.Email.String, Role: Role(r.Role)})
 		}
 		return &memberList{list}, nil
 	})

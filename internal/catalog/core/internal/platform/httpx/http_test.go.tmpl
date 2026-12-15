@@ -11,7 +11,7 @@ import (
 )
 
 func TestCrossSitePost(t *testing.T) {
-	h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("foreign request reached handler") }), slog.Default(), nil, false)
+	h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("foreign request reached handler") }), slog.Default(), nil, false, nil)
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://app.test/api/chat", nil)
 	r.Header.Set("Origin", "https://elsewhere.test")
 	w := httptest.NewRecorder()
@@ -23,7 +23,7 @@ func TestCrossSitePost(t *testing.T) {
 
 func TestUserLimit(t *testing.T) {
 	uid := "one"
-	h := LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), func(*http.Request) string { return uid }, nil)
+	h := LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), RequestLimit{}, func(*http.Request) string { return uid }, nil)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil)
 	for range 30 {
 		h.ServeHTTP(httptest.NewRecorder(), req)
@@ -42,7 +42,11 @@ func TestUserLimit(t *testing.T) {
 }
 
 func TestVisitorsExpire(t *testing.T) {
-	l := limiter{visitors: make(map[string]visitor)}
+	slow := limiter{visitors: make(map[string]visitor), rate: 1.0 / 3600, burst: 1}
+	if start := time.Now(); !slow.allow("device", start) || slow.allow("device", start.Add(30*time.Minute)) {
+		t.Fatal("a slow limit refilled before its time")
+	}
+	l := limiter{visitors: make(map[string]visitor), rate: 5, burst: 30}
 	now := time.Now()
 	for range 30 {
 		if !l.allow("first", now) {
@@ -70,7 +74,7 @@ func TestBodyReadDeadline(t *testing.T) {
 		if left := time.Until(w.until); left <= 0 || left > time.Minute {
 			t.Fatal("body read has no bounded deadline", left)
 		}
-	}), slog.Default(), nil, false).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/test", strings.NewReader("body")))
+	}), slog.Default(), nil, false, nil).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/test", strings.NewReader("body")))
 }
 
 func TestClientBehindProxy(t *testing.T) {
@@ -92,7 +96,7 @@ func TestClientBehindProxy(t *testing.T) {
 		{"mapped IPv4", "[::ffff:127.0.0.1]:1", "198.51.100.1", "198.51.100.1"},
 	} {
 		var got string
-		h := Wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = Client(r.Context()) }), slog.Default(), proxies, false)
+		h := Wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = Client(r.Context()) }), slog.Default(), proxies, false, nil)
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil)
 		r.RemoteAddr = c.remote
 		if c.forwarded != "" {
@@ -118,7 +122,7 @@ func TestForwardedHeaderLinesAndUndeclaredProxy(t *testing.T) {
 		t.Fatal("the first header line won over the proxy's own", got)
 	}
 	var sink strings.Builder
-	h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), slog.New(slog.NewTextHandler(&sink, nil)), nil, false)
+	h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), slog.New(slog.NewTextHandler(&sink, nil)), nil, false, nil)
 	for range 3 {
 		h.ServeHTTP(httptest.NewRecorder(), r)
 	}
@@ -144,7 +148,7 @@ func TestLogShowsTheClientAndAProxyThatMoved(t *testing.T) {
 		{"public caller's own claim", "203.0.113.9:1", "198.51.100.1", "203.0.113.9", false},
 	} {
 		var sink strings.Builder
-		h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), slog.New(slog.NewTextHandler(&sink, nil)), proxies, false)
+		h := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), slog.New(slog.NewTextHandler(&sink, nil)), proxies, false, nil)
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil)
 		r.RemoteAddr = c.remote
 		if c.forwarded != "" {
@@ -174,7 +178,7 @@ func TestRequestLogCarriesPathStatusAndDuration(t *testing.T) {
 		{"panic", func(http.ResponseWriter, *http.Request) { panic("boom") }, "500"},
 	} {
 		var sink strings.Builder
-		h := Wrap(c.h, slog.New(slog.NewTextHandler(&sink, nil)), nil, false)
+		h := Wrap(c.h, slog.New(slog.NewTextHandler(&sink, nil)), nil, false, nil)
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/things/7?secret=1", nil))
 		log := sink.String()
 		if strings.Count(log, "msg=request ") != 1 || !strings.Contains(log, " path=/api/things/7 status="+c.status+" duration_ms=") || strings.Contains(log, "secret") {
@@ -188,7 +192,7 @@ func TestAnonymousCallersBehindProxyDoNotShareABucket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := Wrap(LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), func(*http.Request) string { return "" }, nil), slog.Default(), proxies, false)
+	h := Wrap(LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), RequestLimit{}, func(*http.Request) string { return "" }, nil), slog.Default(), proxies, false, nil)
 	call := func(client string) int {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/health", nil)
 		r.RemoteAddr = "127.0.0.1:1"
@@ -209,7 +213,7 @@ func TestAnonymousCallersBehindProxyDoNotShareABucket(t *testing.T) {
 }
 
 func TestFullLimiterStillAdmitsNewCallers(t *testing.T) {
-	l := limiter{visitors: make(map[string]visitor)}
+	l := limiter{visitors: make(map[string]visitor), rate: 5, burst: 30}
 	now := time.Now()
 	for i := range maxVisitors {
 		l.allow(fmt.Sprint("filler", i), now)
@@ -224,7 +228,7 @@ func TestFullLimiterStillAdmitsNewCallers(t *testing.T) {
 
 func TestExemptRouteAndHSTS(t *testing.T) {
 	exempt := func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == "/api/provider" }
-	h := Wrap(LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), func(*http.Request) string { return "" }, exempt), slog.Default(), nil, true)
+	h := Wrap(LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), RequestLimit{}, func(*http.Request) string { return "" }, exempt), slog.Default(), nil, true, nil)
 	call := func(method, path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, nil))
@@ -244,5 +248,45 @@ func TestExemptRouteAndHSTS(t *testing.T) {
 	}
 	if w.Header().Get("Strict-Transport-Security") == "" {
 		t.Fatal("no HSTS header")
+	}
+}
+
+func TestCrossSiteRouteLosesItsCookies(t *testing.T) {
+	var sites, hooks Routes
+	sites.Add("POST /api/saml/{customer}")
+	sites.Add("POST /api/saml/{customer}") // twice is once
+	var seen []string
+	h := Wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen = append(seen, r.URL.Path+r.Header.Get("Cookie")) }), slog.New(slog.DiscardHandler), nil, false, sites.Match)
+	for path, want := range map[string]int{"/api/saml/acme": http.StatusOK, "/api/saml": http.StatusForbidden, "/api/saml/acme/more": http.StatusForbidden} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://app.test"+path, nil)
+		r.Header.Set("Origin", "https://provider.test")
+		r.Header.Set("Cookie", "session=secret")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatal(path, w.Code)
+		}
+		if hooks.Match(r) {
+			t.Fatal("an empty set matched")
+		}
+	}
+	if len(seen) != 1 || seen[0] != "/api/saml/acme" {
+		t.Fatal(seen)
+	}
+}
+
+func TestProductRequestLimit(t *testing.T) {
+	h := LimitAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), RequestLimit{Burst: 2}, func(*http.Request) string { return "turnstile" }, nil)
+	var codes []int
+	for range 3 {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/scan", nil))
+		codes = append(codes, w.Code)
+	}
+	if fmt.Sprint(codes) != "[204 204 429]" {
+		t.Fatal(codes)
+	}
+	if (RequestLimit{PerSecond: -1}).Validate() == nil || (RequestLimit{}).Validate() != nil {
+		t.Fatal("limits are not checked")
 	}
 }

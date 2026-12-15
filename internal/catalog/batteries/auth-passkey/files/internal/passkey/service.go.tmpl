@@ -30,6 +30,10 @@ const (
 	ceremony = 5 * time.Minute
 	adding   = "passkey_adding"
 	entering = "passkey_entering"
+	proving  = "passkey_proving"
+
+	// Method names passkeys in auth.SignIn and in proofs.
+	Method = "passkey"
 )
 
 var (
@@ -92,6 +96,9 @@ func New(accounts *auth.Service, publicURL string, c Config) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("passkeys: %w", err)
 	}
+	accounts.Offer(Method, func(ctx context.Context, db sqlc.DBTX, user sqlc.User) (bool, error) {
+		return sqlc.New(db).HasPasskey(ctx, user.ID)
+	})
 	return &Service{Service: accounts, web: web}, nil
 }
 
@@ -99,11 +106,12 @@ func New(accounts *auth.Service, publicURL string, c Config) (*Service, error) {
 type owner struct {
 	user        sqlc.User
 	credentials []webauthn.Credential
+	name        string
 }
 
 func (o owner) WebAuthnID() []byte                         { return o.user.ID[:] }
-func (o owner) WebAuthnName() string                       { return o.user.Email }
-func (o owner) WebAuthnDisplayName() string                { return o.user.Email }
+func (o owner) WebAuthnName() string                       { return o.name }
+func (o owner) WebAuthnDisplayName() string                { return o.name }
 func (o owner) WebAuthnCredentials() []webauthn.Credential { return o.credentials }
 
 type (
@@ -115,7 +123,7 @@ type (
 		}
 	}
 	AddInput struct {
-		auth.SessionOnly
+		auth.Proved
 		Body struct {
 			Name       string          `json:"name" minLength:"1" maxLength:"80"`
 			Credential json.RawMessage `json:"credential" doc:"The created credential's toJSON()."`
@@ -127,8 +135,14 @@ type (
 			Credential json.RawMessage `json:"credential" doc:"The chosen credential's toJSON()."`
 		}
 	}
+	PasskeyProof struct {
+		auth.HalfSignedIn
+		Body struct {
+			Credential json.RawMessage `json:"credential" doc:"The chosen credential's toJSON()."`
+		}
+	}
 	RemoveInput struct {
-		auth.SessionOnly
+		auth.Proved
 		ID uuid.UUID `path:"passkey"`
 	}
 	Passkey struct {
@@ -166,17 +180,25 @@ func (s *Service) owner(ctx context.Context) (owner, error) {
 	}
 	// Whoever registers an address that is not theirs must not leave a passkey
 	// behind for the day its owner arrives.
-	if !user.VerifiedAt.Valid {
+	if user.Email.Valid && !user.VerifiedAt.Valid {
 		return owner{}, errUnverified
 	}
+	o, err := s.load(ctx, user)
+	if err == nil && len(o.credentials) >= maxPasskeys {
+		return owner{}, errMany
+	}
+	return o, err
+}
+
+func (s *Service) load(ctx context.Context, user sqlc.User) (owner, error) {
 	rows, err := s.Q.ListPasskeys(ctx, user.ID)
 	if err != nil {
 		return owner{}, huma.Error503ServiceUnavailable("passkeys unavailable")
 	}
-	if len(rows) >= maxPasskeys {
-		return owner{}, errMany
+	o := owner{user: user, credentials: make([]webauthn.Credential, len(rows)), name: user.Email.String}
+	if o.name == "" && s.web != nil {
+		o.name = s.web.Config.RPDisplayName
 	}
-	o := owner{user: user, credentials: make([]webauthn.Credential, len(rows))}
 	for i, row := range rows {
 		if err := json.Unmarshal(row.Credential, &o.credentials[i]); err != nil {
 			return owner{}, huma.Error500InternalServerError("passkeys unavailable")
@@ -185,7 +207,15 @@ func (s *Service) owner(ctx context.Context) (owner, error) {
 	return o, nil
 }
 
-func (s *Service) addOptions(ctx context.Context, _ *auth.SessionOnly) (*Options, error) {
+func (o owner) descriptors() []protocol.CredentialDescriptor {
+	known := make([]protocol.CredentialDescriptor, len(o.credentials))
+	for i := range o.credentials {
+		known[i] = o.credentials[i].Descriptor()
+	}
+	return known
+}
+
+func (s *Service) addOptions(ctx context.Context, _ *auth.Proved) (*Options, error) {
 	if s.web == nil {
 		return nil, errNoDomain
 	}
@@ -193,11 +223,7 @@ func (s *Service) addOptions(ctx context.Context, _ *auth.SessionOnly) (*Options
 	if err != nil {
 		return nil, err
 	}
-	known := make([]protocol.CredentialDescriptor, len(o.credentials))
-	for i := range o.credentials {
-		known[i] = o.credentials[i].Descriptor()
-	}
-	creation, data, err := s.web.BeginRegistration(o, webauthn.WithExclusions(known))
+	creation, data, err := s.web.BeginRegistration(o, webauthn.WithExclusions(o.descriptors()))
 	if err != nil {
 		return nil, huma.Error500InternalServerError("passkeys unavailable")
 	}
@@ -234,9 +260,16 @@ func (s *Service) add(ctx context.Context, in *AddInput) (*PasskeyOut, error) {
 	if err != nil {
 		return nil, huma.Error500InternalServerError("passkeys unavailable")
 	}
-	row, err := s.Q.AddPasskey(ctx, sqlc.AddPasskeyParams{UserID: o.user.ID, CredentialID: credential.ID, Name: in.Body.Name, Credential: raw})
+	var row sqlc.AddPasskeyRow
+	err = s.Change(ctx, func(tx pgx.Tx, user sqlc.User) (err error) {
+		row, err = s.Q.WithTx(tx).AddPasskey(ctx, sqlc.AddPasskeyParams{UserID: user.ID, CredentialID: credential.ID, Name: in.Body.Name, Credential: raw})
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errExists
+	}
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return nil, status
 	}
 	if err != nil {
 		return nil, huma.Error503ServiceUnavailable("passkeys unavailable")
@@ -264,16 +297,21 @@ func (s *Service) list(ctx context.Context, _ *auth.SessionOnly) (*PasskeyList, 
 }
 
 func (s *Service) remove(ctx context.Context, in *RemoveInput) (*struct{}, error) {
-	user, err := s.User(ctx)
-	if err != nil {
-		return nil, err
+	err := s.Change(ctx, func(tx pgx.Tx, user sqlc.User) error {
+		n, err := s.Q.WithTx(tx).RemovePasskey(ctx, sqlc.RemovePasskeyParams{ID: in.ID, UserID: user.ID})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errNotFound
+		}
+		return s.KeepOne(ctx, tx, user.ID)
+	})
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return nil, status
 	}
-	n, err := s.Q.RemovePasskey(ctx, sqlc.RemovePasskeyParams{ID: in.ID, UserID: user.ID})
 	if err != nil {
 		return nil, huma.Error503ServiceUnavailable("passkeys unavailable")
-	}
-	if n == 0 {
-		return nil, errNotFound
 	}
 	return new(struct{}), nil
 }
@@ -283,11 +321,37 @@ func (s *Service) loginOptions(ctx context.Context, _ *auth.Public) (*Options, e
 	if s.web == nil {
 		return nil, errNoDomain
 	}
-	assertion, data, err := s.web.BeginDiscoverableLogin()
+	return s.challenge(ctx, entering)
+}
+
+// proofOptions asks for one of the signed-in account's passkeys.
+func (s *Service) proofOptions(ctx context.Context, _ *auth.HalfSignedIn) (*Options, error) {
+	if s.web == nil {
+		return nil, errNoDomain
+	}
+	user, err := s.HalfUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	o, err := s.load(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	if len(o.credentials) == 0 {
+		return nil, errNotFound
+	}
+	return s.challenge(ctx, proving, webauthn.WithAllowedCredentials(o.descriptors()))
+}
+
+func (s *Service) challenge(ctx context.Context, kind string, options ...webauthn.LoginOption) (*Options, error) {
+	assertion, data, err := s.web.BeginDiscoverableLogin(options...)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("passkeys unavailable")
 	}
-	if err := s.remember(ctx, entering, data); err != nil {
+	// The list only tells the browser which passkeys to show: check looks the
+	// chosen one up itself.
+	data.AllowedCredentialIDs = nil
+	if err := s.remember(ctx, kind, data); err != nil {
 		return nil, err
 	}
 	out := new(Options)
@@ -296,25 +360,51 @@ func (s *Service) loginOptions(ctx context.Context, _ *auth.Public) (*Options, e
 }
 
 func (s *Service) login(ctx context.Context, in *LoginInput) (*auth.AccountOut, error) {
-	if s.web == nil {
-		return nil, errNoDomain
-	}
-	data, ok := s.answered(ctx, entering)
-	if !ok {
-		return nil, errLogin
-	}
-	parsed, err := protocol.ParseCredentialRequestResponseBytes(in.Body.Credential)
+	user, err := s.check(ctx, entering, uuid.Nil, in.Body.Credential)
 	if err != nil {
-		return nil, errLogin
+		return nil, err
 	}
-	id, err := uuid.FromBytes(parsed.Response.UserHandle)
+	return s.Enter(ctx, user.ID, user.CredentialEpoch, Method)
+}
+
+// prove checks a passkey of the signed-in person again, or as a second step.
+func (s *Service) prove(ctx context.Context, in *PasskeyProof) (*struct{}, error) {
+	holder, err := s.HalfUser(ctx)
 	if err != nil {
-		return nil, errLogin
+		return nil, err
 	}
+	if _, err := s.check(ctx, proving, holder.ID, in.Body.Credential); err != nil {
+		return nil, err
+	}
+	s.Prove(ctx, Method)
+	return new(struct{}), nil
+}
+
+// check verifies the answer to a challenge and returns the passkey's owner:
+// holder, or whoever the answer names when that is uuid.Nil. A device may leave
+// the name out when the challenge listed the passkeys.
+func (s *Service) check(ctx context.Context, kind string, holder uuid.UUID, answer json.RawMessage) (sqlc.User, error) {
 	var user sqlc.User
+	if s.web == nil {
+		return user, errNoDomain
+	}
+	data, ok := s.answered(ctx, kind)
+	if !ok {
+		return user, errLogin
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(answer)
+	if err != nil {
+		return user, errLogin
+	}
+	if holder == uuid.Nil {
+		if holder, err = uuid.FromBytes(parsed.Response.UserHandle); err != nil {
+			return user, errLogin
+		}
+	}
+	data.UserID = holder[:] // go-webauthn compares the name with it, if there is one
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		// Locked, so two answers cannot both pass with the same counter.
-		row, err := s.Q.WithTx(tx).LockPasskey(ctx, sqlc.LockPasskeyParams{CredentialID: parsed.RawID, UserID: id})
+		row, err := s.Q.WithTx(tx).LockPasskey(ctx, sqlc.LockPasskeyParams{CredentialID: parsed.RawID, UserID: holder})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errLogin
 		}
@@ -325,7 +415,7 @@ func (s *Service) login(ctx context.Context, in *LoginInput) (*auth.AccountOut, 
 		if err := json.Unmarshal(row.Credential, &o.credentials[0]); err != nil {
 			return err
 		}
-		credential, err := s.web.ValidateDiscoverableLogin(func(_, _ []byte) (webauthn.User, error) { return o, nil }, data, parsed)
+		credential, err := s.web.ValidateLogin(o, data, parsed)
 		if err != nil {
 			slog.WarnContext(ctx, "passkey refused", "passkey", row.Passkey, "error", err)
 			return errLogin
@@ -343,18 +433,13 @@ func (s *Service) login(ctx context.Context, in *LoginInput) (*auth.AccountOut, 
 		return s.Q.WithTx(tx).UsePasskey(ctx, sqlc.UsePasskeyParams{ID: row.Passkey, Credential: raw})
 	})
 	if status, ok := errors.AsType[huma.StatusError](err); ok {
-		return nil, status
+		return sqlc.User{}, status
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "passkey sign-in failed", "error", err)
-		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
+		return sqlc.User{}, huma.Error503ServiceUnavailable("sign-in unavailable")
 	}
-	if err := s.Establish(ctx, user.ID, user.CredentialEpoch); err != nil {
-		return nil, err
-	}
-	out := new(auth.AccountOut)
-	out.Body.ID, out.Body.Email, out.Body.Verified = user.ID, user.Email, user.VerifiedAt.Valid
-	return out, nil
+	return user, nil
 }
 
 func (s *Service) Register(api huma.API) {
@@ -364,4 +449,6 @@ func (s *Service) Register(api huma.API) {
 	auth.Delete(api, s.Service, "/api/auth/passkeys/{passkey}", s.remove)
 	auth.Post(api, s.Service, "/api/auth/passkey-login/options", s.loginOptions)
 	auth.Post(api, s.Service, "/api/auth/passkey-login", s.login)
+	auth.Post(api, s.Service, "/api/auth/prove/passkey/options", s.proofOptions)
+	auth.Post(api, s.Service, "/api/auth/prove/passkey", s.prove)
 }

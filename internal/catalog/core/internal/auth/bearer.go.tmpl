@@ -1,0 +1,84 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+
+	"example.com/stack/internal/platform/problem"
+	"github.com/danielgtaylor/huma/v2"
+)
+
+// BearerFunc recognises the product's own callers, such as a device or a
+// customer's directory, by the token of "Authorization: Bearer". It returns
+// the request's context with whatever the product's Authorize methods need,
+// and a name that counts the caller's requests. Tokens that begin with "tok_"
+// are API tokens and never reach it.
+//
+// Such a caller is not a user: User, Scope and everything built on them refuse
+// it, and the cookie of the same request is ignored.
+type BearerFunc func(ctx context.Context, token string) (who context.Context, name string, err error)
+
+type callerKey struct{}
+
+// viaBearer reports whether the request authenticated by a header.
+func viaBearer(ctx context.Context) bool { return tokenFrom(ctx) != nil || ctx.Value(callerKey{}) != nil }
+
+// Bearer authenticates "Authorization: Bearer …" requests: API tokens here, any
+// other by the product's BearerFunc. Requests without the header keep the
+// cookie session; a bad token is refused.
+func (s *Service) Bearer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, ok := bearerOf(r)
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx, err := s.bearer(r.Context(), raw)
+		if err != nil {
+			status, ok := errors.AsType[huma.StatusError](err)
+			if !ok {
+				status = errInvalidToken
+			}
+			problem.Write(w, status)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func bearerOf(r *http.Request) (string, bool) {
+	scheme, raw, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	return strings.TrimSpace(raw), strings.EqualFold(scheme, "Bearer")
+}
+
+func (s *Service) bearer(ctx context.Context, raw string) (context.Context, error) {
+	if s.Callers == nil || strings.HasPrefix(raw, tokenScheme) {
+		t, err := s.token(ctx, raw)
+		if err != nil {
+			return nil, err
+		}
+		return context.WithValue(ctx, tokenKey{}, t), nil
+	}
+	who, name, err := s.Callers(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	if who == nil || name == "" {
+		return nil, errInvalidToken
+	}
+	return context.WithValue(who, callerKey{}, name), nil
+}
+
+// Subject identifies the caller for rate limits: the product's caller, the
+// token's user or the session's user, empty when anonymous.
+func (s *Service) Subject(r *http.Request) string {
+	if name, ok := r.Context().Value(callerKey{}).(string); ok {
+		return "caller:" + name
+	}
+	if t := tokenFrom(r.Context()); t != nil {
+		return t.user.ID.String()
+	}
+	return s.Sessions.GetString(r.Context(), sessionUser)
+}

@@ -1,0 +1,207 @@
+// Package oidcauth lets people sign in with Google, Apple, GitHub or any
+// OpenID Connect provider, in a browser or from an app, and connect several of
+// them to one account.
+package oidcauth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/problem"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+var (
+	errLogin    = problem.Define(http.StatusUnauthorized, "auth.oidc_failed", "the provider did not confirm who you are, try again")
+	errProvider = problem.Define(http.StatusNotFound, "auth.unknown_provider", "this sign-in provider is not available")
+	errExists   = problem.Define(http.StatusConflict, "auth.account_exists", "an account with this address exists: sign in to it another way, then connect this provider")
+	errTaken    = problem.Define(http.StatusConflict, "auth.identity_taken", "this identity already opens another account")
+	errOther    = problem.Define(http.StatusForbidden, "auth.wrong_identity", "this identity is not connected to your account")
+	errClosed   = problem.Define(http.StatusForbidden, "auth.oidc_registration_closed", "registration is closed")
+	errNotFound = problem.Define(http.StatusNotFound, "auth.identity_not_found", "identity not found")
+)
+
+// ResolveFunc is the product's say about a person arriving from a provider, at
+// every sign-in and in its transaction. It returns the account to open, which
+// the identity is then connected to; uuid.Nil for the usual rules; or an error
+// to refuse, where a problem keeps its code. id.User is the account the
+// identity opens already.
+type ResolveFunc func(ctx context.Context, tx pgx.Tx, id Identity) (uuid.UUID, error)
+
+type Service struct {
+	*auth.Service
+	Resolve   ResolveFunc
+	providers map[string]*provider
+}
+
+// New builds the providers of the environment. Add others, such as one a
+// customer brings, with RegisterProvider before the server starts to listen.
+func New(ctx context.Context, a *auth.Service, mux *http.ServeMux, origin string, resolve ResolveFunc) (*Service, error) {
+	main, err := Load()
+	if err != nil {
+		return nil, err
+	}
+	others, err := loadOthers()
+	if err != nil {
+		return nil, err
+	}
+	s := &Service{Service: a, Resolve: resolve}
+	a.OnReclaim(func(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+		return a.Q.WithTx(tx).DropStrangeIdentities(ctx, user)
+	})
+	for _, c := range append([]Config{main}, others...) {
+		c.PublicURL = origin
+		if err := s.RegisterProvider(ctx, mux, c); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+// RegisterProvider adds a provider while the server is built. One without any
+// client ID stays off; one with Native only serves apps.
+func (s *Service) RegisterProvider(ctx context.Context, mux *http.ServeMux, c Config) error {
+	if err := c.validate(); err != nil {
+		return err
+	}
+	if c.ClientID == "" && len(c.Native) == 0 {
+		return nil
+	}
+	if s.providers[c.Slug] != nil {
+		return fmt.Errorf("sign-in provider %s is configured twice", c.Slug)
+	}
+	p, err := newProvider(ctx, c)
+	if err != nil {
+		return err
+	}
+	if s.providers == nil {
+		s.providers = map[string]*provider{}
+	}
+	s.providers[c.Slug] = p
+	s.Offer(c.Slug, func(ctx context.Context, db sqlc.DBTX, user sqlc.User) (bool, error) {
+		return sqlc.New(db).HasIdentity(ctx, sqlc.HasIdentityParams{UserID: user.ID, Issuer: c.Issuer})
+	})
+	if c.ClientID == "" {
+		return nil
+	}
+	mux.HandleFunc("GET "+c.Path(), func(w http.ResponseWriter, r *http.Request) { s.leave(w, r, p) })
+	mux.HandleFunc("GET "+c.Path()+"/callback", func(w http.ResponseWriter, r *http.Request) { s.callback(w, r, p) })
+	if c.Issuer == Apple {
+		s.CrossSite("POST " + c.Path() + "/callback")
+		mux.HandleFunc("POST "+c.Path()+"/callback", func(w http.ResponseWriter, r *http.Request) { formCallback(w, r, c) })
+	}
+	return nil
+}
+
+// names are the providers with a page for browsers.
+func (s *Service) names() []string {
+	names := make([]string, 0, len(s.providers))
+	for name, p := range s.providers {
+		if p.ClientID != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// account finds or opens the account of an identity.
+func (s *Service) account(ctx context.Context, tx pgx.Tx, id Identity) (uuid.UUID, error) {
+	q := s.Q.WithTx(tx)
+	var err error
+	if id.User, err = owner(ctx, q, id); err != nil {
+		return uuid.Nil, err
+	}
+	if s.Resolve != nil {
+		user, err := s.Resolve(ctx, tx, id)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if user != uuid.Nil && user != id.User {
+			return user, attach(ctx, q, id, user)
+		}
+	}
+	if id.User != uuid.Nil {
+		return id.User, refresh(ctx, q, id)
+	}
+	email := ""
+	if id.EmailVerified {
+		email = id.Email
+	}
+	if email != "" {
+		user, err := q.IdentityEmailUser(ctx, pgtype.Text{String: email, Valid: true})
+		if err == nil {
+			return s.join(ctx, tx, id, user)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, err
+		}
+	}
+	if s.RegistrationClosed {
+		return uuid.Nil, errClosed
+	}
+	user, err := q.CreateUser(ctx, email)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if email != "" {
+		if err := q.VerifyUser(ctx, user.ID); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	if err := attach(ctx, q, id, user.ID); err != nil {
+		return uuid.Nil, err
+	}
+	return user.ID, s.Provision(ctx, tx, user.ID)
+}
+
+// join connects an identity to the account that already has its address. Only
+// a provider that runs the mailbox may do that: with any other, whoever held
+// the address once would enter. The rest sign in as usual and connect it.
+func (s *Service) join(ctx context.Context, tx pgx.Tx, id Identity, user uuid.UUID) (uuid.UUID, error) {
+	if !id.owns {
+		return uuid.Nil, errExists
+	}
+	if err := s.ProveEmail(ctx, tx, user); err != nil {
+		return uuid.Nil, err
+	}
+	return user, attach(ctx, s.Q.WithTx(tx), id, user)
+}
+
+// owner is the account an identity opens, or uuid.Nil.
+func owner(ctx context.Context, q *sqlc.Queries, id Identity) (uuid.UUID, error) {
+	user, err := q.IdentityUser(ctx, sqlc.IdentityUserParams{Issuer: id.Issuer, Subject: id.Subject})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, nil
+	}
+	return user, err
+}
+
+// address is the one the provider vouched for, if any.
+func (id Identity) address() pgtype.Text { return pgtype.Text{String: id.Email, Valid: id.EmailVerified} }
+
+// refresh keeps the address of an identity that opened its account. One that its
+// owner disconnected meanwhile opens nothing.
+func refresh(ctx context.Context, q *sqlc.Queries, id Identity) error {
+	n, err := q.RefreshIdentity(ctx, sqlc.RefreshIdentityParams{Issuer: id.Issuer, Subject: id.Subject, UserID: id.User, Email: id.address()})
+	if err == nil && n == 0 {
+		return errLogin
+	}
+	return err
+}
+
+// attach connects an identity to user.
+func attach(ctx context.Context, q *sqlc.Queries, id Identity, user uuid.UUID) error {
+	n, err := q.AttachIdentity(ctx, sqlc.AttachIdentityParams{Issuer: id.Issuer, Subject: id.Subject, UserID: user, Email: id.address()})
+	if err == nil && n == 0 {
+		return errTaken
+	}
+	return err
+}

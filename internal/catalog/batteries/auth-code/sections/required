@@ -1,4 +1,8 @@
+internal/logincode TestAddressChange
+internal/logincode TestCodeIsASecondStep
+internal/logincode TestCodeProvesOnlyItsOwner
 internal/logincode TestCodeSignsIn
 internal/logincode TestFirstProofDropsWhatAStrangerSet
 internal/logincode TestGuessesRunOut
 internal/logincode TestRequestsDoNotRevealAccounts
+internal/logincode TestProofGuessesRunOut

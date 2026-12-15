@@ -12,4 +12,6 @@
 - The page says the same for every address: it must not tell who has an account.
 - 429 `auth.code_use_link` means the link in the mail still works.
 
+The address and "Mail me a code" on `/account/security` come from `src/security/code.tsx`.
+
 Check by hand once: sign in with the code, then with the link in another browser, then open that link again.

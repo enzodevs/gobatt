@@ -15,6 +15,7 @@ var (
 	errPasswordRequired   = problem.Define(http.StatusUnprocessableEntity, "auth.password_required", "choose a password")
 	errLink               = problem.Define(http.StatusBadRequest, "auth.invalid_link", "invalid or expired token")
 	errSessionEnded       = problem.Define(http.StatusUnauthorized, "auth.login_required", "login required")
+	errNoAddress          = problem.Define(http.StatusConflict, "auth.email_required", "add an email address first")
 	errVerified           = problem.Define(http.StatusConflict, "auth.already_verified", "account already verified")
 	errRegistrationClosed = problem.Define(http.StatusForbidden, "auth.registration_closed", "registration is closed")
 	errRegistration       = problem.Define(http.StatusConflict, "auth.registration_refused", "could not create account")

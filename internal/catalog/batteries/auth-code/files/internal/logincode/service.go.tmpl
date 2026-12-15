@@ -30,8 +30,12 @@ var (
 	errLink    = problem.Define(http.StatusUnauthorized, "auth.invalid_login_link", "invalid or expired link")
 	errUseLink = problem.Define(http.StatusTooManyRequests, "auth.code_use_link", "too many wrong codes for this address, open the link in the mail")
 	errTooMany = problem.Define(http.StatusTooManyRequests, "auth.too_many_codes", "too many codes requested, try again later")
+	errNoAddress = problem.Define(http.StatusConflict, "auth.code_no_address", "this account has no confirmed address to mail a code to")
 	errClosed  = problem.Define(http.StatusForbidden, "auth.code_registration_closed", "registration is closed")
 )
+
+// Method names mailed codes and links in auth.SignIn and in proofs.
+const Method = "code"
 
 type Service struct {
 	*auth.Service
@@ -55,6 +59,9 @@ func New(accounts *auth.Service, queue *jobs.Service, key []byte, limits Limits)
 		return nil, errors.New("sign-in codes require accounts, jobs and a 32-byte key")
 	}
 	s := &Service{Service: accounts, Jobs: queue, Key: key}
+	accounts.Offer(Method, func(_ context.Context, _ sqlc.DBTX, user sqlc.User) (bool, error) {
+		return user.Email.Valid && user.VerifiedAt.Valid, nil
+	})
 	if err := s.SetLimits(limits); err != nil {
 		return nil, err
 	}
@@ -96,7 +103,12 @@ type limit struct {
 
 // request answers the same for every address: only the mailbox learns more.
 func (s *Service) request(ctx context.Context, in *CodeRequest) (*CodeRequested, error) {
-	email, client := strings.ToLower(strings.TrimSpace(in.Body.Email)), httpx.Client(ctx)
+	return s.mail(ctx, forLogin, pgtype.UUID{}, strings.ToLower(strings.TrimSpace(in.Body.Email)))
+}
+
+// mail sends email a code for one purpose, within the limits.
+func (s *Service) mail(ctx context.Context, purpose string, user pgtype.UUID, email string) (*CodeRequested, error) {
+	client := httpx.Client(ctx)
 	// Per caller, so nobody fills the queue; per caller and address, so a
 	// stranger cannot use up the owner's requests alone; and per address, so
 	// nobody's mailbox is flooded.
@@ -116,11 +128,7 @@ func (s *Service) request(ctx context.Context, in *CodeRequest) (*CodeRequested,
 		return nil, huma.Error500InternalServerError("sign-in unavailable")
 	}
 	if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		expires := pgtype.Timestamptz{Time: time.Now().Add(s.limits.Life), Valid: true}
-		if err := s.Q.WithTx(tx).RequestLoginCode(ctx, sqlc.RequestLoginCodeParams{ID: id, Email: email, ExpiresAt: expires}); err != nil {
-			return err
-		}
-		return jobs.EnqueueTx(s.Jobs, tx, MailJob, MailArgs{Request: id, Origin: httpx.Origin(ctx)}, "login-code:"+id.String())
+		return s.queue(ctx, tx, id, purpose, user, email, s.limits.Life)
 	}); err != nil {
 		slog.ErrorContext(ctx, "sign-in code not requested", "error", err)
 		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
@@ -130,28 +138,49 @@ func (s *Service) request(ctx context.Context, in *CodeRequest) (*CodeRequested,
 	return out, nil
 }
 
+func (s *Service) queue(ctx context.Context, tx pgx.Tx, id uuid.UUID, purpose string, user pgtype.UUID, email string, life time.Duration) error {
+	expires := pgtype.Timestamptz{Time: time.Now().Add(life), Valid: true}
+	if err := s.Q.WithTx(tx).RequestLoginCode(ctx, sqlc.RequestLoginCodeParams{ID: id, Email: email, ExpiresAt: expires, Purpose: purpose, UserID: user}); err != nil {
+		return err
+	}
+	return jobs.EnqueueTx(s.Jobs, tx, MailJob, MailArgs{Request: id, Origin: httpx.Origin(ctx)}, "login-code:"+id.String())
+}
+
 func (s *Service) withCode(ctx context.Context, in *CodeInput) (*auth.AccountOut, error) {
+	if err := s.check(ctx, in.Body.Request, in.Body.Code, forLogin, pgtype.UUID{}); err != nil {
+		return nil, err
+	}
+	return s.enter(ctx, in.Body.Request, errCode)
+}
+
+// check compares a typed code with the request's, within the limits. The
+// caller spends the request.
+func (s *Service) check(ctx context.Context, request uuid.UUID, code, purpose string, user pgtype.UUID) error {
 	// Counted before comparing, so parallel guesses cannot share one attempt.
-	email, err := s.Q.TryLoginCode(ctx, sqlc.TryLoginCodeParams{ID: in.Body.Request, Allowed: attempts})
+	email, err := s.Q.TryLoginCode(ctx, sqlc.TryLoginCodeParams{ID: request, Purpose: purpose, UserID: user, Allowed: attempts})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errCode
+		return errCode
 	}
 	if err != nil {
-		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
+		return huma.Error503ServiceUnavailable("sign-in unavailable")
 	}
-	wrong := "code-wrong:" + email
+	// Guesses inside a session must not use up those of a sign-in.
+	wrong, refused := "code-wrong:"+email, errUseLink
+	if purpose != forLogin {
+		wrong, refused = "code-wrong-"+purpose+":"+uuid.UUID(user.Bytes).String(), errTooMany
+	}
 	if ok, err := s.Limits.Allow(ctx, wrong, s.limits.Wrong, 24*time.Hour); err != nil {
-		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
+		return huma.Error503ServiceUnavailable("sign-in unavailable")
 	} else if !ok {
-		return nil, errUseLink
+		return refused
 	}
-	if subtle.ConstantTimeCompare([]byte(in.Body.Code), []byte(s.code(in.Body.Request))) != 1 {
-		return nil, errCode
+	if subtle.ConstantTimeCompare([]byte(code), []byte(s.code(request))) != 1 {
+		return errCode
 	}
 	if err := s.Limits.Return(ctx, 24*time.Hour, wrong); err != nil {
 		slog.ErrorContext(ctx, "sign-in attempt not taken back", "error", err)
 	}
-	return s.enter(ctx, in.Body.Request, errCode)
+	return nil
 }
 
 func (s *Service) withLink(ctx context.Context, in *LinkInput) (*auth.AccountOut, error) {
@@ -168,7 +197,7 @@ func (s *Service) enter(ctx context.Context, id uuid.UUID, refused *problem.Erro
 	var user sqlc.User
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := s.Q.WithTx(tx)
-		email, err := q.SpendLoginCode(ctx, id)
+		email, err := q.SpendLoginCode(ctx, sqlc.SpendLoginCodeParams{ID: id, Purpose: forLogin})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return refused
 		}
@@ -199,12 +228,7 @@ func (s *Service) enter(ctx context.Context, id uuid.UUID, refused *problem.Erro
 		slog.ErrorContext(ctx, "sign-in failed", "error", err)
 		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
 	}
-	if err := s.Establish(ctx, user.ID, user.CredentialEpoch); err != nil {
-		return nil, err
-	}
-	out := new(auth.AccountOut)
-	out.Body.ID, out.Body.Email, out.Body.Verified = user.ID, user.Email, user.VerifiedAt.Valid
-	return out, nil
+	return s.Enter(ctx, user.ID, user.CredentialEpoch, Method)
 }
 
 func (s *Service) open(ctx context.Context, tx pgx.Tx, email string) (sqlc.User, error) {
@@ -229,4 +253,8 @@ func (s *Service) Register(api huma.API) {
 	auth.Post(api, s.Service, "/api/auth/code/request", s.request)
 	auth.Post(api, s.Service, "/api/auth/code/login", s.withCode)
 	auth.Post(api, s.Service, "/api/auth/code/link", s.withLink)
+	auth.Post(api, s.Service, "/api/auth/prove/code/request", s.proofRequest)
+	auth.Post(api, s.Service, "/api/auth/prove/code", s.prove)
+	auth.Post(api, s.Service, "/api/auth/email/request", s.addressRequest)
+	auth.Post(api, s.Service, "/api/auth/email", s.setAddress)
 }

@@ -1,0 +1,112 @@
+package oidcauth
+
+import (
+	"cmp"
+	"errors"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+
+	"example.com/stack/internal/platform/env"
+)
+
+// Issuers with their own rules.
+const (
+	Google = "https://accounts.google.com"
+	Apple  = "https://appleid.apple.com"
+	// GitHub has no OpenID Connect for people: its identities come from its API.
+	GitHub = "https://github.com"
+)
+
+// Config is one provider. Issuer is its HTTPS discovery issuer, or GitHub.
+type Config struct {
+	Issuer string
+	// Slug names the provider in routes and in auth.SignIn.Method.
+	Slug         string
+	ClientID     string
+	ClientSecret string
+	PublicURL    string
+	// Native lists further client IDs whose ID tokens are accepted from apps,
+	// such as an iOS bundle ID.
+	Native []string
+	// TrustEmail believes every address the provider states, marked as verified
+	// or not, and lets it open the account that has that address. Only for a
+	// provider whose directory you or your customer control.
+	TrustEmail bool
+	// AppleKey signs Apple's client secret, which expires; leave ClientSecret empty.
+	AppleKey AppleKey
+}
+
+var routeSlug = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
+
+// taken are the segments of /api/auth that other routes use.
+var taken = []string{
+	"code", "email", "identities", "login", "logout", "me", "methods", "passkey-login", "passkeys", "password",
+	"prove", "providers", "register", "request-reset", "resend-verification", "reset", "scopes", "tokens", "verify",
+}
+
+func (c Config) Path() string { return "/api/auth/" + c.Slug }
+
+func (c Config) validate() error {
+	u, err := url.Parse(c.Issuer)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(c.Issuer, "?#") {
+		return errors.New("invalid OIDC HTTPS issuer")
+	}
+	if !routeSlug.MatchString(c.Slug) {
+		return errors.New("invalid OIDC route slug")
+	}
+	if slices.Contains(taken, c.Slug) {
+		return errors.New("OIDC slug conflicts with account routes")
+	}
+	if (c.ClientID == "") != (c.ClientSecret == "" && c.AppleKey == AppleKey{}) {
+		return errors.New("configure both OIDC credentials")
+	}
+	return nil
+}
+
+// Load reads the provider of OIDC_ISSUER, which is Google by default.
+func Load() (Config, error) {
+	r := env.New()
+	c := Config{
+		Issuer:       r.String("OIDC_ISSUER", Google),
+		Slug:         r.String("OIDC_SLUG", "google"),
+		ClientID:     r.String("OIDC_CLIENT_ID", ""),
+		ClientSecret: r.String("OIDC_CLIENT_SECRET", ""),
+		Native:       list(r.String("OIDC_NATIVE_CLIENT_IDS", "")),
+		TrustEmail:   r.String("OIDC_TRUST_EMAIL", "") == "true",
+	}
+	if c.Issuer == Google && c.Slug == "google" && c.ClientID == "" && c.ClientSecret == "" {
+		c.ClientID = os.Getenv("GOOGLE_CLIENT_ID")
+		c.ClientSecret = os.Getenv("GOOGLE_CLIENT_SECRET")
+	}
+	return c, c.validate()
+}
+
+// loadOthers reads GitHub and Apple, which stay off without a client ID.
+func loadOthers() ([]Config, error) {
+	r := env.New()
+	github := Config{Issuer: GitHub, Slug: "github", ClientID: r.String("GITHUB_CLIENT_ID", ""), ClientSecret: r.String("GITHUB_CLIENT_SECRET", "")}
+	native := list(r.String("APPLE_NATIVE_CLIENT_IDS", ""))
+	key, err := readAppleKey(r.String("APPLE_TEAM_ID", ""), r.String("APPLE_KEY_ID", ""), r.String("APPLE_PRIVATE_KEY_FILE", ""))
+	if err != nil {
+		return nil, err
+	}
+	apple := Config{Issuer: Apple, Slug: "apple", ClientID: r.String("APPLE_CLIENT_ID", ""), AppleKey: key, Native: native}
+	return []Config{github, apple}, errors.Join(github.validate(), apple.validate())
+}
+
+func list(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+// landing is the path a browser goes to after the provider: only a path of
+// this product, or the callback would send people anywhere.
+func landing(next string) string {
+	u, err := url.Parse(next)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsAny(next, "\\\r\n\t") {
+		return "/"
+	}
+	return cmp.Or(next, "/")
+}

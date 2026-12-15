@@ -106,9 +106,11 @@ func (d *device) get(t *testing.T, challenge string) any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return map[string]any{"id": b64(d.id), "rawId": b64(d.id), "type": "public-key", "response": map[string]string{
-		"clientDataJSON": b64(client), "authenticatorData": b64(data), "signature": b64(signature), "userHandle": b64(d.handle),
-	}}
+	response := map[string]string{"clientDataJSON": b64(client), "authenticatorData": b64(data), "signature": b64(signature)}
+	if d.handle != nil {
+		response["userHandle"] = b64(d.handle)
+	}
+	return map[string]any{"id": b64(d.id), "rawId": b64(d.id), "type": "public-key", "response": response}
 }
 
 type world struct {
@@ -177,7 +179,7 @@ func (w *world) signedIn(t *testing.T, email string, verified bool) (*browser, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.accounts.Establish(ctx, user.ID, user.CredentialEpoch); err != nil {
+	if _, err := w.accounts.Enter(ctx, user.ID, user.CredentialEpoch, "test"); err != nil {
 		t.Fatal(err)
 	}
 	token, _, err := w.accounts.Sessions.Commit(ctx)
@@ -236,6 +238,7 @@ func (b *browser) add(t *testing.T, d *device) string {
 
 func TestPasskeySignsIn(t *testing.T) {
 	w := newWorld(t)
+	w.accounts.Offer("other", func(context.Context, sqlc.DBTX, sqlc.User) (bool, error) { return true, nil })
 	b, user := w.signedIn(t, "owner@example.test", true)
 	d := newDevice(t)
 	id := b.add(t, d)
@@ -253,7 +256,7 @@ func TestPasskeySignsIn(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(body, user.ID.String()) {
 		t.Fatal(status, body)
 	}
-	if status, body := visitor.call(t, http.MethodGet, "/api/auth/me", nil); status != http.StatusOK || !strings.Contains(body, user.Email) {
+	if status, body := visitor.call(t, http.MethodGet, "/api/auth/me", nil); status != http.StatusOK || !strings.Contains(body, user.Email.String) {
 		t.Fatal("no session", status, body)
 	}
 	if status, body := visitor.call(t, http.MethodPost, login, map[string]any{"credential": answer}); status != http.StatusUnauthorized {
@@ -363,7 +366,13 @@ func TestUnverifiedAccountGetsNoPasskey(t *testing.T) {
 // The local default address: the server starts and says what is missing.
 func TestPasskeysAreOffOnAnIPAddress(t *testing.T) {
 	w := newWorldAt(t, "http://127.0.0.1:8080")
-	b, _ := w.signedIn(t, "ip@example.test", true)
+	b, u := w.signedIn(t, "ip@example.test", true)
+	if _, err := w.accounts.Q.AddPasskey(t.Context(), sqlc.AddPasskeyParams{UserID: u.ID, CredentialID: []byte("ip"), Name: "x", Credential: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := b.call(t, http.MethodGet, "/api/auth/methods", nil); status != http.StatusOK || strings.Contains(body, "passkey") {
+		t.Error("a passkey nobody can use counts as a way in", status, body)
+	}
 	for path, body := range map[string]any{addOptions: struct{}{}, loginOptions: struct{}{}, add: map[string]any{"name": "x", "credential": struct{}{}}, login: map[string]any{"credential": struct{}{}}} {
 		if status, answer := b.call(t, http.MethodPost, path, body); status != http.StatusServiceUnavailable || !strings.Contains(answer, "auth.passkey_unavailable") {
 			t.Error(path, status, answer)
@@ -387,4 +396,76 @@ func TestPasskeyConfiguration(t *testing.T) {
 			t.Errorf("%s %+v: %v", c.url, c.config, err)
 		}
 	}
+}
+
+const (
+	proofOptions = "/api/auth/prove/passkey/options"
+	proof        = "/api/auth/prove/passkey"
+)
+
+func TestPasskeyProves(t *testing.T) {
+	w := newWorld(t)
+	// Beside passkeys the product mails codes, so the last passkey may go.
+	other := true
+	w.accounts.Offer("other", func(context.Context, sqlc.DBTX, sqlc.User) (bool, error) { return other, nil })
+	ana, _ := w.signedIn(t, "ana-proves@example.test", true)
+	bob, _ := w.signedIn(t, "bob-proves@example.test", true)
+	key, stolen := newDevice(t), newDevice(t)
+	id := ana.add(t, key)
+	bob.add(t, stolen)
+	w.accounts.ProofWindow = time.Second
+	time.Sleep(1100 * time.Millisecond)
+	for _, c := range [][2]string{{http.MethodPost, addOptions}, {http.MethodDelete, add + "/" + id}} {
+		if status, body := ana.call(t, c[0], c[1], struct{}{}); status != http.StatusForbidden || !strings.Contains(body, "auth.proof_required") {
+			t.Fatal("no proof was asked for", c, status, body)
+		}
+	}
+	w.accounts.ProofWindow = time.Minute
+	ana.options(t, proofOptions)
+	// A sign-in challenge is no proof, and Bob's passkey does not prove Ana.
+	o := ana.options(t, loginOptions)
+	key.counter++
+	if status, _ := ana.call(t, http.MethodPost, proof, map[string]any{"credential": key.get(t, o.PublicKey.Challenge)}); status != http.StatusUnauthorized {
+		t.Fatal("a sign-in challenge proved", status)
+	}
+	o = ana.options(t, proofOptions)
+	stolen.counter++
+	if status, _ := ana.call(t, http.MethodPost, proof, map[string]any{"credential": stolen.get(t, o.PublicKey.Challenge)}); status != http.StatusUnauthorized {
+		t.Fatal("somebody else's passkey proved Ana", status)
+	}
+	o = ana.options(t, proofOptions)
+	key.counter++
+	if status, body := ana.call(t, http.MethodPost, proof, map[string]any{"credential": key.get(t, o.PublicKey.Challenge)}); status != http.StatusNoContent {
+		t.Fatal(status, body)
+	}
+	// With two passkeys either one proves.
+	second := newDevice(t)
+	spare := ana.add(t, second)
+	// A device need not say whose passkey it is: the server sent the list.
+	second.handle = nil
+	for _, d := range []*device{key, second} {
+		o = ana.options(t, proofOptions)
+		d.counter++
+		if status, body := ana.call(t, http.MethodPost, proof, map[string]any{"credential": d.get(t, o.PublicKey.Challenge)}); status != http.StatusNoContent {
+			t.Fatal(status, body)
+		}
+	}
+	if status, body := ana.call(t, http.MethodDelete, add+"/"+spare, nil); status != http.StatusNoContent {
+		t.Fatal(status, body)
+	}
+	other = false
+	if status, body := ana.call(t, http.MethodDelete, add+"/"+id, nil); status != http.StatusConflict || !strings.Contains(body, "auth.last_method") {
+		t.Fatal("removed the last way in", status, body)
+	}
+	other = true
+	if status, body := ana.call(t, http.MethodDelete, add+"/"+id, nil); status != http.StatusNoContent {
+		t.Fatal(status, body)
+	}
+}
+
+// An account without an address has no owner who could arrive later.
+func TestAccountWithoutAddressGetsAPasskey(t *testing.T) {
+	w := newWorld(t)
+	b, _ := w.signedIn(t, "", false)
+	b.add(t, newDevice(t))
 }

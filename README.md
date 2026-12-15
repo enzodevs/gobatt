@@ -55,7 +55,7 @@ The default includes password auth, transactional mail and durable jobs on DBOS.
 
 | What was exercised | What the repository records |
 | --- | --- |
-| Battery combinations | Lockset 2026.12.20 covers **core alone**, **retrieval with and without vector**, and **all 17 code batteries together**. [Recorded matrix](internal/catalog/locksets/2026.12.20.json) |
+| Battery combinations | Lockset 2026.12.21 covers **core alone**, **retrieval with and without vector**, and **all 17 code batteries together**. [Recorded matrix](internal/catalog/locksets/2026.12.21.json) |
 | Planted defects (0.1) | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. The 0.1.7 release ran this harness. It is heavy, so it runs by hand outside the repository. [Acceptance harness at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/acceptance.py) |
 | Database compatibility (0.1) | **PostgreSQL 18.7 and 19.0** both passed the then job-queue schema, pgvector distance and PostGIS intersection checks on Linux amd64. The current lockset ships 18.7. [Matrix and versions](docs/decisions/0002-postgres.md) |
 | Fresh agent (0.1) | The project reports a pass after **three rounds**. Using only the generated guidance, the agent had to build workspace-scoped bookmark search, prove isolation for identical titles, and justify an off-catalog phone library. Evaluation combines the gate with a human review of the query and tests. [Task and evaluation at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/validator.md) |
@@ -76,7 +76,7 @@ The default includes password auth, transactional mail and durable jobs on DBOS.
 - `ai`: Genkit provider config, a fake model, workspace-scoped tools and a streaming agent endpoint (`POST /api/agent`, AI SDK `useChat` body).
 - `retrieval`: one `Retrieve` gateway over Postgres with full-text, vector and hybrid strategies, each also a model tool. It requires `ai`; full-text search uses plain Postgres, and the optional `vector` battery enables vector and hybrid search; `extract` (Apache Tika) turns uploads into text with citation spans.
 - `realtime`: a change committed on one instance wakes open streams on all of them, over Postgres `LISTEN/NOTIFY`.
-- `auth-code`: sign-in with a mailed six-digit code or link, no password. `auth-passkey`: passkeys for accounts that exist. Both combine with the other sign-in batteries.
+- `auth-password`, `auth-code` (a mailed code or link), `auth-passkey` and `auth-oidc` (Google, GitHub, Apple, any OpenID provider) open the same account and combine freely. A signed-in person adds and removes them after a fresh proof. `options.SignIn` decides who enters and asks for a second step.
 - `blobs`: one bucket API for a local folder and S3, and direct browser uploads in parts on S3.
 - `jobs`: DBOS Transact in your Postgres. Jobs enqueue inside your transaction; recurring work is one `jobs.Schedule` call; durable workflows and approvals are its `workflow` recipe.
 

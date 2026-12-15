@@ -104,7 +104,7 @@ func (w *EmailWorker) registered(ctx context.Context, a EmailArgs) error {
 		return fmt.Errorf("registered account: %w", err)
 	}
 	subject, intro := w.words(ctx, a, "You already have an account", "Someone, maybe you, tried to register with this address. You already have an account: sign in, or reset the password if you forgot it. If it was not you, ignore this message.")
-	return w.send(ctx, a, u.Email, subject, intro, "/")
+	return w.send(ctx, a, u.Email.String, subject, intro, "/")
 }
 
 func (w *EmailWorker) Work(ctx context.Context, a EmailArgs) error {
@@ -137,14 +137,14 @@ ON CONFLICT(user_id,purpose) DO UPDATE SET delivery=excluded.delivery WHERE acco
 				return e
 			}
 			if valid {
-				email = u.Email
+				email = u.Email.String
 			}
 			return nil
 		}
 		if e != nil {
 			return e
 		}
-		email = u.Email
+		email = u.Email.String
 		if e := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: u.ID, Purpose: a.Purpose}); e != nil {
 			return e
 		}
@@ -254,7 +254,7 @@ func (s *Service) consume(ctx context.Context, token, purpose, password string) 
 		return huma.Error500InternalServerError("could not update account")
 	}
 	if owner.ID != uuid.Nil {
-		s.welcome(ctx, owner.ID, owner.Email)
+		s.welcome(ctx, owner.ID, owner.Email.String)
 	}
 	return nil
 }
@@ -319,7 +319,8 @@ func (s *Service) tokenRoutes(api huma.API) {
 		}
 		// An unknown address takes the same steps, or the time to answer would
 		// tell: its mail is queued for no user and the worker drops it.
-		u, err := s.Q.GetLogin(ctx, in.Body.Email)
+		// An account that has no password yet may get its first one this way.
+		u, err := s.Q.ResetOwner(ctx, in.Body.Email)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, huma.Error500InternalServerError("request unavailable")
 		}

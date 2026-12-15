@@ -1,0 +1,611 @@
+package oidcauth_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/oidcauth"
+	"example.com/stack/internal/platform/problem"
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	jose "github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// person is who sits in front of the provider.
+type person map[string]any
+
+// world is a product with four providers, all played by one local server.
+type world struct {
+	accounts  *auth.Service
+	providers *oidcauth.Service
+	handler   http.Handler
+	base      context.Context //nolint:containedctx // carries the test's HTTP client into every request
+	sign      jose.Signer
+	apple     *ecdsa.PrivateKey
+	who       person // the ID token's claims, or GitHub's answers
+	nonce     string // the one the browser carried
+	secret    string // the client secret of the last exchange
+	provided  int
+}
+
+const company = "https://login.example.test/realm"
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &world{}
+	if w.sign, err = jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w.apple, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	answer := func(rw http.ResponseWriter, v any) {
+		rw.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(rw).Encode(v); err != nil {
+			t.Error(err)
+		}
+	}
+	idp := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		issuer := "https://" + r.Header.Get("X-Host")
+		path, realm := strings.CutPrefix(r.URL.Path, "/realm")
+		if realm {
+			issuer += "/realm"
+		}
+		switch path {
+		case "/.well-known/openid-configuration":
+			answer(rw, map[string]any{"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
+		case "/keys":
+			answer(rw, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, Algorithm: "RS256", Use: "sig"}}})
+		case "/user":
+			answer(rw, w.who)
+		case "/user/emails":
+			answer(rw, w.who["emails"])
+		default: // the token endpoints
+			w.secret = r.PostFormValue("client_secret")
+			answer(rw, map[string]string{"access_token": "test", "token_type": "Bearer", "id_token": w.token(t, issuer, "web", w.nonce)})
+		}
+	}))
+	t.Cleanup(idp.Close)
+	to, err := url.Parse(idp.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.base = oidc.ClientContext(t.Context(), &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		clone := r.Clone(r.Context())
+		clone.Header.Set("X-Host", r.URL.Host)
+		clone.URL.Scheme, clone.URL.Host = to.Scheme, to.Host
+		return http.DefaultTransport.RoundTrip(clone)
+	})})
+	for _, name := range []string{
+		"OIDC_ISSUER", "OIDC_SLUG", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_NATIVE_CLIENT_IDS", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
+		"GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "APPLE_CLIENT_ID", "APPLE_NATIVE_CLIENT_IDS", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY_FILE",
+	} {
+		t.Setenv(name, "")
+	}
+	w.accounts = auth.New(pool, false)
+	t.Cleanup(w.accounts.Close)
+	w.accounts.Provision = func(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+		w.provided++
+		return auth.PersonalWorkspace(ctx, tx, user)
+	}
+	mux := http.NewServeMux()
+	if w.providers, err = oidcauth.New(w.base, w.accounts, mux, "http://app.example.test", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []oidcauth.Config{
+		{Issuer: oidcauth.Google, Slug: "google", ClientSecret: "s", Native: []string{"android"}},
+		{Issuer: company, Slug: "company", ClientSecret: "s", TrustEmail: true},
+		{Issuer: oidcauth.GitHub, Slug: "github", ClientSecret: "s"},
+		{Issuer: oidcauth.Apple, Slug: "apple", AppleKey: oidcauth.AppleKey{Team: "TEAM", ID: "KEY", Private: w.apple}},
+	} {
+		c.ClientID, c.PublicURL = "web", "http://app.example.test"
+		if err := w.providers.RegisterProvider(w.base, mux, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	api := humago.New(mux, huma.DefaultConfig("test", "1"))
+	w.accounts.Register(api)
+	w.providers.Register(api)
+	w.handler = w.accounts.Handler(mux, nil, slog.New(slog.DiscardHandler))
+	return w
+}
+
+// token is an ID token about w.who.
+func (w *world) token(t *testing.T, issuer, audience, nonce string) string {
+	t.Helper()
+	claims := map[string]any{"iss": issuer, "aud": audience, "exp": time.Now().Add(time.Minute).Unix(), "nonce": nonce}
+	maps.Copy(claims, w.who)
+	raw, err := jwt.Signed(w.sign).Claims(claims).Serialize()
+	if err != nil {
+		t.Error(err)
+	}
+	return raw
+}
+
+func someone(email string) person {
+	return person{"sub": uuid.NewString(), "email": email, "email_verified": true}
+}
+
+type browser struct {
+	*world
+	cookie *http.Cookie
+}
+
+func (b *browser) send(t *testing.T, r *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	if b.cookie != nil {
+		r.AddCookie(b.cookie)
+	}
+	rec := httptest.NewRecorder()
+	b.handler.ServeHTTP(rec, r)
+	for _, c := range rec.Result().Cookies() {
+		b.cookie = c
+	}
+	return rec
+}
+
+func (b *browser) get(t *testing.T, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	return b.send(t, httptest.NewRequestWithContext(b.base, http.MethodGet, path, nil))
+}
+
+func (b *browser) call(t *testing.T, method, path string, body any) (int, string) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(b.base, method, path, bytes.NewReader(raw))
+	r.Header.Set("Content-Type", "application/json")
+	rec := b.send(t, r)
+	return rec.Code, rec.Body.String()
+}
+
+// back comes back from the provider's page at address.
+func (b *browser) back(t *testing.T, slug, address string) string {
+	t.Helper()
+	u, err := url.Parse(address)
+	if err != nil || u.Query().Get("code_challenge_method") != "S256" {
+		t.Fatal(address, err)
+	}
+	b.nonce = u.Query().Get("nonce")
+	rec := b.get(t, "/api/auth/"+slug+"/callback?code=c&state="+u.Query().Get("state"))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	return rec.Header().Get("Location")
+}
+
+// enter signs in and returns where the browser landed.
+func (b *browser) enter(t *testing.T, slug string, who person) string {
+	t.Helper()
+	b.who = who
+	return b.back(t, slug, b.get(t, "/api/auth/"+slug+"?next=/home").Header().Get("Location"))
+}
+
+// visit goes to a provider for a purpose while signed in.
+func (b *browser) visit(t *testing.T, slug, purpose string, who person) string {
+	t.Helper()
+	b.who = who
+	status, body := b.call(t, http.MethodPost, "/api/auth/providers/"+slug+"/go", map[string]string{"purpose": purpose, "next": "/account"})
+	var out struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil || status != http.StatusOK {
+		t.Fatal(status, body, err)
+	}
+	return b.back(t, slug, out.URL)
+}
+
+func (b *browser) me(t *testing.T) auth.Account {
+	t.Helper()
+	status, body := b.call(t, http.MethodGet, "/api/auth/me", nil)
+	var out auth.Account
+	if err := json.Unmarshal([]byte(body), &out); err != nil || status != http.StatusOK {
+		t.Fatal(status, body, err)
+	}
+	return out
+}
+
+func fresh() string { return uuid.NewString() + "@gmail.com" }
+
+func TestGoogleBinding(t *testing.T) {
+	w := newWorld(t)
+	b, ana := &browser{world: w}, someone(fresh())
+	b.who = ana
+	first, second := b.get(t, "/api/auth/google?next=/home").Header().Get("Location"), b.get(t, "/api/auth/google").Header().Get("Location")
+	if rec := b.get(t, "/api/auth/google/callback?code=c&state=unknown"); rec.Code != http.StatusUnauthorized {
+		t.Fatal("an unknown state passed", rec.Code)
+	}
+	state := mustQuery(t, first).Get("state")
+	if rec := (&browser{world: w}).get(t, "/api/auth/google/callback?code=c&state="+state); rec.Code != http.StatusUnauthorized {
+		t.Fatal("another browser finished the flow", rec.Code)
+	}
+	if rec := b.get(t, "/api/auth/company/callback?code=c&state="+state); rec.Code != http.StatusUnauthorized {
+		t.Fatal("another provider finished the flow", rec.Code)
+	}
+	if to := b.back(t, "google", first); to != "/home" {
+		t.Fatal(to)
+	}
+	if rec := b.get(t, "/api/auth/google/callback?code=c&state="+state); rec.Code != http.StatusUnauthorized {
+		t.Fatal("callback replay accepted", rec.Code)
+	}
+	id := b.me(t).ID
+	if to := b.back(t, "google", second); to != "/" || b.me(t).ID != id {
+		t.Fatal("second tab could not finish", to)
+	}
+	w.nonce = "wrong"
+	third := mustQuery(t, b.get(t, "/api/auth/google?next=//evil.example").Header().Get("Location"))
+	if to := b.get(t, "/api/auth/google/callback?code=c&state="+third.Get("state")).Header().Get("Location"); to != "/?auth_error=auth.oidc_failed" {
+		t.Fatal("a wrong nonce or a foreign landing page passed", to)
+	}
+	if w.provided != 1 {
+		t.Fatal("provisioned", w.provided)
+	}
+}
+
+func mustQuery(t *testing.T, address string) url.Values {
+	t.Helper()
+	u, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Query()
+}
+
+func TestWhoseAccountOpens(t *testing.T) {
+	w := newWorld(t)
+	q := w.accounts.Q
+	owned := func(email string, verified bool) sqlc.User {
+		t.Helper()
+		u, err := q.CreateUser(t.Context(), email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if verified {
+			if err := q.VerifyUser(t.Context(), u.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return u
+	}
+	const exists = "/home?auth_error=auth.account_exists"
+	for name, c := range map[string]struct {
+		slug, email string
+		who         person
+		lands       string
+	}{
+		"google runs gmail":                 {"google", fresh(), person{}, "/home"},
+		"google runs a workspace":           {"google", uuid.NewString() + "@school.test", person{"hd": "school.test"}, "/home"},
+		"google checked another mailbox":    {"google", uuid.NewString() + "@old.test", person{}, exists},
+		"google is not sure":                {"google", fresh(), person{"email_verified": false}, "new"},
+		"a trusted directory says no claim": {"company", uuid.NewString() + "@company.test", person{"email_verified": nil}, "/home"},
+		"apple writes booleans as text":     {"apple", uuid.NewString() + "@old.test", person{"email_verified": "true"}, exists},
+		"github is never sure":              {"github", fresh(), nil, exists},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := owned(c.email, true)
+			who := someone(strings.ToUpper(c.email))
+			maps.Copy(who, c.who)
+			if c.slug == "github" {
+				who = githubUser(c.email)
+			}
+			b := &browser{world: w}
+			to := b.enter(t, c.slug, who)
+			switch c.lands {
+			case "new":
+				if me := b.me(t); to != "/home" || me.ID == u.ID || me.Email != "" || me.Verified {
+					t.Fatal(to, me)
+				}
+			case "/home":
+				if me := b.me(t); to != "/home" || me.ID != u.ID {
+					t.Fatal(to, me)
+				}
+			default:
+				if to != c.lands {
+					t.Fatal(to)
+				}
+			}
+		})
+	}
+	// Whoever typed the address before its owner arrived is out.
+	squatted := owned(fresh(), false)
+	stranger := &browser{world: w}
+	stranger.cookie = signIn(t, w, squatted)
+	owner := &browser{world: w}
+	if to := owner.enter(t, "google", someone(squatted.Email.String)); to != "/home" || owner.me(t).ID != squatted.ID || !owner.me(t).Verified {
+		t.Fatal(to)
+	}
+	if status, _ := stranger.call(t, http.MethodGet, "/api/auth/me", nil); status != http.StatusUnauthorized {
+		t.Fatal("the stranger stayed signed in", status)
+	}
+	// Closed registration refuses a new person and still admits a known one.
+	w.accounts.RegistrationClosed = true
+	if to := (&browser{world: w}).enter(t, "google", someone(fresh())); to != "/home?auth_error=auth.oidc_registration_closed" {
+		t.Fatal(to)
+	}
+	known := someone(squatted.Email.String)
+	if to := (&browser{world: w}).enter(t, "google", known); to != "/home" {
+		t.Fatal(to)
+	}
+}
+
+func githubUser(email string) person {
+	return person{"id": time.Now().UnixNano(), "emails": []map[string]any{{"email": "other@example.test", "verified": true}, {"email": email, "primary": true, "verified": true}}}
+}
+
+func signIn(t *testing.T, w *world, u sqlc.User) *http.Cookie {
+	t.Helper()
+	ctx, err := w.accounts.Sessions.Load(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.accounts.Enter(ctx, u.ID, u.CredentialEpoch, "test"); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := w.accounts.Sessions.Commit(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Cookie{Name: "session", Value: token}
+}
+
+func TestConnectProveAndDisconnect(t *testing.T) {
+	w := newWorld(t)
+	b, ana := &browser{world: w}, someone(fresh())
+	b.enter(t, "google", ana)
+	me := b.me(t)
+	hub := githubUser(me.Email)
+	if to := b.visit(t, "github", "connect", hub); to != "/account" {
+		t.Fatal(to)
+	}
+	other := &browser{world: w}
+	if to := other.enter(t, "github", hub); to != "/home" || other.me(t).ID != me.ID {
+		t.Fatal("GitHub does not open the same account", to)
+	}
+	bob := &browser{world: w}
+	bob.enter(t, "google", someone(fresh()))
+	if to := bob.visit(t, "github", "connect", hub); to != "/account?auth_error=auth.identity_taken" {
+		t.Fatal("an identity moved to another account", to)
+	}
+	if to := bob.visit(t, "google", "prove", ana); to != "/account?auth_error=auth.wrong_identity" {
+		t.Fatal("somebody else's identity proved this person", to)
+	}
+	// Someone else signs in here between leaving and coming back.
+	b.who = person{"id": time.Now().UnixNano(), "emails": []any{}}
+	_, body := b.call(t, http.MethodPost, "/api/auth/providers/github/go", map[string]string{"purpose": "connect"})
+	var out struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatal(body, err)
+	}
+	b.enter(t, "google", someone(fresh()))
+	if rec := b.get(t, "/api/auth/github/callback?code=c&state="+mustQuery(t, out.URL).Get("state")); rec.Code != http.StatusUnauthorized {
+		t.Fatal("the next person got the first one's identity", rec.Code)
+	}
+	// Old proofs ask for a new one.
+	w.accounts.ProofWindow = time.Nanosecond
+	status, body := other.call(t, http.MethodPost, "/api/auth/providers/google/go", map[string]string{"purpose": "connect"})
+	if status != http.StatusForbidden || !strings.Contains(body, "auth.proof_required") {
+		t.Fatal(status, body)
+	}
+	w.accounts.ProofWindow = 0
+	if to := other.visit(t, "google", "prove", ana); to != "/account" {
+		t.Fatal(to)
+	}
+	var connected []oidcauth.Connected
+	if status, body = other.call(t, http.MethodGet, "/api/auth/identities", nil); status != http.StatusOK {
+		t.Fatal(status, body)
+	}
+	if err := json.Unmarshal([]byte(body), &connected); err != nil || len(connected) != 2 || connected[0].Provider != "google" || connected[1].Provider != "github" || connected[1].Email != me.Email {
+		t.Fatal(body, err)
+	}
+	if status, _ := bob.call(t, http.MethodDelete, "/api/auth/identities/"+connected[0].ID.String(), nil); status != http.StatusNotFound {
+		t.Fatal("removed somebody else's identity", status)
+	}
+	if status, body := other.call(t, http.MethodDelete, "/api/auth/identities/"+connected[0].ID.String(), nil); status != http.StatusNoContent {
+		t.Fatal(status, body)
+	}
+	if status, body := other.call(t, http.MethodDelete, "/api/auth/identities/"+connected[1].ID.String(), nil); status != http.StatusConflict || !strings.Contains(body, "auth.last_method") {
+		t.Fatal("removed the last way in", status, body)
+	}
+}
+
+func TestReclaimDropsStrangeIdentities(t *testing.T) {
+	w := newWorld(t)
+	b := &browser{world: w}
+	email := fresh()
+	b.enter(t, "google", someone(email))
+	b.visit(t, "github", "connect", githubUser("stranger@example.test"))
+	me := b.me(t)
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error { return w.accounts.Reclaim(t.Context(), tx, me.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := w.accounts.Q.ListIdentities(t.Context(), me.ID)
+	if err != nil || len(rows) != 1 || rows[0].Issuer != oidcauth.Google {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestProductResolvesIdentities(t *testing.T) {
+	w := newWorld(t)
+	staff, err := w.accounts.Q.CreateUser(t.Context(), uuid.NewString()+"@staff.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := problem.Define(http.StatusForbidden, "test.left_the_company", "no")
+	var seen []oidcauth.Identity
+	w.providers.Resolve = func(_ context.Context, _ pgx.Tx, id oidcauth.Identity) (uuid.UUID, error) {
+		seen = append(seen, id)
+		if strings.Contains(string(id.Claims), "fired") {
+			return uuid.Nil, refused
+		}
+		return staff.ID, nil
+	}
+	who := person{"sub": uuid.NewString(), "groups": []string{"teachers"}}
+	b := &browser{world: w}
+	for i := range 2 {
+		if to := b.enter(t, "company", who); to != "/home" || b.me(t).ID != staff.ID {
+			t.Fatal(i, to)
+		}
+	}
+	if seen[0].User != uuid.Nil || seen[1].User != staff.ID || !strings.Contains(string(seen[0].Claims), "teachers") {
+		t.Fatal(seen)
+	}
+	who["groups"] = []string{"fired"}
+	if to := (&browser{world: w}).enter(t, "company", who); to != "/home?auth_error=test.left_the_company" {
+		t.Fatal(to)
+	}
+}
+
+// A provider disconnected while its owner comes back through it stays out.
+func TestDisconnectedWhileEntering(t *testing.T) {
+	w := newWorld(t)
+	ana := someone(fresh())
+	(&browser{world: w}).enter(t, "google", ana)
+	w.providers.Resolve = func(ctx context.Context, tx pgx.Tx, id oidcauth.Identity) (uuid.UUID, error) {
+		_, err := tx.Exec(ctx, "DELETE FROM identities WHERE user_id=$1", id.User)
+		return id.User, err
+	}
+	if to := (&browser{world: w}).enter(t, "google", ana); to != "/home?auth_error=auth.oidc_failed" {
+		t.Fatal("the identity came back", to)
+	}
+}
+
+func TestNativeToken(t *testing.T) {
+	w := newWorld(t)
+	b, ana := &browser{world: w}, someone(fresh())
+	w.who = ana
+	nonce := func() string {
+		t.Helper()
+		status, body := b.call(t, http.MethodPost, "/api/auth/providers/google/nonce", nil)
+		var out struct {
+			Nonce string `json:"nonce"`
+		}
+		if err := json.Unmarshal([]byte(body), &out); err != nil || status != http.StatusOK {
+			t.Fatal(status, body, err)
+		}
+		return out.Nonce
+	}
+	send := func(token string) int {
+		t.Helper()
+		status, _ := b.call(t, http.MethodPost, "/api/auth/providers/google/token", map[string]string{"purpose": "sign_in", "id_token": token})
+		return status
+	}
+	if got := send(w.token(t, oidcauth.Google, "android", "")); got != http.StatusUnauthorized {
+		t.Fatal("a token without a nonce passed", got)
+	}
+	if got := send(w.token(t, oidcauth.Google, "another-app", nonce())); got != http.StatusUnauthorized {
+		t.Fatal("a token made for another app passed", got)
+	}
+	if got := send(w.token(t, company, "android", nonce())); got != http.StatusUnauthorized {
+		t.Fatal("another issuer's token passed", got)
+	}
+	good := w.token(t, oidcauth.Google, "android", nonce())
+	if got := send(good); got != http.StatusOK {
+		t.Fatal(got)
+	}
+	if b.me(t).Email != ana["email"] {
+		t.Fatal(b.me(t))
+	}
+	if got := send(good); got != http.StatusUnauthorized {
+		t.Fatal("a token worked twice", got)
+	}
+	// Not even when its copies arrive together.
+	raced := w.token(t, oidcauth.Google, "android", nonce())
+	passed := make(chan int, 8)
+	var wg sync.WaitGroup
+	for range cap(passed) {
+		copied := *b
+		wg.Go(func() {
+			status, _ := copied.call(t, http.MethodPost, "/api/auth/providers/google/token", map[string]string{"purpose": "sign_in", "id_token": raced})
+			passed <- status
+		})
+	}
+	wg.Wait()
+	close(passed)
+	won := 0
+	for status := range passed {
+		if status == http.StatusOK {
+			won++
+		}
+	}
+	if won != 1 {
+		t.Fatal("copies of one token that passed:", won)
+	}
+	if status, _ := b.call(t, http.MethodPost, "/api/auth/providers/github/nonce", nil); status != http.StatusNotFound {
+		t.Fatal("GitHub has no ID tokens", status)
+	}
+}
+
+// Apple answers with a form from its own site, which carries no cookies, and
+// wants a client secret signed for the occasion.
+func TestAppleForm(t *testing.T) {
+	w := newWorld(t)
+	b := &browser{world: w}
+	b.who = someone(uuid.NewString() + "@privaterelay.appleid.test")
+	q := mustQuery(t, b.get(t, "/api/auth/apple?next=/home").Header().Get("Location"))
+	if q.Get("response_mode") != "form_post" {
+		t.Fatal(q)
+	}
+	b.nonce = q.Get("nonce")
+	r := httptest.NewRequestWithContext(b.base, http.MethodPost, "http://app.example.test/api/auth/apple/callback", strings.NewReader(url.Values{"state": {q.Get("state")}, "code": {"c"}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", oidcauth.Apple)
+	form := httptest.NewRecorder()
+	w.handler.ServeHTTP(form, r)
+	if form.Code != http.StatusSeeOther || len(form.Result().Cookies()) != 0 {
+		t.Fatal(form.Code, form.Body)
+	}
+	if to := b.get(t, form.Header().Get("Location")).Header().Get("Location"); to != "/home" {
+		t.Fatal(to)
+	}
+	b.me(t)
+	secret, err := jwt.ParseSigned(w.secret, []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims jwt.Claims
+	if err := secret.Claims(&w.apple.PublicKey, &claims); err != nil || claims.Issuer != "TEAM" || claims.Subject != "web" || !claims.Audience.Contains(oidcauth.Apple) || secret.Headers[0].KeyID != "KEY" {
+		t.Fatal(claims, err)
+	}
+}
+
+func TestProviderConfig(t *testing.T) {
+	for _, pair := range [][2]string{{"http://id.example", "login-id"}, {"https://user@id.example", "id"}, {"https://id.example?a=b", "id"}, {"https://id.example", "../id"}, {"https://id.example", "me"}, {"https://id.example", "providers"}} {
+		t.Setenv("OIDC_ISSUER", pair[0])
+		t.Setenv("OIDC_SLUG", pair[1])
+		if _, err := oidcauth.Load(); err == nil {
+			t.Fatalf("accepted %v", pair)
+		}
+	}
+}

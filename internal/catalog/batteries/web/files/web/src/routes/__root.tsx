@@ -2,12 +2,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { createRootRoute, Link, Outlet, useLocation } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { ErrorState, Loading } from "../components";
-import { Button } from "../controls";
+import { Button, FormError } from "../controls";
+import { isCode } from "../lib/api";
+import { authProblem } from "../lib/auth-problem";
 import { explain } from "../lib/explain";
 import { useIsPublicRoute } from "../lib/public-route";
 import { keys, useMe, useSignOut } from "../lib/session";
 import { APP_NAME } from "../lib/title";
+import { Confirm } from "../pages/confirm";
 import { Crash } from "../pages/crash";
+import { FocusedPage } from "../pages/focused";
 import { NotFound } from "../pages/not-found";
 import { SignedOut } from "../pages/signed-out";
 
@@ -23,6 +27,7 @@ function Shell() {
   const qc = useQueryClient();
   const signOut = useSignOut();
   const account = me.data;
+  const problem = authProblem(window.location.search);
   const main = useRef<HTMLElement>(null);
   const path = useLocation({ select: (l) => l.pathname });
   const shown = useRef(path);
@@ -38,6 +43,17 @@ function Shell() {
   }, [account, qc]);
 
   if (me.isPending) return <Loading label="Loading your account" />;
+  if (isCode(me.error, "auth.second_step_required"))
+    return (
+      <FocusedPage title="One more step">
+        {problem && <FormError>{problem}</FormError>}
+        <Confirm why="Confirm it is you in a second way to finish signing in." />
+        <Button look="quiet" className="mt-6 w-full" pending={signOut.isPending} onClick={() => signOut.mutate()}>
+          Use another account
+        </Button>
+        {signOut.isError && <FormError>{`Could not sign out: ${explain(signOut.error)}`}</FormError>}
+      </FocusedPage>
+    );
   if (me.isError) return <ErrorState error={me.error} retry={() => void me.refetch()} />;
   if (!account) return <SignedOut />;
   return (
@@ -50,9 +66,13 @@ function Shell() {
           <Link to="/" className="inline-flex min-h-11 items-center rounded font-semibold tracking-tight">
             {APP_NAME}
           </Link>
-          <span className="ml-auto min-w-0 truncate text-sm text-muted" title={account.email}>
-            {account.email}
-          </span>
+          <Link
+            to="/account/security"
+            title={account.email}
+            className="ml-auto inline-flex min-h-11 min-w-0 items-center rounded text-sm text-muted hover:text-ink"
+          >
+            <span className="truncate">{account.email ?? "Your account"}</span>
+          </Link>
           <Button look="quiet" className="shrink-0" pending={signOut.isPending} onClick={() => signOut.mutate()}>
             {signOut.isPending ? "Signing out…" : "Sign out"}
           </Button>

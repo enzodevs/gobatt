@@ -1,0 +1,217 @@
+package oidcauth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/problem"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"golang.org/x/oauth2"
+)
+
+// Purpose is why a person goes to a provider.
+type Purpose string
+
+const (
+	Enter   Purpose = "sign_in"
+	Connect Purpose = "connect" // add the identity to the signed-in account
+	Prove   Purpose = "prove"   // show that the signed-in person is still there
+
+	// native marks the nonce of an app, whose token says the purpose.
+	native Purpose = "native"
+)
+
+// allowed checks that this session may start or finish a purpose.
+func (p Purpose) allowed(ctx context.Context, s auth.Session) error {
+	switch p {
+	case Enter:
+		return nil
+	case Connect:
+		return auth.Proved{}.Authorize(ctx, s)
+	case Prove:
+		return auth.HalfSignedIn{}.Authorize(ctx, s)
+	case native:
+	}
+	return errLogin
+}
+
+// binding ties a flow to this browser.
+func (s *Service) binding(ctx context.Context) string {
+	binding := s.Sessions.GetString(ctx, "oidc_binding")
+	if binding == "" {
+		sum := sha256.Sum256([]byte(rand.Text()))
+		binding = hex.EncodeToString(sum[:])
+		s.Sessions.Put(ctx, "oidc_binding", binding)
+	}
+	return binding
+}
+
+// flow is what one visit to a provider must bring back.
+type flow struct{ state, nonce, verifier string }
+
+func newFlow() flow { return flow{rand.Text(), rand.Text(), oauth2.GenerateVerifier()} }
+
+// store keeps a flow of this browser or app until it comes back. A native one
+// replaces the one before.
+func (s *Service) store(ctx context.Context, p *provider, purpose Purpose, f flow, next string) error {
+	binding := s.binding(ctx)
+	var user pgtype.UUID
+	if purpose == Connect || purpose == Prove {
+		holder, err := s.HalfUser(ctx)
+		if err != nil {
+			return err
+		}
+		user = pgtype.UUID{Bytes: holder.ID, Valid: true}
+	}
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, e := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", binding); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(ctx, "DELETE FROM oidc_flows WHERE expires<=now() OR (binding=$1 AND (state IN (SELECT state FROM oidc_flows WHERE binding=$1 ORDER BY expires DESC,state OFFSET 7) OR ($2='native' AND purpose=$2 AND provider=$3)))", binding, purpose, p.Slug); e != nil {
+			return e
+		}
+		_, e := tx.Exec(ctx, "INSERT INTO oidc_flows(binding,state,nonce,verifier,provider,purpose,next,user_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", binding, f.state, f.nonce, f.verifier, p.Slug, purpose, landing(next), user)
+		return e
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "sign-in flow not stored", "error", err)
+		return huma.Error503ServiceUnavailable("login unavailable")
+	}
+	return nil
+}
+
+// leave is the plain link of a "Continue with" button.
+func (s *Service) leave(w http.ResponseWriter, r *http.Request, p *provider) {
+	f := newFlow()
+	if err := s.store(r.Context(), p, Enter, f, r.URL.Query().Get("next")); err != nil {
+		problem.Write(w, statusOf(r.Context(), err))
+		return
+	}
+	http.Redirect(w, r, p.authorizeURL(f), http.StatusSeeOther)
+}
+
+// formCallback turns Apple's cross-site form, which arrives without cookies,
+// into a visit that has them.
+func formCallback(w http.ResponseWriter, r *http.Request, c Config) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		problem.Write(w, errLogin)
+		return
+	}
+	q := url.Values{"state": {r.PostForm.Get("state")}, "code": {r.PostForm.Get("code")}}
+	http.Redirect(w, r, c.Path()+"/callback?"+q.Encode(), http.StatusSeeOther)
+}
+
+func (s *Service) callback(w http.ResponseWriter, r *http.Request, p *provider) {
+	ctx := r.Context()
+	var nonce, pkce, next string
+	var purpose Purpose
+	var user pgtype.UUID
+	// Spent whatever the answer is worth: a state works once.
+	err := s.Pool.QueryRow(ctx, "DELETE FROM oidc_flows WHERE binding=$1 AND state=$2 AND provider=$3 AND purpose<>'native' AND expires>now() RETURNING nonce,verifier,purpose,next,user_id",
+		s.Sessions.GetString(ctx, "oidc_binding"), r.URL.Query().Get("state"), p.Slug).Scan(&nonce, &pkce, &purpose, &next, &user)
+	if err != nil {
+		problem.Write(w, errLogin)
+		return
+	}
+	id, err := p.exchange(ctx, r.URL.Query().Get("code"), nonce, pkce)
+	if err != nil {
+		slog.WarnContext(ctx, "provider sign-in refused", "provider", p.Slug, "error", err)
+		err = errLogin
+	} else {
+		_, err = s.finish(ctx, id, purpose, user.Bytes)
+	}
+	if err != nil {
+		next = withError(next, statusOf(ctx, err))
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// withError tells the page the person returns to why it did not work.
+func withError(next string, err huma.StatusError) string {
+	code := "auth.oidc_failed"
+	if p, ok := errors.AsType[*problem.ErrorModel](err); ok {
+		code = string(p.Code)
+	}
+	u, e := url.Parse(next)
+	if e != nil {
+		return "/?auth_error=" + url.QueryEscape(code)
+	}
+	q := u.Query()
+	q.Set("auth_error", code)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// finish does what the person went to the provider for. started is the user
+// who began a Connect or Prove: another one may have signed in since.
+func (s *Service) finish(ctx context.Context, id Identity, purpose Purpose, started uuid.UUID) (*auth.AccountOut, error) {
+	if purpose == Enter {
+		return s.enter(ctx, id)
+	}
+	if err := purpose.allowed(ctx, s.Caller()); err != nil {
+		return nil, err
+	}
+	if purpose == Connect {
+		return nil, s.Change(ctx, func(tx pgx.Tx, user sqlc.User) error {
+			if user.ID != started {
+				return errLogin
+			}
+			return attach(ctx, s.Q.WithTx(tx), id, user.ID)
+		})
+	}
+	user, err := s.HalfUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if user.ID != started {
+		return nil, errLogin
+	}
+	holder, err := owner(ctx, s.Q, id)
+	if err != nil {
+		return nil, err
+	}
+	if holder != user.ID {
+		return nil, errOther
+	}
+	s.Prove(ctx, id.Provider)
+	return nil, nil //nolint:nilnil // only a sign-in has an account to show
+}
+
+func (s *Service) enter(ctx context.Context, id Identity) (*auth.AccountOut, error) {
+	var user uuid.UUID
+	var epoch int64
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) (err error) {
+		if user, err = s.account(ctx, tx, id); err != nil {
+			return err
+		}
+		row, err := s.Q.WithTx(tx).GetUser(ctx, user)
+		epoch = row.CredentialEpoch
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.Enter(ctx, user, epoch, id.Provider)
+}
+
+// statusOf is the answer for err; anything unexpected is logged, not shown.
+func statusOf(ctx context.Context, err error) huma.StatusError {
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return status
+	}
+	slog.ErrorContext(ctx, "provider sign-in failed", "error", strings.TrimSpace(err.Error()))
+	return huma.Error503ServiceUnavailable("sign-in unavailable")
+}

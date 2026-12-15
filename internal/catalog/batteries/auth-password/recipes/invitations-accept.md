@@ -53,7 +53,8 @@ func (s Service) accept(ctx context.Context, in *acceptIn) (*struct{}, error) {
 		return nil, answer(err) // the rollback keeps the invitation
 	}
 	if created.ID != uuid.Nil {
-		return new(struct{}), s.Auth.Establish(ctx, created.ID, created.CredentialEpoch)
+		_, err = s.Auth.Enter(ctx, created.ID, created.CredentialEpoch, "invitation")
+		return new(struct{}), err
 	}
 	return new(struct{}), nil
 }

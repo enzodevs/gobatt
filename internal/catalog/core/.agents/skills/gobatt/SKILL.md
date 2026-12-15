@@ -19,6 +19,6 @@ Dependency-Alternative: <alternative considered and why it falls short>
 Dependency-Risks: <concrete limitations or security and correctness risks>
 ```
 
-For app commands, demo seeds and test factories, cursor pagination, product roles and policies, bulk SQL, verified-host selection, error codes, HTTP defaults (content policy, timeouts) or secrets and settings, use the matching recipe in `.agents/skills/gobatt/recipes/core/`. These need no battery installation.
+For who may sign in, second steps and a sign-in method of your own (`sign-in`), codes an organisation hands out (`access-code`), devices and other callers that are not users (`callers`), organisations as customers and company SSO (`business-customers`), app commands, demo seeds and test factories, cursor pagination, product roles and policies, bulk SQL, verified-host selection, error codes, HTTP defaults (content policy, timeouts) or secrets and settings, use the matching recipe in `.agents/skills/gobatt/recipes/core/`. These need no battery installation.
 
 Keep batteries product-neutral. Wire features in `cmd/server/app.go`, keep services in `internal/<product>/`, and put product SQL in `internal/db/{migrations,queries}/app/`. Edit battery-owned files only if no hook fits. Explain the missing hook in that commit. Run `gobatt check` before committing.

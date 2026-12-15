@@ -1,0 +1,2 @@
+// Identity is the product's say about a person arriving from a provider: whose account to open, or a refusal.
+Identity oidcauth.ResolveFunc

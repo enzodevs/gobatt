@@ -13,6 +13,17 @@ HideWorkspaceRoutes bool
 Provision auth.ProvisionFunc
 // ClosedRegistration turns public registration off, through every provider.
 ClosedRegistration bool
+// SignIn is the product's say in every sign-in, in the transaction that opens
+// the session: refuse, ask for a second step, write an audit line.
+SignIn auth.SignInFunc
+// ProofWindow is how long after a proof a person may change how they sign in;
+// zero is ten minutes.
+ProofWindow time.Duration
+// Bearer recognises the product's own callers, which are not users, by their
+// bearer token.
+Bearer auth.BearerFunc
+// RequestLimit bounds the API requests of each caller; a zero field keeps its default.
+RequestLimit httpx.RequestLimit
 // ContentPolicy replaces the default Content-Security-Policy of pages or API answers.
 ContentPolicy httpx.ContentPolicy
 // Routes registers product HTTP operations (auth.Get, auth.Post...). It runs

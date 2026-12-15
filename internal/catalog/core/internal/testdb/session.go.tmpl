@@ -8,14 +8,15 @@ import (
 	"testing"
 )
 
-// SignIn persists a real grant and session for requests to Service.Handler.
+// SignIn persists the session of a user who just proved who they are, for
+// requests to Service.Handler.
 func SignIn(t *testing.T, s *auth.Service, user sqlc.User) *http.Cookie {
 	t.Helper()
 	ctx, err := s.Sessions.Load(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Establish(ctx, user.ID, user.CredentialEpoch); err != nil {
+	if _, err := s.Enter(ctx, user.ID, user.CredentialEpoch, "test"); err != nil {
 		t.Fatal(err)
 	}
 	token, expiry, err := s.Sessions.Commit(ctx)

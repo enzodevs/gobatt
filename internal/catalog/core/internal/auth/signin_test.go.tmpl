@@ -1,0 +1,373 @@
+package auth_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/problem"
+	"example.com/stack/internal/testdb"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+func newAccount(t *testing.T, a *auth.Service) sqlc.User {
+	t.Helper()
+	u, err := a.Q.CreateUser(t.Context(), uuid.NewString()+"@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func visit(t *testing.T, a *auth.Service) context.Context {
+	t.Helper()
+	ctx, err := a.Sessions.Load(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx
+}
+
+func codeOf(err error) string {
+	if p, ok := errors.AsType[*problem.ErrorModel](err); ok {
+		return string(p.Code)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// A mark that one sign-in left in the session must not serve the next person
+// at the same browser; what a visitor had before signing in stays.
+func TestNextSignInStartsClean(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	first, second := newAccount(t, a), newAccount(t, a)
+	for _, enter := range []func(context.Context, sqlc.User) error{
+		func(ctx context.Context, u sqlc.User) error { return a.Establish(ctx, u.ID, u.CredentialEpoch) },
+		func(ctx context.Context, u sqlc.User) error {
+			_, err := a.Enter(ctx, u.ID, u.CredentialEpoch, "other")
+			return err
+		},
+	} {
+		ctx := visit(t, a)
+		a.Sessions.Put(ctx, "cart", "2 tickets")
+		if _, err := a.Enter(ctx, first.ID, first.CredentialEpoch, "totp"); err != nil {
+			t.Fatal(err)
+		}
+		if a.Sessions.GetString(ctx, "cart") == "" {
+			t.Fatal("the visitor's cart was lost")
+		}
+		a.Sessions.Put(ctx, "support", true)
+		if err := enter(ctx, second); err != nil {
+			t.Fatal(err)
+		}
+		if u, err := a.User(ctx); err != nil || u.ID != second.ID {
+			t.Fatal(u, err)
+		}
+		if a.Sessions.Exists(ctx, "support") || a.Sessions.Exists(ctx, "cart") || a.ProvedWithin(ctx, time.Hour, "totp") {
+			t.Fatal("the first person's marks serve the second")
+		}
+	}
+}
+
+func TestProductDecidesSignIns(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	suspended := problem.Define(http.StatusForbidden, "test.suspended", "suspended")
+	u := newAccount(t, a)
+	var refuse error
+	a.SignIn = func(ctx context.Context, tx pgx.Tx, in *auth.SignIn) error {
+		if in.User.ID != u.ID || in.Method != "password" {
+			t.Error(in)
+		}
+		if _, err := tx.Exec(ctx, "UPDATE users SET verified_at=now() WHERE id=$1", u.ID); err != nil {
+			return err
+		}
+		return refuse
+	}
+	ctx := visit(t, a)
+	for _, refuse = range []error{suspended, errors.New("directory down")} {
+		if _, err := a.Enter(ctx, u.ID, u.CredentialEpoch, "password"); err == nil || (codeOf(err) == "test.suspended") != errors.Is(refuse, suspended) {
+			t.Fatal(err)
+		}
+		if _, err := a.User(ctx); codeOf(err) != "auth.login_required" {
+			t.Fatal("a refused person is signed in", err)
+		}
+		if now, err := a.Q.GetUser(ctx, u.ID); err != nil || now.VerifiedAt.Valid {
+			t.Fatal("what a refused sign-in wrote stayed", err)
+		}
+	}
+	refuse = nil
+	if _, err := a.Enter(ctx, u.ID, u.CredentialEpoch+1, "password"); codeOf(err) != "auth.login_required" {
+		t.Fatal("a proof older than a reset signed in", err)
+	}
+	if _, err := a.Enter(ctx, u.ID, u.CredentialEpoch, "password"); err != nil {
+		t.Fatal(err)
+	}
+	if now, err := a.User(ctx); err != nil || !now.VerifiedAt.Valid {
+		t.Fatal("the product's write is missing", err)
+	}
+}
+
+func TestSecondStep(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	then := []string{"totp", "passkey"}
+	a.SignIn = func(_ context.Context, _ pgx.Tx, in *auth.SignIn) error { in.Then = then; return nil }
+	u := newAccount(t, a)
+	ctx := visit(t, a)
+	out, err := a.Enter(ctx, u.ID, u.CredentialEpoch, "password")
+	if err != nil || len(out.Body.Then) != 2 {
+		t.Fatal(out, err)
+	}
+	for name, in := range map[string]auth.Authorizer{"signed in": auth.SignedIn{}, "session": auth.SessionOnly{}, "proved": auth.Proved{}} {
+		if err := in.Authorize(ctx, a.Caller()); codeOf(err) != "auth.second_step_required" {
+			t.Fatal(name, "admitted half a sign-in", err)
+		}
+	}
+	if err := (auth.HalfSignedIn{}).Authorize(ctx, a.Caller()); err != nil {
+		t.Fatal(err)
+	}
+	a.Prove(ctx, "password") // the first step again is not a second one
+	if _, err := a.User(ctx); codeOf(err) != "auth.second_step_required" {
+		t.Fatal(err)
+	}
+	a.Prove(ctx, "totp")
+	if err := (auth.Proved{}).Authorize(ctx, a.Caller()); err != nil {
+		t.Fatal(err)
+	}
+	then = []string{"password"}
+	if _, err := a.Enter(visit(t, a), u.ID, u.CredentialEpoch, "password"); err == nil {
+		t.Fatal("the second step may be the first one")
+	}
+}
+
+func TestProofsExpire(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	u := newAccount(t, a)
+	ctx := visit(t, a)
+	if err := a.Establish(ctx, u.ID, u.CredentialEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := (auth.Proved{}).Authorize(ctx, a.Caller()); codeOf(err) != "auth.proof_required" {
+		t.Fatal(err)
+	}
+	a.Prove(ctx, "password")
+	if err := (auth.Proved{}).Authorize(ctx, a.Caller()); err != nil {
+		t.Fatal(err)
+	}
+	if a.ProvedWithin(ctx, time.Hour, "passkey") {
+		t.Fatal("a proof counts as another method")
+	}
+	a.Sessions.Put(ctx, "proof:password", time.Now().Add(-time.Hour).Unix())
+	if err := (auth.Proved{}).Authorize(ctx, a.Caller()); codeOf(err) != "auth.proof_required" {
+		t.Fatal("an old proof still counts", err)
+	}
+	a.ProofWindow = 2 * time.Hour
+	if err := (auth.Proved{}).Authorize(ctx, a.Caller()); err != nil {
+		t.Fatal("the product's window is ignored", err)
+	}
+}
+
+// A reset that ends while a change waits for the account wins.
+func TestChangeLosesToAReset(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	u, ctx := newAccount(t, a), visit(t, a)
+	if _, err := a.Enter(ctx, u.ID, u.CredentialEpoch, "password"); err != nil {
+		t.Fatal(err)
+	}
+	limit, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	reset, err := pool.Begin(limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := reset.Rollback(limit); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Error(err)
+		}
+	}()
+	if _, err := reset.Exec(limit, "UPDATE users SET credential_epoch=credential_epoch+1 WHERE id=$1", u.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- a.Change(ctx, func(pgx.Tx, sqlc.User) error { return errors.New("the change ran") })
+	}()
+	for waiting := false; !waiting; {
+		if len(done) > 0 {
+			t.Fatal("the change did not wait", <-done)
+		}
+		if err := pool.QueryRow(limit, "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%LockAccountRow%')").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reset.Commit(limit); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; codeOf(err) != "auth.login_required" {
+		t.Fatal(err)
+	}
+}
+
+func TestSecondStepNeedsAName(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	u := newAccount(t, a)
+	for _, name := range []string{"", "security key"} {
+		a.SignIn = func(_ context.Context, _ pgx.Tx, in *auth.SignIn) error { in.Then = []string{name}; return nil }
+		ctx := visit(t, a)
+		if _, err := a.Enter(ctx, u.ID, u.CredentialEpoch, "password"); err == nil {
+			t.Fatalf("a second step named %q was accepted", name)
+		}
+		if _, err := a.HalfUser(ctx); err == nil {
+			t.Fatal("it left a session")
+		}
+	}
+}
+
+func TestLastMethodStays(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	has := true
+	a.Offer("badge", func(context.Context, sqlc.DBTX, sqlc.User) (bool, error) { return has, nil })
+	u := newAccount(t, a)
+	keep := func() error {
+		return pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error { return a.KeepOne(t.Context(), tx, u.ID) })
+	}
+	if err := keep(); err != nil {
+		t.Fatal(err)
+	}
+	has = false
+	if err := keep(); codeOf(err) != "auth.last_method" {
+		t.Fatal(err)
+	}
+}
+
+func TestAccountWithoutAddress(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	taken := newAccount(t, a)
+	for range 2 { // an address is unique, its absence is not
+		u, err := a.Q.CreateUser(t.Context(), "")
+		if err != nil || u.Email.Valid {
+			t.Fatal(u, err)
+		}
+		ctx := visit(t, a)
+		out, err := a.Enter(ctx, u.ID, u.CredentialEpoch, "access-code")
+		if err != nil || out.Body.Email != "" {
+			t.Fatal(out, err)
+		}
+		dropped := 0
+		a.OnNewAddress(func(context.Context, pgx.Tx, uuid.UUID) error { dropped++; return nil })
+		set := func(email string) error {
+			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return a.SetEmail(ctx, tx, u.ID, email) })
+		}
+		if err := set(taken.Email.String); codeOf(err) != "auth.email_taken" || dropped != 0 {
+			t.Fatal(err, dropped)
+		}
+		if err := set("New-" + u.ID.String() + "@Example.test"); err != nil || dropped != 1 {
+			t.Fatal(err, dropped)
+		}
+		if now, err := a.User(ctx); err != nil || now.Email.String != "new-"+u.ID.String()+"@example.test" || !now.VerifiedAt.Valid {
+			t.Fatal(now, err)
+		}
+	}
+}
+
+type deviceKey struct{}
+
+// A product's own caller reaches the routes that ask for it and no others,
+// whatever cookie comes along.
+func TestProductCallers(t *testing.T) {
+	a := auth.New(pool, false)
+	t.Cleanup(a.Close)
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("test", "1"))
+	a.Register(api)
+	type out struct{ Body string }
+	auth.Get(api, a, "/api/device", func(ctx context.Context, _ *deviceIn) (*out, error) {
+		name, _ := ctx.Value(deviceKey{}).(string)
+		return &out{name}, nil
+	})
+	h := a.Handler(mux, nil, slog.New(slog.DiscardHandler))
+	cookie := testdb.SignIn(t, a, newAccount(t, a))
+	call := func(path, bearer string) (int, string) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		r.Header.Set("Authorization", bearer)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var body struct {
+			Code string `json:"code"`
+		}
+		if w.Code != http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(w.Body, err)
+			}
+			return w.Code, body.Code
+		}
+		return w.Code, strings.TrimSpace(w.Body.String())
+	}
+	if status, code := call("/api/device", "Bearer door-7"); status != http.StatusUnauthorized || code != "auth.invalid_api_token" {
+		t.Fatal("an unknown token passed", status, code)
+	}
+	a.Callers = func(ctx context.Context, token string) (context.Context, string, error) {
+		name, ok := strings.CutPrefix(token, "door-")
+		if !ok {
+			return nil, "", errors.New("unknown device")
+		}
+		return context.WithValue(ctx, deviceKey{}, name), "door:" + name, nil
+	}
+	for _, c := range []struct {
+		path, bearer string
+		status       int
+		answer       string
+	}{
+		{"/api/device", "Bearer door-7", 200, `"7"`},
+		{"/api/device", "bearer door-7", 200, `"7"`},
+		{"/api/device", "Bearer window-7", 401, "auth.invalid_api_token"},
+		{"/api/device", "Bearer tok_door-7", 401, "auth.invalid_api_token"},
+		{"/api/device", "Basic door-7", 401, "unauthorized"},
+		{"/api/auth/me", "Bearer door-7", 403, "auth.api_token_refused"},
+		{"/api/auth/tokens", "Bearer door-7", 403, "auth.session_required"},
+		{"/api/auth/methods", "Bearer door-7", 403, "auth.session_required"},
+	} {
+		if status, answer := call(c.path, c.bearer); status != c.status || answer != c.answer {
+			t.Fatal(c, status, answer)
+		}
+	}
+	// A device that signs out does not end the session whose cookie came along.
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/logout", nil)
+	r.Header.Set("Authorization", "Bearer door-7")
+	r.AddCookie(cookie)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if status, _ := call("/api/auth/me", ""); status != http.StatusOK || w.Code != http.StatusForbidden || len(w.Result().Cookies()) != 0 {
+		t.Fatal("the browser was signed out", status, w.Code, w.Header())
+	}
+}
+
+type deviceIn struct{}
+
+func (deviceIn) Authorize(ctx context.Context, _ auth.Session) error {
+	if ctx.Value(deviceKey{}) == nil {
+		return huma.Error401Unauthorized("devices only")
+	}
+	return nil
+}

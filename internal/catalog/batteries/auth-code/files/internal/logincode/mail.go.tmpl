@@ -30,6 +30,8 @@ type MailArgs struct {
 // Mail is what a sign-in mail has to say. Code may be left out, Link may not:
 // after too many wrong codes only the link signs in.
 type Mail struct {
+	// Purpose is empty for a sign-in. NoticeRenderer gets "prove", "address" or "moved".
+	Purpose string
 	Code string
 	Link string
 	// Life is how long both work after the request.
@@ -42,6 +44,21 @@ type Renderer func(ctx context.Context, m Mail) (subject, body string)
 
 func render(_ context.Context, m Mail) (subject, body string) {
 	return "Your sign-in code: " + m.Code, fmt.Sprintf("Your code is %s\n\nOr open this link and press the button:\n%s\n\nBoth work once, for %d minutes. If you did not ask to sign in, ignore this message and tell nobody the code.", m.Code, m.Link, int(m.Life.Minutes()))
+}
+
+// NoticeRenderer writes the mails of a signed-in account, which have no link.
+// m.Purpose is "prove": the code confirms a change; "address": it confirms the
+// account's new address; "moved": no code, the address was replaced.
+type NoticeRenderer func(ctx context.Context, m Mail) (subject, body string)
+
+func notice(_ context.Context, m Mail) (subject, body string) {
+	switch m.Purpose {
+	case forMoved:
+		return "Your account has a new address", "This address no longer opens your account, because someone signed in to it chose another one. If it was not you, tell support now."
+	case forAddress:
+		return "Confirm your address: " + m.Code, fmt.Sprintf("Type %s to use this address for your account. It works for %d minutes. If you did not ask for this, ignore this message.", m.Code, int(m.Life.Minutes()))
+	}
+	return "Confirm it is you: " + m.Code, fmt.Sprintf("Type %s to confirm a change to your account. It works for %d minutes. If you did not ask for this, someone is signed in to your account: change how you sign in, and tell nobody the code.", m.Code, int(m.Life.Minutes()))
 }
 
 func (s *Service) mac(purpose string, id uuid.UUID) []byte {
@@ -68,17 +85,29 @@ func (s *Service) opened(token string) (uuid.UUID, bool) {
 }
 
 // Deliver is the job that mails a request's code and link.
-func (s *Service) Deliver(mailer *mail.Mailer, publicURL string, words Renderer) func(context.Context, MailArgs) error {
+func (s *Service) Deliver(mailer *mail.Mailer, publicURL string, words Renderer, notices NoticeRenderer) func(context.Context, MailArgs) error {
 	if words == nil {
 		words = render
 	}
+	if notices == nil {
+		notices = notice
+	}
 	return func(ctx context.Context, a MailArgs) error {
-		email, err := s.Q.PendingLoginCode(ctx, a.Request)
+		row, err := s.Q.PendingLoginCode(ctx, a.Request)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // used or expired meanwhile
 		}
 		if err != nil {
 			return fmt.Errorf("sign-in mail: %w", err)
+		}
+		email := row.Email
+		if row.Purpose != forLogin {
+			m := Mail{Purpose: row.Purpose, Code: s.code(a.Request), Life: s.limits.Life}
+			if row.Purpose == forMoved {
+				m.Code, m.Life = "", 0
+			}
+			subject, body := notices(httpx.WithOrigin(ctx, a.Origin), m)
+			return mailer.Send(ctx, email, subject, body)
 		}
 		if s.RegistrationClosed {
 			if _, err := s.Q.LoginCodeUser(ctx, email); errors.Is(err, pgx.ErrNoRows) {

@@ -11,3 +11,6 @@ internal/password TestRegistrationAdmission
 internal/password TestRegistrationSignsIn
 internal/password TestResetRequestsLookAlike
 internal/password TestStrangerCannotLockTheOwnerOut
+internal/password TestPasswordChange
+internal/password TestPasswordChangeNeedsAProof
+internal/password TestResetWithoutAPassword

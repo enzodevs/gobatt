@@ -2,3 +2,5 @@
 LoginCodeMail logincode.Renderer
 // LoginCodeLimits bounds sign-in mail and guesses, and says how long a code works; a zero field keeps its default.
 LoginCodeLimits logincode.Limits
+// CodeNoticeMail writes the mails of a signed-in account: a code that confirms a change or a new address, and the notice to the old one.
+CodeNoticeMail logincode.NoticeRenderer

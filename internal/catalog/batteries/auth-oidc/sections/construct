@@ -1,1 +1,2 @@
-if _,err:=oidcauth.New(ctx,accounts,mux,cfg.PublicURL);err!=nil{return err}
+providers,err:=oidcauth.New(ctx,accounts,mux,cfg.PublicURL,options.Identity);if err!=nil{return err}
+providers.Register(api)

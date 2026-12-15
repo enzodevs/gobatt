@@ -1,0 +1,188 @@
+package oidcauth
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/google/uuid"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/endpoints"
+)
+
+// Identity is what a provider said about the person in front of it, checked.
+type Identity struct {
+	Provider string // the slug
+	Issuer   string
+	// Subject is the person's permanent id at the issuer. Addresses change hands.
+	Subject string
+	Email   string
+	// EmailVerified is the provider's word, or Config.TrustEmail.
+	EmailVerified bool
+	// Claims is the ID token's content, or GitHub's user.
+	Claims json.RawMessage
+	// User is the account this identity already opens, or uuid.Nil.
+	User uuid.UUID
+
+	// owns is true when the provider runs the mailbox, so its word is as good
+	// as reading the mail.
+	owns bool
+}
+
+type provider struct {
+	Config
+	oauth    oauth2.Config
+	verifier *oidc.IDTokenVerifier // nil for GitHub
+}
+
+func newProvider(ctx context.Context, c Config) (*provider, error) {
+	p := &provider{Config: c, oauth: oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, RedirectURL: c.PublicURL + c.Path() + "/callback"}}
+	if c.Issuer == GitHub {
+		p.oauth.Endpoint, p.oauth.Scopes = endpoints.GitHub, []string{"user:email"}
+		return p, nil
+	}
+	discovered, err := oidc.NewProvider(ctx, c.Issuer)
+	if err != nil {
+		return nil, fmt.Errorf("OIDC discovery: %w", err)
+	}
+	p.oauth.Endpoint, p.oauth.Scopes = discovered.Endpoint(), []string{oidc.ScopeOpenID, "email"}
+	if c.AppleKey.Private != nil {
+		p.oauth.Endpoint.AuthStyle = oauth2.AuthStyleInParams
+	}
+	// The audience is checked below: apps have client IDs of their own.
+	p.verifier = discovered.Verifier(&oidc.Config{SkipClientIDCheck: true})
+	return p, nil
+}
+
+func (p *provider) authorizeURL(f flow) string {
+	options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(f.verifier)}
+	if p.verifier != nil {
+		options = append(options, oidc.Nonce(f.nonce))
+	}
+	if p.Issuer == Apple {
+		options = append(options, oauth2.SetAuthURLParam("response_mode", "form_post")) // it insists, for an address
+	}
+	return p.oauth.AuthCodeURL(f.state, options...)
+}
+
+// exchange turns the code of a callback into an identity.
+func (p *provider) exchange(ctx context.Context, code, nonce, pkce string) (Identity, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	client := p.oauth
+	if p.AppleKey.Private != nil {
+		secret, err := p.AppleKey.secret(p.ClientID, time.Now())
+		if err != nil {
+			return Identity{}, err
+		}
+		client.ClientSecret = secret
+	}
+	token, err := client.Exchange(ctx, code, oauth2.VerifierOption(pkce))
+	if err != nil {
+		return Identity{}, fmt.Errorf("code exchange: %w", err)
+	}
+	if p.verifier == nil {
+		return p.github(ctx, client.Client(ctx, token))
+	}
+	raw, ok := token.Extra("id_token").(string)
+	if !ok {
+		return Identity{}, errors.New("no ID token")
+	}
+	return p.identify(ctx, raw, nonce, []string{p.ClientID})
+}
+
+// flag is a JSON boolean that Apple may write as a string.
+type flag bool
+
+func (f *flag) UnmarshalJSON(raw []byte) error {
+	*f = strings.Trim(string(raw), `"`) == "true"
+	return nil
+}
+
+// identify verifies an ID token made for one of clients in answer to nonce.
+func (p *provider) identify(ctx context.Context, raw, nonce string, clients []string) (Identity, error) {
+	id, err := p.verifier.Verify(ctx, raw)
+	if err != nil {
+		return Identity{}, fmt.Errorf("ID token: %w", err)
+	}
+	if nonce == "" || id.Nonce != nonce {
+		return Identity{}, errors.New("ID token: wrong nonce")
+	}
+	if !slices.ContainsFunc(id.Audience, func(a string) bool { return a != "" && slices.Contains(clients, a) }) {
+		return Identity{}, errors.New("ID token: made for another client")
+	}
+	if id.Subject == "" {
+		return Identity{}, errors.New("ID token: no subject")
+	}
+	var claims struct {
+		Email    string `json:"email"`
+		Verified flag   `json:"email_verified"`
+		Hosted   string `json:"hd"`
+	}
+	out := Identity{Provider: p.Slug, Issuer: p.Issuer, Subject: id.Subject}
+	if err := errors.Join(id.Claims(&claims), id.Claims(&out.Claims)); err != nil {
+		return Identity{}, fmt.Errorf("ID token: %w", err)
+	}
+	out.Email = strings.ToLower(strings.TrimSpace(claims.Email))
+	out.EmailVerified = out.Email != "" && (bool(claims.Verified) || p.TrustEmail)
+	// Google verified other addresses once; their mailboxes may have changed hands.
+	google := p.Issuer == Google && bool(claims.Verified) && (strings.HasSuffix(out.Email, "@gmail.com") || claims.Hosted != "")
+	out.owns = out.EmailVerified && (p.TrustEmail || google)
+	return out, nil
+}
+
+// github asks GitHub whose token this is.
+func (p *provider) github(ctx context.Context, client *http.Client) (Identity, error) {
+	out := Identity{Provider: p.Slug, Issuer: p.Issuer}
+	if err := getJSON(ctx, client, "https://api.github.com/user", &out.Claims); err != nil {
+		return Identity{}, err
+	}
+	var user struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(out.Claims, &user); err != nil || user.ID == 0 {
+		return Identity{}, errors.New("GitHub: no user")
+	}
+	out.Subject = strconv.FormatInt(user.ID, 10)
+	var emails []struct {
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
+	}
+	if err := getJSON(ctx, client, "https://api.github.com/user/emails?per_page=100", &emails); err != nil {
+		return Identity{}, err
+	}
+	for _, e := range emails {
+		if e.Primary {
+			out.Email = strings.ToLower(strings.TrimSpace(e.Email))
+			out.EmailVerified = out.Email != "" && (e.Verified || p.TrustEmail)
+		}
+	}
+	out.owns = out.EmailVerified && p.TrustEmail
+	return out, nil
+}
+
+func getJSON(ctx context.Context, client *http.Client, url string, into any) (err error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	r.Header.Set("Accept", "application/vnd.github+json")
+	res, err := client.Do(r)
+	if err != nil {
+		return fmt.Errorf("GitHub: %w", err)
+	}
+	defer func() { err = errors.Join(err, res.Body.Close()) }()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("GitHub answered %d", res.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(into)
+}

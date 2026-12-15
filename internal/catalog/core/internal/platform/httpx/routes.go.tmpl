@@ -1,0 +1,30 @@
+package httpx
+
+import "net/http"
+
+// Routes is a set of net/http patterns. The zero value is empty.
+type Routes struct {
+	mux      *http.ServeMux
+	patterns map[string]bool
+}
+
+// Add puts a pattern in the set; a malformed one panics, as in http.ServeMux.
+// Call it while the server is built.
+func (s *Routes) Add(pattern string) {
+	if s.mux == nil {
+		s.mux, s.patterns = http.NewServeMux(), map[string]bool{}
+	}
+	if !s.patterns[pattern] {
+		s.patterns[pattern] = true
+		s.mux.Handle(pattern, http.NotFoundHandler())
+	}
+}
+
+// Match reports whether a pattern of the set would serve the request.
+func (s *Routes) Match(r *http.Request) bool {
+	if s.mux == nil {
+		return false
+	}
+	_, pattern := s.mux.Handler(r)
+	return s.patterns[pattern]
+}

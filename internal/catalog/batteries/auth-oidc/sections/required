@@ -1,1 +1,7 @@
+internal/oidcauth TestAppleForm
+internal/oidcauth TestConnectProveAndDisconnect
 internal/oidcauth TestGoogleBinding
+internal/oidcauth TestNativeToken
+internal/oidcauth TestProductResolvesIdentities
+internal/oidcauth TestReclaimDropsStrangeIdentities
+internal/oidcauth TestWhoseAccountOpens

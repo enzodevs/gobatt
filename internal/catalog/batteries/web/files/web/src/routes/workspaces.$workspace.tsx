@@ -53,7 +53,7 @@ function Members({ account, workspace }: { account: string; workspace: string })
           <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
             {members.data.map((m) => (
               <li key={m.user} className="flex min-h-12 items-center gap-2 px-4 py-2">
-                <span className="min-w-0 truncate">{m.email}</span>
+                <span className="min-w-0 truncate">{m.email ?? "No email"}</span>
                 {m.user === account && <span className="shrink-0 text-muted">(you)</span>}
                 <span className="ml-auto rounded-full border border-line px-2 py-0.5 text-xs font-medium capitalize text-muted">
                   {m.role}

@@ -1,0 +1,93 @@
+package password
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
+)
+
+type (
+	SetInput struct {
+		auth.Proved
+		Body struct {
+			Password string `json:"password" minLength:"12" maxLength:"1024"`
+		}
+	}
+	PasswordProof struct {
+		auth.HalfSignedIn
+		Body struct {
+			Password string `json:"password" maxLength:"1024"`
+		}
+	}
+)
+
+// set gives the signed-in account a password, its first or a new one. A
+// change ends every other session and the API tokens, like a reset.
+func (s *Service) set(ctx context.Context, in *SetInput) (*struct{}, error) {
+	user, err := s.User(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !user.Email.Valid {
+		return nil, errNoAddress
+	}
+	release, err := takeHashSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	encoded, err := Encode(in.Body.Password)
+	if err != nil {
+		return nil, errPassword
+	}
+	epoch := user.CredentialEpoch
+	err = s.Change(ctx, func(tx pgx.Tx, user sqlc.User) error {
+		q := s.Q.WithTx(tx)
+		had, err := q.HasPassword(ctx, user.ID)
+		if err != nil {
+			return err
+		}
+		if err := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: user.ID, Encoded: encoded}); err != nil {
+			return err
+		}
+		if err := q.SetPending(ctx, sqlc.SetPendingParams{UserID: user.ID, Pending: false}); err != nil {
+			return err
+		}
+		if err := q.RevokeGrants(ctx, sqlc.RevokeGrantsParams{UserID: user.ID, Purpose: "reset"}); err != nil || !had {
+			return err
+		}
+		epoch++ // the row is locked
+		return q.InvalidateSessions(ctx, user.ID)
+	})
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return nil, status
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "password not set", "error", err)
+		return nil, huma.Error500InternalServerError("could not update account")
+	}
+	s.Stay(ctx, epoch)
+	return new(struct{}), nil
+}
+
+// prove checks the signed-in person's password again, or as a second step.
+func (s *Service) prove(ctx context.Context, in *PasswordProof) (*struct{}, error) {
+	user, err := s.HalfUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !user.Email.Valid {
+		return nil, errCredentials
+	}
+	if _, err := s.check(ctx, user.Email.String, in.Body.Password); err != nil {
+		return nil, err
+	}
+	s.right(ctx, user.ID, user.Email.String)
+	s.Prove(ctx, Method)
+	return new(struct{}), nil
+}

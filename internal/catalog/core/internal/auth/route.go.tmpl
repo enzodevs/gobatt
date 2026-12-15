@@ -20,6 +20,9 @@ type Authorizer interface {
 // Session gives Authorize lazy access to the caller.
 type Session struct{ accounts *Service }
 
+// Caller is the Session a route guard would pass to Authorize, for a raw handler.
+func (s *Service) Caller() Session { return Session{s} }
+
 // User returns the signed-in user (cookie session or API token), or a 401.
 func (s Session) User(ctx context.Context) (sqlc.User, error) {
 	if s.accounts == nil {
@@ -28,8 +31,8 @@ func (s Session) User(ctx context.Context) (sqlc.User, error) {
 	return s.accounts.User(ctx)
 }
 
-// ViaToken reports whether the request authenticated with an API token.
-func (s Session) ViaToken(ctx context.Context) bool { return tokenFrom(ctx) != nil }
+// ViaToken reports whether the request authenticated with a token instead of a session.
+func (s Session) ViaToken(ctx context.Context) bool { return viaBearer(ctx) }
 
 // Scope admits a browser session, or an API token that carries scope:
 //

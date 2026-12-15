@@ -245,7 +245,7 @@ Versions are today's latest; the lockset is the source of truth after v0.1.
 | auth-password | x/crypto v0.60.0 Argon2id; verification/recovery mail | ADOPT, default | BSD | jobs, mail | code |
 | auth-code | owned code on crypto/hmac; mailed code and link | ADOPT (since 0.6) | MIT | jobs, mail | — |
 | auth-passkey | go-webauthn v0.18.2 | ADOPT (since 0.6) | BSD | core | — |
-| auth-oidc | go-oidc v3.21.0 + x/oauth2 v0.38.0 | ADOPT | Apache/BSD | core | code |
+| auth-oidc | go-oidc v3.21.0 + x/oauth2 v0.38.0; GitHub and Apple since 0.7 | ADOPT | Apache/BSD | core | code |
 | jobs | River v0.51.2 (periodic = best effort) | ADOPT | MPL-2.0 (unmodified dep) | core | code |
 | mail | go-mail v0.8.2 | ADOPT | MIT | core | code |
 | blobs | gocloud.dev v0.49.0 (fileblob local, s3blob prod) | ADOPT | Apache | core | code |

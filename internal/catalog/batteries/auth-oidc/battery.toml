@@ -11,6 +11,6 @@ interacts = []
 modules = ["github.com/coreos/go-oidc/v3", "github.com/go-jose/go-jose/v4", "golang.org/x/oauth2"]
 extensions = []
 compose = ""
-env = ["OIDC_ISSUER","OIDC_SLUG","OIDC_CLIENT_ID","OIDC_CLIENT_SECRET"]
+env = ["OIDC_ISSUER","OIDC_SLUG","OIDC_CLIENT_ID","OIDC_CLIENT_SECRET","OIDC_NATIVE_CLIENT_IDS","OIDC_TRUST_EMAIL","GITHUB_CLIENT_ID","GITHUB_CLIENT_SECRET","APPLE_CLIENT_ID","APPLE_TEAM_ID","APPLE_KEY_ID","APPLE_PRIVATE_KEY_FILE","APPLE_NATIVE_CLIENT_IDS"]
 managed_blocks = ["agents", "env", "required"]
 e2e = ["TestGoogleBinding"]

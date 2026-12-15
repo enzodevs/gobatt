@@ -29,7 +29,7 @@ func (w *slowWriter) Write(b []byte) (int, error) {
 func serve(t *testing.T, h http.HandlerFunc, path string) *slowWriter {
 	t.Helper()
 	w := &slowWriter{ResponseRecorder: httptest.NewRecorder()}
-	Wrap(h, slog.New(slog.DiscardHandler), nil, false).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+	Wrap(h, slog.New(slog.DiscardHandler), nil, false, nil).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 	return w
 }
 
@@ -103,7 +103,7 @@ func TestErrorsAreProblems(t *testing.T) {
 		"internal_server_error": {http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("probe") }), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/x", nil)},
 	} {
 		w := httptest.NewRecorder()
-		Wrap(c.h, slog.New(slog.DiscardHandler), nil, false).ServeHTTP(w, c.r)
+		Wrap(c.h, slog.New(slog.DiscardHandler), nil, false, nil).ServeHTTP(w, c.r)
 		var body struct {
 			Code   string `json:"code"`
 			Status int    `json:"status"`

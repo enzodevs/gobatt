@@ -2,3 +2,7 @@ OIDC_ISSUER=https://accounts.google.com
 OIDC_SLUG=google
 OIDC_CLIENT_ID=
 OIDC_CLIENT_SECRET=
+# OIDC_NATIVE_CLIENT_IDS= (further client IDs of apps, comma-separated)
+# OIDC_TRUST_EMAIL= (true only for a directory you control: its addresses open existing accounts)
+# GITHUB_CLIENT_ID= and GITHUB_CLIENT_SECRET=
+# APPLE_CLIENT_ID= (the Services ID), APPLE_TEAM_ID=, APPLE_KEY_ID=, APPLE_PRIVATE_KEY_FILE= (the .p8) and APPLE_NATIVE_CLIENT_IDS= (bundle IDs)

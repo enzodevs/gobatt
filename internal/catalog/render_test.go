@@ -141,7 +141,7 @@ func TestSyntheticSchemaMatchesRelease(t *testing.T) {
 		}
 	}
 	for owner, n := range owners {
-		want := map[string]int{"webhooks": 3, "payments": 3, "notifications": 2, "auth-password": 2, "core": 4}[path.Base(owner)]
+		want := map[string]int{"webhooks": 3, "payments": 3, "notifications": 2, "auth-password": 2, "auth-code": 2, "auth-oidc": 2, "core": 5}[path.Base(owner)]
 		if want == 0 {
 			want = 1
 		}
@@ -212,7 +212,7 @@ func TestCoreProductRecipes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"bulk-sql", "console", "dev-data", "errors", "http", "pagination", "product-policy", "product-roles", "secrets", "verified-host"} {
+	for _, name := range []string{"access-code", "bulk-sql", "business-customers", "callers", "console", "dev-data", "errors", "http", "pagination", "product-policy", "product-roles", "secrets", "sign-in", "verified-host"} {
 		p := ".agents/skills/gobatt/recipes/core/" + name + ".md"
 		_, checks, ok := strings.Cut(string(files[p]), "\n## Verification\n")
 		if !ok || strings.TrimSpace(checks) == "" || strings.Contains(checks, "\n## ") {

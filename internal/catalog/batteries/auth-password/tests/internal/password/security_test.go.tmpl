@@ -242,7 +242,7 @@ func TestAnswersDoNotRevealAccounts(t *testing.T) {
 		}
 	}
 	// A confirmed account kept its password.
-	if got := w.login(t, "198.51.100.3", taken.Email, secret); got != http.StatusOK {
+	if got := w.login(t, "198.51.100.3", taken.Email.String, secret); got != http.StatusOK {
 		t.Error("registration changed a confirmed account", got)
 	}
 }
@@ -256,7 +256,7 @@ func TestRegistrationSignsIn(t *testing.T) {
 	for _, c := range []struct {
 		email, mailed string
 		login         int
-	}{{"newcomer@example.test", "verify", http.StatusOK}, {taken.Email, "registered", http.StatusUnauthorized}} {
+	}{{"newcomer@example.test", "verify", http.StatusOK}, {taken.Email.String, "registered", http.StatusUnauthorized}} {
 		rec := w.post(t, "198.51.100.30", "/api/auth/register", `{"email":"`+c.email+`","password":"another-password"}`)
 		if mails := w.queued(t); rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || len(mails) != 1 || mails[0].Purpose != c.mailed {
 			t.Error(c.email, rec.Code, rec.Body, mails)
@@ -265,7 +265,7 @@ func TestRegistrationSignsIn(t *testing.T) {
 			t.Error(c.email, "login", got)
 		}
 	}
-	if got := w.login(t, "198.51.100.30", taken.Email, secret); got != http.StatusOK {
+	if got := w.login(t, "198.51.100.30", taken.Email.String, secret); got != http.StatusOK {
 		t.Error("registration changed an account", got)
 	}
 	// Turning the option on later locks out nobody who has an account.
@@ -299,17 +299,17 @@ func TestLoginLimitsAreTheProducts(t *testing.T) {
 		}
 	}
 	const wrong = "a-wrong-password"
-	attempt("198.51.100.40", u.Email, secret, http.StatusOK) // and is known from now on
+	attempt("198.51.100.40", u.Email.String, secret, http.StatusOK) // and is known from now on
 	for _, from := range []string{"203.0.113.40", "203.0.113.41"} {
-		attempt(from, u.Email, wrong, http.StatusUnauthorized)
-		attempt(from, u.Email, wrong, http.StatusUnauthorized)
-		attempt(from, u.Email, wrong, http.StatusTooManyRequests) // PerNetwork
+		attempt(from, u.Email.String, wrong, http.StatusUnauthorized)
+		attempt(from, u.Email.String, wrong, http.StatusUnauthorized)
+		attempt(from, u.Email.String, wrong, http.StatusTooManyRequests) // PerNetwork
 	}
-	attempt("203.0.113.42", u.Email, secret, http.StatusTooManyRequests) // PerAddress
+	attempt("203.0.113.42", u.Email.String, secret, http.StatusTooManyRequests) // PerAddress
 	if _, err := pool.Exec(t.Context(), "UPDATE login_clients SET seen_at=now()-interval '2 hours' WHERE user_id=$1", u.ID); err != nil {
 		t.Fatal(err)
 	}
-	attempt("198.51.100.40", u.Email, secret, http.StatusTooManyRequests) // Remember
+	attempt("198.51.100.40", u.Email.String, secret, http.StatusTooManyRequests) // Remember
 	for _, email := range []string{"a1@example.test", "a2@example.test", "a3@example.test"} {
 		attempt("203.0.113.43", email, wrong, http.StatusUnauthorized)
 	}
@@ -418,7 +418,7 @@ func TestResetReclaimsTheAccount(t *testing.T) {
 			t.Error(purpose, reclaimed)
 		}
 	}
-	if got := w.login(t, "198.51.100.52", u.Email, "the owner's password"); got != http.StatusOK {
+	if got := w.login(t, "198.51.100.52", u.Email.String, "the owner's password"); got != http.StatusOK {
 		t.Fatal(got)
 	}
 }
@@ -432,10 +432,10 @@ func TestRegisteringAProvedAccountWithoutPassword(t *testing.T) {
 	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error { return w.accounts.ProveEmail(t.Context(), tx, u.ID) }); err != nil {
 		t.Fatal(err)
 	}
-	if got := w.login(t, "198.51.100.53", u.Email, secret); got != http.StatusUnauthorized {
+	if got := w.login(t, "198.51.100.53", u.Email.String, secret); got != http.StatusUnauthorized {
 		t.Fatal("the password typed before the proof still works", got)
 	}
-	if rec := w.post(t, "198.51.100.53", "/api/auth/register", `{"email":"`+u.Email+`","password":"another-password"}`); rec.Code != http.StatusNoContent {
+	if rec := w.post(t, "198.51.100.53", "/api/auth/register", `{"email":"`+u.Email.String+`","password":"another-password"}`); rec.Code != http.StatusNoContent {
 		t.Fatal(rec.Code, rec.Body)
 	}
 	if mails := w.queued(t); len(mails) != 1 || mails[0].Purpose != "registered" {
@@ -451,7 +451,7 @@ func TestConfirmationKeepsThePassword(t *testing.T) {
 	if rec := w.post(t, "198.51.100.51", "/api/auth/verify", `{"token":"`+w.grant(t, u, "verify")+`","password":"another-password"}`); rec.Code != http.StatusNoContent {
 		t.Fatal(rec.Code, rec.Body)
 	}
-	if got := w.login(t, "198.51.100.51", u.Email, secret); got != http.StatusOK {
+	if got := w.login(t, "198.51.100.51", u.Email.String, secret); got != http.StatusOK {
 		t.Fatal(got)
 	}
 }
@@ -467,23 +467,23 @@ func TestCorrectPasswordsDoNotExhaustTheNetwork(t *testing.T) {
 	}
 	const office = "198.51.100.60"
 	for i := range 4 {
-		if got := w.login(t, office, u.Email, secret); got != http.StatusOK {
+		if got := w.login(t, office, u.Email.String, secret); got != http.StatusOK {
 			t.Fatal("correct login", i, got)
 		}
 	}
 	// Nor does an attempt the busy server never checked.
 	release := password.HoldHashSlots()
 	for range 4 {
-		if got := w.login(t, office, u.Email, secret); got != http.StatusTooManyRequests {
+		if got := w.login(t, office, u.Email.String, secret); got != http.StatusTooManyRequests {
 			release()
 			t.Fatal("busy", got)
 		}
 	}
 	release()
-	if got := w.login(t, office, u.Email, secret); got != http.StatusOK {
+	if got := w.login(t, office, u.Email.String, secret); got != http.StatusOK {
 		t.Fatal("busy answers used up the attempts", got)
 	}
-	for i, email := range []string{"o1@example.test", "o2@example.test", u.Email} {
+	for i, email := range []string{"o1@example.test", "o2@example.test", u.Email.String} {
 		want := http.StatusUnauthorized
 		if i == 2 {
 			want = http.StatusTooManyRequests
@@ -531,19 +531,19 @@ func TestAccountLimitsAreTheProducts(t *testing.T) {
 		}
 	}
 	const register, reset = "/api/auth/register", "/api/auth/request-reset"
-	send("198.51.100.70", register, u.Email, 204)
+	send("198.51.100.70", register, u.Email.String, 204)
 	if mails := w.queued(t); len(mails) != 0 {
 		t.Fatal("the notice is off", mails)
 	}
-	send("198.51.100.70", register, pending.Email, 204)
+	send("198.51.100.70", register, pending.Email.String, 204)
 	lasts(pending.ID, "verify", limits.VerifyLink)
-	send("198.51.100.70", register, pending.Email, 204)
+	send("198.51.100.70", register, pending.Email.String, 204)
 	if mails := w.queued(t); len(mails) != 0 {
 		t.Fatal("over the day's confirmation mail", mails)
 	}
-	send("198.51.100.70", register, pending.Email, 429) // RegisterRepeats
+	send("198.51.100.70", register, pending.Email.String, 429) // RegisterRepeats
 	send("198.51.100.70", register, "policy-late@example.test", 429) // RegisterPerNetwork
-	reset1 := `{"email":"` + u.Email + `"}`
+	reset1 := `{"email":"` + u.Email.String + `"}`
 	if rec := w.post(t, "198.51.100.71", reset, reset1); rec.Code != 204 {
 		t.Fatal(rec.Code)
 	}
@@ -552,9 +552,9 @@ func TestAccountLimitsAreTheProducts(t *testing.T) {
 		from, email string
 		want        int
 	}{
-		{"198.51.100.71", u.Email, 429}, // ResetRepeats
-		{"198.51.100.72", u.Email, 204},
-		{"198.51.100.73", u.Email, 429}, // ResetPerAddress
+		{"198.51.100.71", u.Email.String, 429}, // ResetRepeats
+		{"198.51.100.72", u.Email.String, 204},
+		{"198.51.100.73", u.Email.String, 429}, // ResetPerAddress
 		{"198.51.100.71", "policy-other@example.test", 204},
 		{"198.51.100.71", "policy-third@example.test", 429}, // ResetPerNetwork
 	} {
@@ -580,11 +580,11 @@ func TestNetworksAreKeyedAndForgotten(t *testing.T) {
 	}
 	key := w.passwords.Key
 	w.passwords.Key = nil
-	if got := w.login(t, home, a.Email, secret); got != http.StatusOK || len(stored(a)) != 0 {
+	if got := w.login(t, home, a.Email.String, secret); got != http.StatusOK || len(stored(a)) != 0 {
 		t.Fatal("a network was stored without a key", got)
 	}
 	w.passwords.Key = bytes.Repeat([]byte{7}, 32)
-	if got := w.login(t, home, a.Email, secret); got != http.StatusOK || len(stored(a)) != 1 {
+	if got := w.login(t, home, a.Email.String, secret); got != http.StatusOK || len(stored(a)) != 1 {
 		t.Fatal(got)
 	}
 	other := stored(a)[0]
@@ -593,7 +593,7 @@ func TestNetworksAreKeyedAndForgotten(t *testing.T) {
 	}
 	w.passwords.Key = key
 	for _, u := range []sqlc.User{a, b, a} {
-		if got := w.login(t, home, u.Email, secret); got != http.StatusOK {
+		if got := w.login(t, home, u.Email.String, secret); got != http.StatusOK {
 			t.Fatal(got)
 		}
 	}
@@ -667,18 +667,18 @@ func TestStrangerCannotLockTheOwnerOut(t *testing.T) {
 	w := newWorld(t)
 	owner := w.account(t, "owner@example.test", false)
 	const home, travel, stranger = "198.51.100.10", "198.51.100.11", "203.0.113.10"
-	if got := w.login(t, home, owner.Email, secret); got != http.StatusOK {
+	if got := w.login(t, home, owner.Email.String, secret); got != http.StatusOK {
 		t.Fatal(got)
 	}
 	for range 10 {
-		if got := w.login(t, stranger, owner.Email, "a-wrong-password"); got != http.StatusUnauthorized {
+		if got := w.login(t, stranger, owner.Email.String, "a-wrong-password"); got != http.StatusUnauthorized {
 			t.Fatal(got)
 		}
 	}
 	if rec := w.post(t, stranger, "/api/auth/login", `{"email":"owner@example.test","password":"`+secret+`"}`); rec.Code != http.StatusTooManyRequests || code(t, rec) != "auth.too_many_attempts" {
 		t.Fatal("guessing is unbounded", rec.Code, rec.Body)
 	}
-	if got := w.login(t, travel, owner.Email, secret); got != http.StatusOK {
+	if got := w.login(t, travel, owner.Email.String, secret); got != http.StatusOK {
 		t.Fatal("a stranger locked the owner out", got)
 	}
 	// A flood from many networks reaches the ceiling for the address.
@@ -690,16 +690,16 @@ func TestStrangerCannotLockTheOwnerOut(t *testing.T) {
 		if tag, err := pool.Exec(t.Context(), "UPDATE rate_limits SET hits=200 WHERE key=$1", key[:]); err != nil || tag.RowsAffected() != 1 {
 			t.Fatal("no counter for the address", err)
 		}
-		if got := w.login(t, "203.0.113.12", owner.Email, secret); got != http.StatusTooManyRequests {
+		if got := w.login(t, "203.0.113.12", owner.Email.String, secret); got != http.StatusTooManyRequests {
 			t.Fatal("the ceiling does not hold on an unknown network", got)
 		}
 	}
 	flood()
 	// The owner still signs in where they did before, which clears it.
-	if got := w.login(t, home, owner.Email, secret); got != http.StatusOK {
+	if got := w.login(t, home, owner.Email.String, secret); got != http.StatusOK {
 		t.Fatal("the flood locked the owner out at home", got)
 	}
-	if got := w.login(t, "198.51.100.12", owner.Email, secret); got != http.StatusOK {
+	if got := w.login(t, "198.51.100.12", owner.Email.String, secret); got != http.StatusOK {
 		t.Fatal("a login did not clear the ceiling", got)
 	}
 	// From a new network a reset does the same, even while the flood goes on.
@@ -709,7 +709,7 @@ func TestStrangerCannotLockTheOwnerOut(t *testing.T) {
 		t.Fatal(rec.Code, rec.Body)
 	}
 	flood()
-	if got := w.login(t, "198.51.100.13", owner.Email, secret); got != http.StatusOK {
+	if got := w.login(t, "198.51.100.13", owner.Email.String, secret); got != http.StatusOK {
 		t.Fatal("a reset did not let the owner in", got)
 	}
 	// An address without an account reaches the same limits.
@@ -731,8 +731,8 @@ func TestMailCanNameTheVerifiedHost(t *testing.T) {
 	for host, origin := range map[string]string{"school.example": "https://school.example", "attacker.example": ""} {
 		taken := w.account(t, "taken@"+host, false)
 		for _, c := range []struct{ purpose, path, body string }{
-			{"reset", "/api/auth/request-reset", `{"email":"` + taken.Email + `"}`},
-			{"registered", "/api/auth/register", `{"email":"` + taken.Email + `","password":"` + secret + `"}`},
+			{"reset", "/api/auth/request-reset", `{"email":"` + taken.Email.String + `"}`},
+			{"registered", "/api/auth/register", `{"email":"` + taken.Email.String + `","password":"` + secret + `"}`},
 			{"verify", "/api/auth/register", `{"email":"new@` + host + `","password":"` + secret + `"}`},
 		} {
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, c.path, strings.NewReader(c.body))
@@ -760,7 +760,7 @@ func TestLinksFollowTheVerifiedHost(t *testing.T) {
 		"school.example":   "https://school.example/account/reset#",
 		"attacker.example": "https://app.example/account/reset#",
 	} {
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/request-reset", strings.NewReader(`{"email":"`+u.Email+`"}`))
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/request-reset", strings.NewReader(`{"email":"`+u.Email.String+`"}`))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-Forwarded-Host", "school.example")
 		r.Host = host

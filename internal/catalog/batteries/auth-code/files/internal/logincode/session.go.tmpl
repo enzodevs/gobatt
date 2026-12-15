@@ -1,0 +1,138 @@
+package logincode
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/ids"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// What a code was asked for; it works for nothing else. It shows that whoever
+// types it reads that address now, in any later session of the same account.
+const (
+	forLogin   = "login"
+	forProof   = "prove"
+	forAddress = "address"
+	forMoved   = "moved"
+)
+
+type (
+	CodeProof struct {
+		auth.HalfSignedIn
+		Body struct {
+			Request uuid.UUID `json:"request"`
+			Code    string    `json:"code" pattern:"^[0-9]{6}$"`
+		}
+	}
+	AddressRequest struct {
+		auth.Proved
+		Body struct {
+			Email string `json:"email" format:"email" maxLength:"254"`
+		}
+	}
+	AddressInput struct {
+		auth.Proved
+		Body struct {
+			Request uuid.UUID `json:"request"`
+			Code    string    `json:"code" pattern:"^[0-9]{6}$"`
+		}
+	}
+)
+
+func id(user sqlc.User) pgtype.UUID { return pgtype.UUID{Bytes: user.ID, Valid: true} }
+
+// proofRequest mails the signed-in person a code at the account's own address.
+func (s *Service) proofRequest(ctx context.Context, _ *auth.HalfSignedIn) (*CodeRequested, error) {
+	user, err := s.HalfUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !user.Email.Valid || !user.VerifiedAt.Valid {
+		return nil, errNoAddress
+	}
+	return s.mail(ctx, forProof, id(user), user.Email.String)
+}
+
+func (s *Service) prove(ctx context.Context, in *CodeProof) (*struct{}, error) {
+	user, err := s.HalfUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.check(ctx, in.Body.Request, in.Body.Code, forProof, id(user)); err != nil {
+		return nil, err
+	}
+	email, err := s.Q.SpendLoginCode(ctx, sqlc.SpendLoginCodeParams{ID: in.Body.Request, Purpose: forProof})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && email != user.Email.String) {
+		return nil, errCode // spent meanwhile, or mailed to an address the account left
+	}
+	if err != nil {
+		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
+	}
+	s.Prove(ctx, Method)
+	return new(struct{}), nil
+}
+
+// addressRequest mails a code to the address the account should have from now
+// on. Only the confirmation tells whether another account has it.
+func (s *Service) addressRequest(ctx context.Context, in *AddressRequest) (*CodeRequested, error) {
+	user, err := s.User(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.mail(ctx, forAddress, id(user), strings.ToLower(strings.TrimSpace(in.Body.Email)))
+}
+
+// setAddress gives the account the address whose code came back, and tells the
+// old one: its owner may not be the one who asked.
+func (s *Service) setAddress(ctx context.Context, in *AddressInput) (*auth.AccountOut, error) {
+	user, err := s.User(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.check(ctx, in.Body.Request, in.Body.Code, forAddress, id(user)); err != nil {
+		return nil, err
+	}
+	notice, err := ids.New()
+	if err != nil {
+		return nil, huma.Error500InternalServerError("account unavailable")
+	}
+	var now sqlc.User
+	// The locked row has the address this change replaces, whatever came before.
+	err = s.Change(ctx, func(tx pgx.Tx, user sqlc.User) error {
+		q := s.Q.WithTx(tx)
+		email, err := q.SpendLoginCode(ctx, sqlc.SpendLoginCodeParams{ID: in.Body.Request, Purpose: forAddress})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errCode
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.SetEmail(ctx, tx, user.ID, email); err != nil {
+			return err
+		}
+		if user.Email.Valid && user.VerifiedAt.Valid && user.Email.String != email {
+			if err := s.queue(ctx, tx, notice, forMoved, id(user), user.Email.String, 24*time.Hour); err != nil {
+				return err
+			}
+		}
+		now, err = q.GetUser(ctx, user.ID)
+		return err
+	})
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return nil, status
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "address not changed", "error", err)
+		return nil, huma.Error503ServiceUnavailable("account unavailable")
+	}
+	return &auth.AccountOut{Body: auth.Account{ID: now.ID, Email: now.Email.String, Verified: now.VerifiedAt.Valid}}, nil
+}

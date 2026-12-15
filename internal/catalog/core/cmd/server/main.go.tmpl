@@ -84,6 +84,9 @@ func run(ctx context.Context, log *slog.Logger, args []string, configureProduct 
 	if err != nil {
 		return err
 	}
+	if err := options.RequestLimit.Validate(); err != nil {
+		return err
+	}
 	pool, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -101,6 +104,7 @@ func run(ctx context.Context, log *slog.Logger, args []string, configureProduct 
 	accounts.Proxies = cfg.TrustedProxies
 	accounts.RegistrationClosed = options.ClosedRegistration
 	accounts.ContentPolicy = options.ContentPolicy
+	accounts.SignIn, accounts.ProofWindow, accounts.Callers, accounts.RequestLimit = options.SignIn, options.ProofWindow, options.Bearer, options.RequestLimit
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

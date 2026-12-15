@@ -7,6 +7,8 @@
 2. A sign-up form posts to `/api/auth/register`, which answers 204 with no body for every address, taken or free. Post the same credentials to login next: a new account signs in at once. With `RequireVerifiedEmail`, ask for the address only, post a random password (it is not kept) and show "check your mail, only the newest link works": `/account/verify` then asks for the password.
 3. In the shell (`routes/__root.tsx`), if the product wants confirmed addresses, show one line while `account.verified` is false, with `<Link to="/account/verify">Confirm your email</Link>`. That page sends a new link to a signed-in account.
 
+4. `/account/security` shows every installed way of signing in, behind a fresh proof: see `security.md`.
+
 **Keep when you edit**
 - The token stays in the URL fragment: never send it in a query string, log it or store it.
 - Confirming takes a press. Mail scanners open links, and React runs effects twice in development; either would spend a token that works once.

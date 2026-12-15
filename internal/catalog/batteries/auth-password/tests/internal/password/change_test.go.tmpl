@@ -1,0 +1,136 @@
+package password_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/testdb"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// signed posts with a session.
+func (w *world) signed(t *testing.T, cookie *http.Cookie, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	method := http.MethodPost
+	if body == "" {
+		method = http.MethodGet
+	}
+	r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.RemoteAddr = "198.51.100.90:4000"
+	r.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	w.handler.ServeHTTP(rec, r)
+	return rec
+}
+
+const changed = "another-good-password"
+
+func TestPasswordChange(t *testing.T) {
+	w := newWorld(t)
+	// Someone who came in with Google chooses a first password.
+	first, err := w.accounts.Q.CreateUser(t.Context(), "first-password@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	here, phone := testdb.SignIn(t, w.accounts, first), testdb.SignIn(t, w.accounts, first)
+	if rec := w.signed(t, here, "/api/auth/password", `{"password":"`+secret+`"}`); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if got := w.login(t, "198.51.100.91", first.Email.String, secret); got != http.StatusOK {
+		t.Fatal(got)
+	}
+	if rec := w.signed(t, phone, "/api/auth/resend-verification", `{}`); rec.Code == http.StatusUnauthorized {
+		t.Fatal("a first password ended the other sessions")
+	}
+	// A change ends the others and keeps the one that made it.
+	link := w.grant(t, first, "reset")
+	if rec := w.signed(t, here, "/api/auth/password", `{"password":"`+changed+`"}`); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if rec := w.signed(t, phone, "/api/auth/password", `{"password":"`+secret+`"}`); rec.Code != http.StatusUnauthorized {
+		t.Fatal("another session survived the change", rec.Code)
+	}
+	if rec := w.signed(t, here, "/api/auth/prove/password", `{"password":"`+changed+`"}`); rec.Code != http.StatusNoContent {
+		t.Fatal("the changing session ended", rec.Code, rec.Body)
+	}
+	if got := w.login(t, "198.51.100.91", first.Email.String, secret); got != http.StatusUnauthorized {
+		t.Fatal("the old password works", got)
+	}
+	if rec := w.post(t, "198.51.100.91", "/api/auth/reset", `{"token":"`+link+`","password":"`+secret+`"}`); rec.Code != http.StatusBadRequest {
+		t.Fatal("a reset link outlived the change", rec.Code)
+	}
+}
+
+func TestPasswordChangeNeedsAProof(t *testing.T) {
+	w := newWorld(t)
+	u := w.account(t, "proof@example.test", false)
+	here := testdb.SignIn(t, w.accounts, u)
+	w.accounts.ProofWindow = time.Second
+	time.Sleep(1100 * time.Millisecond)
+	set := `{"password":"` + changed + `"}`
+	if rec := w.signed(t, here, "/api/auth/password", set); code(t, rec) != "auth.proof_required" {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if rec := w.signed(t, here, "/api/auth/prove/password", `{"password":"not the password"}`); rec.Code != http.StatusUnauthorized {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if rec := w.signed(t, here, "/api/auth/password", set); code(t, rec) != "auth.proof_required" {
+		t.Fatal("a wrong password proved", rec.Code)
+	}
+	w.accounts.ProofWindow = time.Minute
+	if rec := w.signed(t, here, "/api/auth/prove/password", `{"password":"`+secret+`"}`); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if rec := w.signed(t, here, "/api/auth/password", set); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	nobody, err := w.accounts.Q.CreateUser(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := w.signed(t, testdb.SignIn(t, w.accounts, nobody), "/api/auth/password", set); code(t, rec) != "auth.email_required" {
+		t.Fatal("a password nobody can type", rec.Code)
+	}
+}
+
+// Whoever signs in some other way may get a first password by mail, and a link
+// mailed to an address the account left is worth nothing.
+func TestResetWithoutAPassword(t *testing.T) {
+	w := newWorld(t)
+	u, err := w.accounts.Q.CreateUser(t.Context(), "no-password@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := w.post(t, "198.51.100.92", "/api/auth/request-reset", `{"email":"`+u.Email.String+`"}`); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	jobs := w.queued(t)
+	if len(jobs) != 1 {
+		t.Fatal(jobs)
+	}
+	_, token, ok := strings.Cut(w.deliver(t, jobs[0]), "/account/reset#")
+	if !ok {
+		t.Fatal("no link was mailed")
+	}
+	token = strings.Fields(token)[0]
+	if rec := w.post(t, "198.51.100.92", "/api/auth/reset", `{"token":"`+token+`","password":"`+secret+`"}`); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if got := w.login(t, "198.51.100.92", u.Email.String, secret); got != http.StatusOK {
+		t.Fatal(got)
+	}
+	old := w.grant(t, u, "reset")
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		return w.accounts.SetEmail(t.Context(), tx, u.ID, uuid.NewString()+"@example.test")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := w.post(t, "198.51.100.92", "/api/auth/reset", `{"token":"`+old+`","password":"`+changed+`"}`); rec.Code != http.StatusBadRequest {
+		t.Fatal("a link to the old address still works", rec.Code)
+	}
+}

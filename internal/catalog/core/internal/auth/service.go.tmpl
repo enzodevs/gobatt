@@ -17,7 +17,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -45,8 +44,19 @@ type Service struct {
 	Proxies   httpx.Proxies
 	// ContentPolicy replaces the default Content-Security-Policy.
 	ContentPolicy httpx.ContentPolicy
-	reclaim  []ProvisionFunc
-	unlimited map[string]bool
+	// SignIn decides every sign-in made through Enter; nil admits everyone.
+	SignIn SignInFunc
+	// ProofWindow is how long a proof opens sensitive changes; zero is ten minutes.
+	ProofWindow time.Duration
+	// Callers recognises bearer tokens of the product's own callers.
+	Callers BearerFunc
+	// RequestLimit bounds the API requests of each caller.
+	RequestLimit httpx.RequestLimit
+	reclaim   []ProvisionFunc
+	readdress []ProvisionFunc
+	methods   []method
+	unlimited httpx.Routes
+	crossSite httpx.Routes
 	scopes    []string
 	stop   func()
 	done   chan struct{}
@@ -123,16 +133,31 @@ func (s *Service) User(ctx context.Context) (sqlc.User, error) {
 		}
 		return t.user, nil
 	}
-	id, err := uuid.Parse(s.Sessions.GetString(ctx, "uid"))
+	if viaBearer(ctx) {
+		return sqlc.User{}, errTokenRefused
+	}
+	user, err := s.sessionOwner(ctx)
+	if err != nil {
+		return sqlc.User{}, err
+	}
+	if len(s.then(ctx)) > 0 {
+		return sqlc.User{}, errSecondStep
+	}
+	return user, nil
+}
+
+// sessionOwner is the user of the cookie session, complete or not.
+func (s *Service) sessionOwner(ctx context.Context) (sqlc.User, error) {
+	id, err := uuid.Parse(s.Sessions.GetString(ctx, sessionUser))
 	if err != nil {
 		return sqlc.User{}, errLogin
 	}
-	grant, err := uuid.Parse(s.Sessions.GetString(ctx, "grant"))
+	grant, err := uuid.Parse(s.Sessions.GetString(ctx, sessionGrant))
 	if err != nil {
 		return sqlc.User{}, errLogin
 	}
 	u, err := s.Q.SessionUser(ctx, sqlc.SessionUserParams{UserID: id, ID: grant})
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && u.CredentialEpoch != s.Sessions.GetInt64(ctx, "epoch")) {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && u.CredentialEpoch != s.Sessions.GetInt64(ctx, sessionEpoch)) {
 		return sqlc.User{}, errLogin
 	}
 	if err != nil {
@@ -141,21 +166,15 @@ func (s *Service) User(ctx context.Context) (sqlc.User, error) {
 	return u, nil
 }
 
+// Establish opens a session without asking the product's SignIn and without
+// recording a proof: for support staff entering as a customer, or a test. A
+// sign-in uses Enter.
 func (s *Service) Establish(ctx context.Context, id uuid.UUID, epoch int64) error {
-	if err := s.revoke(ctx); err != nil {
-		return err
-	}
-	if err := s.Sessions.RenewToken(ctx); err != nil {
-		return huma.Error500InternalServerError("session unavailable")
-	}
-	grant, err := s.Q.CreateSessionGrant(ctx, sqlc.CreateSessionGrantParams{UserID: id, Expiry: pgtype.Timestamptz{Time: time.Now().Add(s.Sessions.Lifetime), Valid: true}})
+	grant, err := s.grant(ctx, s.Pool, id)
 	if err != nil {
 		return huma.Error500InternalServerError("session unavailable")
 	}
-	s.Sessions.Put(ctx, "grant", grant.String())
-	s.Sessions.Put(ctx, "uid", id.String())
-	s.Sessions.Put(ctx, "epoch", epoch)
-	return nil
+	return s.replace(ctx, id, epoch, grant)
 }
 
 // OnReclaim registers, while the server is built, what must stop working when
@@ -178,7 +197,7 @@ func (s *Service) Reclaim(ctx context.Context, tx pgx.Tx, user uuid.UUID) error 
 // ProveEmail records, in the caller's transaction, that whoever is signing in
 // reads the account's mail. Anyone can create an account with an address that
 // is not theirs, so the first proof ends every session and API token and
-// reclaims the account. Read the user again before Establish.
+// reclaims the account. Read the user again before Enter.
 func (s *Service) ProveEmail(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
 	first, err := s.Q.WithTx(tx).ProveUser(ctx, user)
 	if err != nil || first == 0 {
@@ -188,7 +207,7 @@ func (s *Service) ProveEmail(ctx context.Context, tx pgx.Tx, user uuid.UUID) err
 }
 
 func (s *Service) revoke(ctx context.Context) error {
-	raw := s.Sessions.GetString(ctx, "grant")
+	raw := s.Sessions.GetString(ctx, sessionGrant)
 	if raw == "" {
 		return nil
 	}
@@ -202,7 +221,12 @@ func (s *Service) revoke(ctx context.Context) error {
 	return nil
 }
 
+// Logout ends the browser session. A caller with a token has none, and the
+// answer must not make the browser drop its cookie.
 func (s *Service) Logout(ctx context.Context) error {
+	if viaBearer(ctx) {
+		return errSessionRequired
+	}
 	if err := s.revoke(ctx); err != nil {
 		return err
 	}
@@ -212,15 +236,15 @@ func (s *Service) Logout(ctx context.Context) error {
 	return nil
 }
 
-type (
-	AccountOut struct {
-		Body struct {
-			ID       uuid.UUID `json:"id"`
-			Email    string    `json:"email"`
-			Verified bool      `json:"verified"`
-		}
-	}
-)
+// Account is what a person sees of their own account.
+type Account struct {
+	ID       uuid.UUID `json:"id"`
+	Email    string    `json:"email,omitempty" doc:"Absent when the account has no address"`
+	Verified bool      `json:"verified"`
+	Then     []string  `json:"then,omitempty" doc:"After a sign-in: the session works once one of these methods is proved too"`
+}
+
+type AccountOut struct{ Body Account }
 
 // anyCaller admits a session or any valid API token: it only says who it is.
 type anyCaller struct{}
@@ -235,6 +259,7 @@ func (anyCaller) Authorize(ctx context.Context, s Session) error {
 
 func (s *Service) Register(api huma.API) {
 	s.registerTokens(api)
+	Get(api, s, "/api/auth/methods", s.listMethods)
 	Post(api, s, "/api/auth/logout", func(ctx context.Context, _ *Public) (*struct{}, error) {
 		if err := s.Logout(ctx); err != nil {
 			return nil, err
@@ -246,10 +271,6 @@ func (s *Service) Register(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		out := new(AccountOut)
-		out.Body.ID = u.ID
-		out.Body.Email = u.Email
-		out.Body.Verified = u.VerifiedAt.Valid
-		return out, nil
+		return accountOut(u, nil), nil
 	})
 }

@@ -1,0 +1,201 @@
+package oidcauth
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+type (
+	ProviderList struct {
+		Body struct {
+			Providers []string `json:"providers" nullable:"false"`
+		}
+	}
+	// GoInput asks for the address of a provider's page. Plain sign-in needs no
+	// call: link to /api/auth/{provider}?next=/path.
+	GoInput struct {
+		Provider string `path:"provider" maxLength:"48"`
+		Body     struct {
+			Purpose Purpose `json:"purpose" enum:"sign_in,connect,prove"`
+			Next    string  `json:"next,omitempty" maxLength:"1024" doc:"Path to come back to. On failure it gets ?auth_error=<code>."`
+		}
+	}
+	GoOut struct {
+		Body struct {
+			URL string `json:"url" doc:"Send the browser there"`
+		}
+	}
+	NonceInput struct {
+		auth.Public
+		Provider string `path:"provider" maxLength:"48"`
+	}
+	NonceOut struct {
+		Body struct {
+			Nonce string `json:"nonce" doc:"Pass it unchanged to the provider's SDK. Works once, in this session."`
+		}
+	}
+	TokenInput struct {
+		Provider string `path:"provider" maxLength:"48"`
+		Body     struct {
+			Purpose Purpose `json:"purpose" enum:"sign_in,connect,prove"`
+			IDToken string  `json:"id_token" maxLength:"16384"`
+		}
+	}
+	Signed struct {
+		Body struct {
+			Account *auth.Account `json:"account,omitempty" doc:"After sign_in"`
+		}
+	}
+	IdentityInput struct {
+		auth.Proved
+		ID uuid.UUID `path:"identity"`
+	}
+	Connected struct {
+		ID        uuid.UUID `json:"id"`
+		Provider  string    `json:"provider" doc:"Empty when it is no longer configured"`
+		Email     string    `json:"email,omitempty"`
+		Connected time.Time `json:"connected_at"`
+	}
+	ConnectedList struct {
+		Body []Connected `nullable:"false"`
+	}
+)
+
+func (in GoInput) Authorize(ctx context.Context, s auth.Session) error {
+	return in.Body.Purpose.allowed(ctx, s)
+}
+
+func (in TokenInput) Authorize(ctx context.Context, s auth.Session) error {
+	return in.Body.Purpose.allowed(ctx, s)
+}
+
+func (s *Service) list(context.Context, *auth.Public) (*ProviderList, error) {
+	out := new(ProviderList)
+	out.Body.Providers = s.names()
+	return out, nil
+}
+
+func (s *Service) goTo(ctx context.Context, in *GoInput) (*GoOut, error) {
+	p := s.providers[in.Provider]
+	if p == nil || p.ClientID == "" {
+		return nil, errProvider
+	}
+	f := newFlow()
+	if err := s.store(ctx, p, in.Body.Purpose, f, in.Body.Next); err != nil {
+		return nil, err
+	}
+	out := new(GoOut)
+	out.Body.URL = p.authorizeURL(f)
+	return out, nil
+}
+
+func (s *Service) nonce(ctx context.Context, in *NonceInput) (*NonceOut, error) {
+	p := s.providers[in.Provider]
+	if p == nil || p.verifier == nil {
+		return nil, errProvider
+	}
+	f := newFlow()
+	if err := s.store(ctx, p, native, f, ""); err != nil {
+		return nil, err
+	}
+	out := new(NonceOut)
+	out.Body.Nonce = f.nonce
+	return out, nil
+}
+
+// token accepts the ID token an app got from the system: Credential Manager on
+// Android, Sign in with Apple on iOS.
+func (s *Service) token(ctx context.Context, in *TokenInput) (*Signed, error) {
+	p := s.providers[in.Provider]
+	if p == nil || p.verifier == nil {
+		return nil, errProvider
+	}
+	// Spent in the database, so two copies of one token cannot both pass.
+	var nonce string
+	err := s.Pool.QueryRow(ctx, "DELETE FROM oidc_flows WHERE binding=$1 AND provider=$2 AND purpose='native' AND expires>now() RETURNING nonce",
+		s.Sessions.GetString(ctx, "oidc_binding"), p.Slug).Scan(&nonce)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errLogin
+	}
+	if err != nil {
+		return nil, statusOf(ctx, err)
+	}
+	id, err := p.identify(ctx, in.Body.IDToken, nonce, append([]string{p.ClientID}, p.Native...))
+	if err != nil {
+		slog.WarnContext(ctx, "provider sign-in refused", "provider", p.Slug, "error", err)
+		return nil, errLogin
+	}
+	var started uuid.UUID
+	if in.Body.Purpose != Enter {
+		user, err := s.HalfUser(ctx)
+		if err != nil {
+			return nil, err
+		}
+		started = user.ID
+	}
+	account, err := s.finish(ctx, id, in.Body.Purpose, started)
+	if err != nil {
+		return nil, statusOf(ctx, err)
+	}
+	out := new(Signed)
+	if account != nil {
+		out.Body.Account = &account.Body
+	}
+	return out, nil
+}
+
+func (s *Service) connected(ctx context.Context, _ *auth.SessionOnly) (*ConnectedList, error) {
+	user, err := s.User(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.Q.ListIdentities(ctx, user.ID)
+	if err != nil {
+		return nil, huma.Error503ServiceUnavailable("identities unavailable")
+	}
+	out := &ConnectedList{Body: make([]Connected, 0, len(rows))}
+	for _, row := range rows {
+		c := Connected{ID: row.ID, Email: row.Email.String, Connected: row.CreatedAt.Time}
+		for name, p := range s.providers {
+			if p.Issuer == row.Issuer {
+				c.Provider = name
+			}
+		}
+		out.Body = append(out.Body, c)
+	}
+	return out, nil
+}
+
+func (s *Service) disconnect(ctx context.Context, in *IdentityInput) (*struct{}, error) {
+	err := s.Change(ctx, func(tx pgx.Tx, user sqlc.User) error {
+		n, err := s.Q.WithTx(tx).RemoveIdentity(ctx, sqlc.RemoveIdentityParams{ID: in.ID, UserID: user.ID})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errNotFound
+		}
+		return s.KeepOne(ctx, tx, user.ID)
+	})
+	if err != nil {
+		return nil, statusOf(ctx, err)
+	}
+	return new(struct{}), nil
+}
+
+func (s *Service) Register(api huma.API) {
+	auth.Get(api, s.Service, "/api/auth/providers", s.list)
+	auth.Post(api, s.Service, "/api/auth/providers/{provider}/go", s.goTo)
+	auth.Post(api, s.Service, "/api/auth/providers/{provider}/nonce", s.nonce)
+	auth.Post(api, s.Service, "/api/auth/providers/{provider}/token", s.token)
+	auth.Get(api, s.Service, "/api/auth/identities", s.connected)
+	auth.Delete(api, s.Service, "/api/auth/identities/{identity}", s.disconnect)
+}

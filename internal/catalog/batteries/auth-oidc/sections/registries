@@ -1,0 +1,2 @@
+// Providers adds sign-in providers, such as one a customer brings.
+Providers *oidcauth.Service

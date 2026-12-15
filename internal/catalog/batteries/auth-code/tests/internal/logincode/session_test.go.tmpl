@@ -1,0 +1,165 @@
+package logincode_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/logincode"
+	"example.com/stack/internal/testdb"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// asked mails the code a signed-in request answered with.
+func (w *world) asked(t *testing.T, res answer) (uuid.UUID, logincode.Mail) {
+	t.Helper()
+	var out struct {
+		Request uuid.UUID `json:"request"`
+	}
+	if err := json.Unmarshal([]byte(res.body), &out); err != nil || res.status != http.StatusOK {
+		t.Fatal(res, err)
+	}
+	before := len(w.mails)
+	if err := w.deliver(t.Context(), logincode.MailArgs{Request: out.Request}); err != nil || len(w.mails) != before+1 {
+		t.Fatal(err, len(w.mails)-before)
+	}
+	return out.Request, w.mails[before]
+}
+
+func (w *world) owner(t *testing.T, email string) (sqlc.User, *http.Cookie) {
+	t.Helper()
+	user, err := w.accounts.Q.CreateUser(t.Context(), email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if email != "" {
+		if err := w.accounts.Q.VerifyUser(t.Context(), user.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return user, testdb.SignIn(t, w.accounts, user)
+}
+
+const proofRequest, proof, addressRequest, address = "/api/auth/prove/code/request", "/api/auth/prove/code", "/api/auth/email/request", "/api/auth/email"
+
+func TestCodeProvesOnlyItsOwner(t *testing.T) {
+	w := newWorld(t, logincode.Limits{})
+	_, ana := w.owner(t, "ana-proof@example.test")
+	_, bob := w.owner(t, "bob-proof@example.test")
+	request, m := w.asked(t, w.post(t, "192.0.2.30", proofRequest, struct{}{}, ana))
+	if m.Purpose != "prove" || m.Link != "" {
+		t.Fatal("a proof mail can sign in", m)
+	}
+	if res := w.post(t, "192.0.2.30", "/api/auth/code/login", typed(request, m.Code), nil); res.status != http.StatusUnauthorized {
+		t.Fatal("a proof code signed in", res)
+	}
+	if res := w.post(t, "192.0.2.30", proof, typed(request, m.Code), bob); res.status != http.StatusUnauthorized {
+		t.Fatal("somebody else's code proved Bob", res)
+	}
+	if res := w.post(t, "192.0.2.30", address, typed(request, m.Code), ana); res.status != http.StatusUnauthorized {
+		t.Fatal("a proof code confirmed an address", res)
+	}
+	login, mail := w.ask(t, "192.0.2.30", "ana-proof@example.test")
+	if res := w.post(t, "192.0.2.30", proof, typed(login, mail.Code), ana); res.status != http.StatusUnauthorized {
+		t.Fatal("a sign-in code proved", res)
+	}
+	w.accounts.ProofWindow = 2 * time.Second
+	time.Sleep(2100 * time.Millisecond)
+	if res := w.post(t, "192.0.2.30", addressRequest, map[string]string{"email": "x@example.test"}, ana); !strings.Contains(res.body, "auth.proof_required") {
+		t.Fatal("no proof was asked for", res)
+	}
+	if res := w.post(t, "192.0.2.30", proof, typed(request, m.Code), ana); res.status != http.StatusNoContent {
+		t.Fatal(res)
+	}
+	if res := w.post(t, "192.0.2.30", addressRequest, map[string]string{"email": "x@example.test"}, ana); res.status != http.StatusOK {
+		t.Fatal("the proof did not count", res)
+	}
+	if res := w.post(t, "192.0.2.30", proof, typed(request, m.Code), ana); res.status != http.StatusUnauthorized {
+		t.Fatal("a code proved twice", res)
+	}
+}
+
+func TestProofGuessesRunOut(t *testing.T) {
+	w := newWorld(t, logincode.Limits{Wrong: 3, PerAddress: 10, Repeats: 10})
+	user, ana := w.owner(t, "guess-proof@example.test")
+	request, m := w.asked(t, w.post(t, "192.0.2.31", proofRequest, struct{}{}, ana))
+	wrong := "000000"
+	if m.Code == wrong {
+		wrong = "000001"
+	}
+	for range 3 {
+		if res := w.post(t, "192.0.2.31", proof, typed(request, wrong), ana); res.status != http.StatusUnauthorized {
+			t.Fatal(res)
+		}
+	}
+	request, m = w.asked(t, w.post(t, "192.0.2.31", proofRequest, struct{}{}, ana))
+	if res := w.post(t, "192.0.2.31", proof, typed(request, m.Code), ana); res.status != http.StatusTooManyRequests {
+		t.Fatal("guessing goes on with a new code", res)
+	}
+	login, mail := w.ask(t, "192.0.2.31", user.Email.String)
+	if res := w.post(t, "192.0.2.31", "/api/auth/code/login", typed(login, mail.Code), nil); res.status != http.StatusOK {
+		t.Fatal("guesses in a session locked the owner's sign-in", res)
+	}
+}
+
+func TestAddressChange(t *testing.T) {
+	w := newWorld(t, logincode.Limits{})
+	user, ana := w.owner(t, "ana-old@example.test")
+	w.owner(t, "bob-address@example.test")
+	change := func(cookie *http.Cookie, email string) answer {
+		t.Helper()
+		request, m := w.asked(t, w.post(t, "192.0.2.32", addressRequest, map[string]string{"email": email}, cookie))
+		if m.Purpose != "address" {
+			t.Fatal(m)
+		}
+		return w.post(t, "192.0.2.32", address, typed(request, m.Code), cookie)
+	}
+	if res := change(ana, "Bob-address@example.test"); res.status != http.StatusConflict || !strings.Contains(res.body, "auth.email_taken") {
+		t.Fatal(res)
+	}
+	if res := change(ana, "ana-new@example.test"); res.status != http.StatusOK || !strings.Contains(res.body, "ana-new@example.test") {
+		t.Fatal(res)
+	}
+	var notice uuid.UUID
+	if err := pool.QueryRow(t.Context(), "SELECT id FROM login_codes WHERE user_id=$1 AND purpose='moved' AND email='ana-old@example.test'", user.ID).Scan(&notice); err != nil {
+		t.Fatal("the old address is not told", err)
+	}
+	if err := w.deliver(t.Context(), logincode.MailArgs{Request: notice}); err != nil || w.mails[len(w.mails)-1] != (logincode.Mail{Purpose: "moved"}) {
+		t.Fatal(w.mails, err)
+	}
+	// A student who came in with an access code has no address yet.
+	student, cookie := w.owner(t, "")
+	if res := w.post(t, "192.0.2.32", proofRequest, struct{}{}, cookie); !strings.Contains(res.body, "auth.code_no_address") {
+		t.Fatal(res)
+	}
+	if res := change(cookie, "student@example.test"); res.status != http.StatusOK {
+		t.Fatal(res)
+	}
+	request, m := w.ask(t, "192.0.2.32", "student@example.test")
+	if res := w.post(t, "192.0.2.32", "/api/auth/code/login", typed(request, m.Code), nil); !strings.Contains(res.body, student.ID.String()) {
+		t.Fatal("the code opens another account", res)
+	}
+}
+
+// The password step holds the session back until the mailed code comes too.
+func TestCodeIsASecondStep(t *testing.T) {
+	w := newWorld(t, logincode.Limits{})
+	w.accounts.SignIn = func(_ context.Context, _ pgx.Tx, in *auth.SignIn) error { in.Then = []string{logincode.Method}; return nil }
+	_, half := w.owner(t, "second-step@example.test")
+	if res := w.post(t, "192.0.2.33", "/api/auth/me", nil, half); !strings.Contains(res.body, "auth.second_step_required") {
+		t.Fatal(res)
+	}
+	request, m := w.asked(t, w.post(t, "192.0.2.33", proofRequest, struct{}{}, half))
+	if res := w.post(t, "192.0.2.33", proof, typed(request, m.Code), half); res.status != http.StatusNoContent {
+		t.Fatal(res)
+	}
+	if res := w.post(t, "192.0.2.33", "/api/auth/me", nil, half); res.status != http.StatusOK {
+		t.Fatal(res)
+	}
+}

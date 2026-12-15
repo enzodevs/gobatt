@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, unwrap } from "./api";
+import { useMethodsChanged } from "./methods";
 import { keys } from "./session";
 
 /** False in an old browser or on a page without HTTPS: hide the passkey buttons. */
@@ -48,6 +49,7 @@ export function usePasskeys(account: string) {
 /** Creates a passkey on this device for the signed-in account. name helps its owner tell them apart. */
 export function useAddPasskey(account: string) {
   const qc = useQueryClient();
+  const changed = useMethodsChanged();
   return useMutation({
     networkMode: "always",
     mutationFn: async (name: string) => {
@@ -56,16 +58,17 @@ export function useAddPasskey(account: string) {
       const credential = answer(await navigator.credentials.create({ publicKey: options }));
       return unwrap(await api.POST("/api/auth/passkeys", { body: { name, credential } }));
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: passkeys(account) }),
+    onSettled: () => Promise.all([changed(), qc.invalidateQueries({ queryKey: passkeys(account) })]),
   });
 }
 
 export function useRemovePasskey(account: string) {
   const qc = useQueryClient();
+  const changed = useMethodsChanged();
   return useMutation({
     mutationFn: async (passkey: string) => {
       unwrap(await api.DELETE("/api/auth/passkeys/{passkey}", { params: { path: { passkey } } }));
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: passkeys(account) }),
+    onSettled: () => Promise.all([changed(), qc.invalidateQueries({ queryKey: passkeys(account) })]),
   });
 }

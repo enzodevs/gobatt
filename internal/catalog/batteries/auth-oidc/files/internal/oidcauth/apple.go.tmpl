@@ -1,0 +1,63 @@
+package oidcauth
+
+import (
+	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+)
+
+// AppleKey is a "Sign in with Apple" key. The zero value is none.
+type AppleKey struct {
+	Team    string
+	ID      string
+	Private *ecdsa.PrivateKey
+}
+
+func readAppleKey(team, id, file string) (AppleKey, error) {
+	if team == "" && id == "" && file == "" {
+		return AppleKey{}, nil
+	}
+	if team == "" || id == "" || file == "" {
+		return AppleKey{}, errors.New("sign in with Apple needs APPLE_TEAM_ID, APPLE_KEY_ID and APPLE_PRIVATE_KEY_FILE")
+	}
+	raw, err := os.ReadFile(file) //nolint:gosec // the operator names the file
+	if err != nil {
+		return AppleKey{}, fmt.Errorf("APPLE_PRIVATE_KEY_FILE: %w", err)
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return AppleKey{}, errors.New("APPLE_PRIVATE_KEY_FILE is not a .p8 key")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return AppleKey{}, errors.New("APPLE_PRIVATE_KEY_FILE is not a .p8 key")
+	}
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if !ok {
+		return AppleKey{}, errors.New("APPLE_PRIVATE_KEY_FILE is not an elliptic curve key")
+	}
+	return AppleKey{Team: team, ID: id, Private: key}, nil
+}
+
+// secret is a client secret for the next minutes.
+func (k AppleKey) secret(client string, now time.Time) (string, error) {
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: k.Private}, (&jose.SignerOptions{}).WithHeader("kid", k.ID))
+	if err != nil {
+		return "", fmt.Errorf("apple client secret: %w", err)
+	}
+	secret, err := jwt.Signed(signer).Claims(jwt.Claims{
+		Issuer: k.Team, Subject: client, Audience: jwt.Audience{Apple},
+		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(5 * time.Minute)),
+	}).Serialize()
+	if err != nil {
+		return "", fmt.Errorf("apple client secret: %w", err)
+	}
+	return secret, nil
+}

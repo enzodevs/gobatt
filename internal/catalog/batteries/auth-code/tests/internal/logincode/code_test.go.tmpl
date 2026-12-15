@@ -71,6 +71,9 @@ func newWorld(t *testing.T, limits logincode.Limits) *world {
 	w.deliver = codes.Deliver(mailer, "https://app.example.test", func(_ context.Context, m logincode.Mail) (subject, body string) {
 		w.mails = append(w.mails, m)
 		return "code", m.Code
+	}, func(_ context.Context, m logincode.Mail) (subject, body string) {
+		w.mails = append(w.mails, m)
+		return "notice", m.Code
 	})
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
@@ -321,7 +324,7 @@ func TestFirstProofDropsWhatAStrangerSet(t *testing.T) {
 		return nil
 	})
 	for i := range 3 {
-		_, m := w.ask(t, "192.0.2.7", user.Email)
+		_, m := w.ask(t, "192.0.2.7", user.Email.String)
 		if m == nil {
 			t.Fatal("no mail")
 		}
@@ -357,7 +360,7 @@ func TestDefaultMailAndOrigin(t *testing.T) {
 	if m == nil {
 		t.Fatal("no mail")
 	}
-	if err := w.codes.Deliver(mailer, "https://app.example.test", nil)(t.Context(), logincode.MailArgs{Request: request, Origin: "https://school.example.test"}); err != nil {
+	if err := w.codes.Deliver(mailer, "https://app.example.test", nil, nil)(t.Context(), logincode.MailArgs{Request: request, Origin: "https://school.example.test"}); err != nil {
 		t.Fatal(err)
 	}
 	files, err := os.ReadDir(dir)
@@ -377,7 +380,7 @@ func TestDefaultMailAndOrigin(t *testing.T) {
 	host := w.codes.Deliver(mailer, "https://app.example.test", func(ctx context.Context, _ logincode.Mail) (subject, body string) {
 		origin = httpx.Origin(ctx)
 		return "s", "b"
-	})
+	}, nil)
 	if err := host(t.Context(), logincode.MailArgs{Request: request, Origin: "https://school.example.test"}); err != nil || origin != "https://school.example.test" {
 		t.Fatal(origin, err)
 	}

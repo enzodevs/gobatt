@@ -26,6 +26,8 @@ type (
 	limiter struct {
 		mu       sync.Mutex
 		visitors map[string]visitor
+		rate     rate.Limit
+		burst    int
 		sweep    time.Time
 	}
 )
@@ -117,12 +119,29 @@ func clientName(addr netip.Addr) string {
 	return addr.String()
 }
 
+// RequestLimit bounds each caller's API requests: a steady rate and how many may
+// come at once. A zero field is the default, 5 a second and 30.
+type RequestLimit struct {
+	PerSecond float64
+	Burst     int
+}
+
+// Validate refuses a limit that would admit nobody.
+func (l RequestLimit) Validate() error {
+	if l.PerSecond < 0 || l.Burst < 0 {
+		return errors.New("options.RequestLimit needs positive numbers")
+	}
+	return nil
+}
+
 func (l *limiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !now.Before(l.sweep) {
+		// A forgotten bucket starts full, so keep each until it would be.
+		refill := time.Duration(min(float64(l.burst)/float64(l.rate), 1e8) * float64(time.Second))
 		for k, v := range l.visitors {
-			if now.Sub(v.seen) > 10*time.Minute {
+			if now.Sub(v.seen) > max(refill, 10*time.Minute) {
 				delete(l.visitors, k)
 			}
 		}
@@ -138,7 +157,7 @@ func (l *limiter) allow(key string, now time.Time) bool {
 				break
 			}
 		}
-		v.bucket = rate.NewLimiter(5, 30)
+		v.bucket = rate.NewLimiter(l.rate, l.burst)
 	}
 	v.seen = now
 	l.visitors[key] = v
@@ -172,8 +191,9 @@ func (p ContentPolicy) Handler(next http.Handler) http.Handler {
 }
 
 // Wrap is the outer layer of every request. hsts adds Strict-Transport-Security; pass true
-// only where every request arrives over HTTPS.
-func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.Handler {
+// only where every request arrives over HTTPS. crossSite, when not nil, names the
+// requests another site may send; they lose their cookies.
+func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool, crossSite func(*http.Request) bool) http.Handler {
 	origins := http.NewCrossOriginProtection()
 	origins.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { problem.Write(w, errCrossOrigin) }))
 	guarded := origins.Handler(next)
@@ -226,7 +246,12 @@ func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.
 			problem.Write(w, huma.Error503ServiceUnavailable("request unavailable"))
 			return
 		}
-		guarded.ServeHTTP(w, r)
+		if crossSite != nil && crossSite(r) {
+			r.Header.Del("Cookie")
+			next.ServeHTTP(w, r)
+		} else {
+			guarded.ServeHTTP(w, r)
+		}
 		if err := w.extend(); err != nil {
 			log.WarnContext(ctx, "response deadline unavailable", "request_id", id)
 		}
@@ -237,8 +262,8 @@ func Wrap(next http.Handler, log *slog.Logger, proxies Proxies, hsts bool) http.
 // their own bucket; anyone else shares one per network address (see Client).
 // exempt names requests that are not counted: provider webhooks, which
 // authenticate by signature and arrive from a few addresses in bursts.
-func LimitAPI(next http.Handler, user func(*http.Request) string, exempt func(*http.Request) bool) http.Handler {
-	limits := limiter{visitors: make(map[string]visitor)}
+func LimitAPI(next http.Handler, limit RequestLimit, user func(*http.Request) string, exempt func(*http.Request) bool) http.Handler {
+	limits := limiter{visitors: make(map[string]visitor), rate: rate.Limit(cmp.Or(limit.PerSecond, 5)), burst: cmp.Or(limit.Burst, 30)}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") && (exempt == nil || !exempt(r)) {
 			key := "user:" + user(r)

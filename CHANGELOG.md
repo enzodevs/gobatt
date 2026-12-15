@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.0
+
+One account, many ways in. A person can start with Google, add a password, a passkey and GitHub, and enter with any of them. What may happen at a sign-in is now the product's decision. Two migrations in core and sign-in batteries, and some breaking changes.
+
+**Action required**
+- **Breaking:** `users.email` may be NULL, so an account can exist without an address. In Go `User.Email` is a `pgtype.Text`: read `.String`, and check `.Valid` before mailing. Your own queries that select `u.email` change type too. `Queries.CreateUser(ctx, "")` opens such an account. In the API `email` is absent from `/api/auth/me` and the member list when there is none.
+- **Breaking:** adding or removing a passkey needs a proof from the last ten minutes, and signing in counts. Otherwise it answers 403 `auth.proof_required`: ask for a method that `GET /api/auth/methods` lists. The last way to sign in cannot be removed (409 `auth.last_method`).
+- **Breaking, `auth-oidc`:** when a provider does not confirm a person, the browser now returns to `next` with `?auth_error=<code>` instead of showing a JSON error. An address the provider does not vouch for no longer stops the sign-in: the account opens without it. If you edited `internal/oidcauth/google.go`, move the change to `options.Identity`.
+- Sign-in code of your own that calls `Establish` should call `Enter(ctx, id, epoch, "your-method")`: it asks `options.SignIn` and records the proof. `Establish` stays, for support staff entering as a customer and for tests.
+- With `web`: copy the second-step branch and the account link from `.gobatt/base/web/src/routes/__root.tsx` to yours. If your `web/src/lib/api.ts` is older than 0.5, export `isCode` from `./error-code` there.
+
+Core
+- **Fixed:** what one sign-in left in the session served the next person at the same browser who signed in without signing out. A mark such as "passed the second step" could carry over. A sign-in now clears it; what a visitor had before signing in stays.
+- `Service.Change` runs a change of how someone signs in with their account locked, so a password reset that finished meanwhile wins. Every battery uses it.
+- `options.SignIn` refuses, audits or asks for a second step, in the transaction that accepts the sign-in. `auth.HalfSignedIn` marks the operations of that step.
+- `auth.Proved` marks an operation that needs a recent proof; `options.ProofWindow` sets how recent.
+- `options.Bearer` recognises tokens of callers that are not users: devices, a customer's server. They never fall back to the cookie.
+- `options.RequestLimit` replaces the fixed 5 a second and 30 at once. `Unlimited` accepts patterns such as `POST /api/hooks/{shop}`. `CrossSite` lets another site post to a route, without cookies.
+- New recipes: `sign-in`, `access-code`, `callers`, `business-customers`.
+
+Batteries
+- `auth-oidc`: GitHub and Apple beside Google and any OpenID provider; connect several to one account, list and disconnect them; ID tokens from Android and iOS apps (recipe `native`). A first visit joins the account that has the address only when the provider runs that mailbox. `options.Identity` decides otherwise, with the verified claims.
+- `auth-password`: set a first password or change it while signed in; `verify` is now the public `password.Verify`; a reset gives a first password to an account that signs in another way.
+- `auth-code`: codes that prove who is there, and adding or changing the account's address. `options.CodeNoticeMail` writes those mails.
+- `auth-passkey`: a passkey as a proof or second step. An account without an address may have one.
+- A password reset also disconnects providers whose address is not the account's.
+- `web`: `/account/security` shows every installed way in behind a fresh proof, and `ProviderLinks` draws the "Continue with" links.
+- Lockset 2026.12.21: same pins.
+
 ## 0.6.0
 
 Sign-in without passwords, and large uploads straight from the browser. Nothing breaking. Existing projects get a migration only with a battery they add.

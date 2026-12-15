@@ -8,13 +8,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"example.com/stack/internal/db/sqlc"
-	"example.com/stack/internal/platform/problem"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -106,33 +104,6 @@ func parseToken(raw string) (prefix, secret string, ok bool) {
 	return prefix, secret, ok && len(prefix) == 16 && len(secret) == 43
 }
 
-// Bearer authenticates "Authorization: Bearer tok_…" requests. Requests
-// without the header keep the cookie session; a bad token is refused.
-func (s *Service) Bearer(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok {
-			next.ServeHTTP(w, r)
-			return
-		}
-		t, err := s.token(r.Context(), raw)
-		if err != nil {
-			problem.Write(w, errInvalidToken)
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tokenKey{}, t)))
-	})
-}
-
-// Subject identifies the caller for rate limits: the token's user or the
-// session's user, empty when anonymous.
-func (s *Service) Subject(r *http.Request) string {
-	if t := tokenFrom(r.Context()); t != nil {
-		return t.user.ID.String()
-	}
-	return s.Sessions.GetString(r.Context(), "uid")
-}
-
 func (s *Service) token(ctx context.Context, raw string) (*token, error) {
 	prefix, secret, ok := parseToken(raw)
 	if !ok {
@@ -189,7 +160,7 @@ type (
 // sessionUser refuses requests authenticated by a token: a token cannot mint
 // or revoke tokens.
 func (s *Service) sessionUser(ctx context.Context) (sqlc.User, error) {
-	if tokenFrom(ctx) != nil {
+	if viaBearer(ctx) {
 		return sqlc.User{}, errSessionRequired
 	}
 	return s.User(ctx)

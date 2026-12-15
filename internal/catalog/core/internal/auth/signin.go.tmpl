@@ -1,0 +1,306 @@
+package auth
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/db/sqlc"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// Names of session values. A proof is the time a method was last proved.
+const (
+	sessionUser  = "uid"
+	sessionGrant = "grant"
+	sessionEpoch = "epoch"
+	sessionThen  = "then"
+	proofPrefix  = "proof:"
+)
+
+// SignIn is a person who proved who they are and is about to get a session.
+type SignIn struct {
+	User sqlc.User
+	// Method says how: "password", "code", "passkey", a provider's name such
+	// as "google", or the name a product flow gave to Enter.
+	Method string
+	// Then holds the session back until the person also proves one of these
+	// methods. Every operation refuses it until then, except the proofs.
+	Then []string
+}
+
+// SignInFunc is the product's say in every sign-in. It runs in the transaction
+// that accepts the sign-in, so what it writes (an audit line) is rolled back
+// when anything there refuses it. An error refuses the person: a problem keeps
+// its code.
+type SignInFunc func(ctx context.Context, tx pgx.Tx, in *SignIn) error
+
+// ReadyFunc tells whether a user could prove themselves with a method now.
+type ReadyFunc func(ctx context.Context, db sqlc.DBTX, user sqlc.User) (bool, error)
+
+type method struct {
+	name  string
+	ready ReadyFunc
+}
+
+// Offer registers, while the server is built, a method people sign in with.
+func (s *Service) Offer(name string, ready ReadyFunc) {
+	s.methods = append(s.methods, method{name, ready})
+}
+
+// Enter signs in a person whose proof the caller checked, after asking the
+// product's SignIn. A session that waits for a second step says so in Then.
+func (s *Service) Enter(ctx context.Context, id uuid.UUID, epoch int64, method string) (*AccountOut, error) {
+	in := SignIn{Method: method}
+	var grant uuid.UUID
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) (err error) {
+		in.User, err = s.Q.WithTx(tx).GetUser(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && in.User.CredentialEpoch != epoch) {
+			return errLogin // the account changed since the proof
+		}
+		if err != nil {
+			return err
+		}
+		if s.SignIn != nil {
+			if err := s.SignIn(ctx, tx, &in); err != nil {
+				return err
+			}
+		}
+		if !slices.Equal(strings.Fields(strings.Join(in.Then, " ")), in.Then) {
+			return fmt.Errorf("SignIn asks for a second step without a usable name: %q", in.Then)
+		}
+		if slices.Contains(in.Then, method) {
+			return errors.New("the second step repeats the first: " + method)
+		}
+		grant, err = s.grant(ctx, tx, id)
+		return err
+	})
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return nil, status
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "sign-in failed", "method", method, "error", err)
+		return nil, huma.Error500InternalServerError("sign-in unavailable")
+	}
+	if err := s.replace(ctx, id, epoch, grant); err != nil {
+		return nil, err
+	}
+	s.Sessions.Put(ctx, proofPrefix+method, time.Now().Unix())
+	if len(in.Then) > 0 {
+		s.Sessions.Put(ctx, sessionThen, strings.Join(in.Then, " "))
+	}
+	return accountOut(in.User, in.Then), nil
+}
+
+// Prove records that the person holding this session proved a method again, or
+// took the second step. The caller checked that the proof is this user's.
+func (s *Service) Prove(ctx context.Context, method string) {
+	s.Sessions.Put(ctx, proofPrefix+method, time.Now().Unix())
+	if slices.Contains(s.then(ctx), method) {
+		s.Sessions.Remove(ctx, sessionThen)
+	}
+}
+
+func (s *Service) then(ctx context.Context) []string {
+	return strings.Fields(s.Sessions.GetString(ctx, sessionThen))
+}
+
+// ProvedWithin reports whether the person proved one of methods, or any when
+// none is named, in the last d.
+func (s *Service) ProvedWithin(ctx context.Context, d time.Duration, methods ...string) bool {
+	return time.Since(s.proved(ctx, methods...)) < d
+}
+
+// proved is the time of the newest proof, or the zero time.
+func (s *Service) proved(ctx context.Context, methods ...string) time.Time {
+	var newest int64
+	for _, key := range s.Sessions.Keys(ctx) {
+		name, ok := strings.CutPrefix(key, proofPrefix)
+		if ok && (len(methods) == 0 || slices.Contains(methods, name)) {
+			newest = max(newest, s.Sessions.GetInt64(ctx, key))
+		}
+	}
+	if newest == 0 {
+		return time.Time{}
+	}
+	return time.Unix(newest, 0)
+}
+
+// window is how long a proof opens sensitive changes.
+func (s *Service) window() time.Duration { return cmp.Or(s.ProofWindow, 10*time.Minute) }
+
+// Proved marks a sensitive change, such as adding a passkey: a browser session
+// whose person proved who they are in the last minutes (options.ProofWindow).
+// Signing in counts. Otherwise it answers 403 auth.proof_required, and the
+// client asks for one of the methods that GET /api/auth/methods lists.
+type Proved struct{}
+
+func (Proved) Authorize(ctx context.Context, s Session) error {
+	if err := (SessionOnly{}).Authorize(ctx, s); err != nil {
+		return err
+	}
+	if !s.accounts.ProvedWithin(ctx, s.accounts.window()) {
+		return errProof
+	}
+	return nil
+}
+
+// HalfSignedIn marks the operations of a second step: a browser session that
+// is complete or waits for that step.
+type HalfSignedIn struct{}
+
+func (HalfSignedIn) Authorize(ctx context.Context, s Session) error {
+	if s.accounts == nil {
+		return errLogin
+	}
+	_, err := s.accounts.HalfUser(ctx)
+	return err
+}
+
+// HalfUser is User for the operations of a second step.
+func (s *Service) HalfUser(ctx context.Context) (sqlc.User, error) {
+	if viaBearer(ctx) {
+		return sqlc.User{}, errSessionRequired
+	}
+	return s.sessionOwner(ctx)
+}
+
+// Change runs fn in a transaction that holds the signed-in person's account, as
+// every change of how they sign in must: a reset that finished meanwhile wins,
+// and this session may no longer change anything.
+func (s *Service) Change(ctx context.Context, fn func(tx pgx.Tx, user sqlc.User) error) error {
+	was, err := s.User(ctx)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		user, err := s.Q.WithTx(tx).LockAccountRow(ctx, was.ID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && user.CredentialEpoch != was.CredentialEpoch) {
+			return errLogin
+		}
+		if err != nil {
+			return err
+		}
+		return fn(tx, user)
+	})
+}
+
+// KeepOne refuses, in the transaction that removed a way to sign in, to leave
+// the account without any.
+func (s *Service) KeepOne(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	// Locked, so two removals cannot each count the other's method.
+	user, err := s.Q.WithTx(tx).LockAccountRow(ctx, id)
+	if err != nil {
+		return err
+	}
+	ready, err := s.ready(ctx, tx, user)
+	if err == nil && len(ready) == 0 {
+		return errLastMethod
+	}
+	return err
+}
+
+func (s *Service) ready(ctx context.Context, db sqlc.DBTX, user sqlc.User) ([]string, error) {
+	names := []string{}
+	for _, m := range s.methods {
+		ok, err := m.ready(ctx, db, user)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			names = append(names, m.name)
+		}
+	}
+	return names, nil
+}
+
+// OnNewAddress registers, while the server is built, what must stop working
+// when an account's address changes, such as links mailed to the old one.
+func (s *Service) OnNewAddress(drop ProvisionFunc) { s.readdress = append(s.readdress, drop) }
+
+// SetEmail gives the account an address its owner just proved, in the caller's
+// transaction. It answers 409 auth.email_taken when another account has it.
+func (s *Service) SetEmail(ctx context.Context, tx pgx.Tx, user uuid.UUID, email string) error {
+	err := s.Q.WithTx(tx).SetUserEmail(ctx, sqlc.SetUserEmailParams{ID: user, Email: email})
+	if e, ok := errors.AsType[*pgconn.PgError](err); ok && e.Code == "23505" {
+		return errEmailTaken
+	}
+	if err != nil {
+		return err
+	}
+	for _, drop := range s.readdress {
+		if err := drop(ctx, tx, user); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Stay keeps this session through its own change that raised the account's
+// credential epoch, which ends all the others. Its proofs stay too: they are
+// what allowed the change. When somebody else raises the epoch, the session
+// ends with its proofs.
+func (s *Service) Stay(ctx context.Context, epoch int64) { s.Sessions.Put(ctx, sessionEpoch, epoch) }
+
+func (s *Service) grant(ctx context.Context, db sqlc.DBTX, id uuid.UUID) (uuid.UUID, error) {
+	return sqlc.New(db).CreateSessionGrant(ctx, sqlc.CreateSessionGrantParams{UserID: id, Expiry: pgtype.Timestamptz{Time: time.Now().Add(s.Sessions.Lifetime), Valid: true}})
+}
+
+// replace puts a new grant in the caller's session. What an earlier sign-in
+// left there goes, whoever it was: a mark that says "passed the second step"
+// must not serve the next person at this browser. Values of a visitor who was
+// not signed in, such as a cart, stay.
+func (s *Service) replace(ctx context.Context, id uuid.UUID, epoch int64, grant uuid.UUID) error {
+	if err := s.revoke(ctx); err != nil {
+		return err
+	}
+	if s.Sessions.GetString(ctx, sessionUser) != "" {
+		if err := s.Sessions.Clear(ctx); err != nil {
+			return huma.Error500InternalServerError("session unavailable")
+		}
+	}
+	if err := s.Sessions.RenewToken(ctx); err != nil {
+		return huma.Error500InternalServerError("session unavailable")
+	}
+	s.Sessions.Put(ctx, sessionGrant, grant.String())
+	s.Sessions.Put(ctx, sessionUser, id.String())
+	s.Sessions.Put(ctx, sessionEpoch, epoch)
+	return nil
+}
+
+func accountOut(u sqlc.User, then []string) *AccountOut {
+	return &AccountOut{Account{ID: u.ID, Email: u.Email.String, Verified: u.VerifiedAt.Valid, Then: then}}
+}
+
+type methodsOut struct {
+	Body struct {
+		Ready  []string   `json:"ready" nullable:"false" doc:"Methods this account can prove itself with now"`
+		Then   []string   `json:"then" nullable:"false" doc:"Not empty while the session waits for one of these"`
+		Proved *time.Time `json:"proved_until,omitempty" doc:"Until when sensitive changes ask for no new proof"`
+	}
+}
+
+func (s *Service) listMethods(ctx context.Context, _ *HalfSignedIn) (*methodsOut, error) {
+	user, err := s.HalfUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := new(methodsOut)
+	if out.Body.Ready, err = s.ready(ctx, s.Pool, user); err != nil {
+		return nil, huma.Error500InternalServerError("account unavailable")
+	}
+	out.Body.Then = append([]string{}, s.then(ctx)...)
+	if until := s.proved(ctx).Add(s.window()); time.Now().Before(until) {
+		out.Body.Proved = &until
+	}
+	return out, nil
+}
