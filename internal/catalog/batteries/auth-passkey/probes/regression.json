@@ -1,0 +1,6 @@
+{
+  "path": "internal/passkey/service.go",
+  "old": "if !user.VerifiedAt.Valid {",
+  "new": "if user.VerifiedAt.Valid {",
+  "test": "TestPasskeySignsIn"
+}

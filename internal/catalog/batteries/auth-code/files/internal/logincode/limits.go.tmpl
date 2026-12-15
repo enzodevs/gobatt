@@ -1,0 +1,45 @@
+package logincode
+
+import (
+	"cmp"
+	"errors"
+	"time"
+)
+
+// attempts is how many codes may be typed for one request; after that only its
+// link signs in.
+const attempts = 5
+
+// Limits bounds sign-in mail and guesses, counted across every instance.
+type Limits struct {
+	// PerNetwork is the codes one network may ask for in an hour: room for a
+	// classroom or an office. Default 300.
+	PerNetwork int
+	// Repeats is how many of those may name one address. Default 5.
+	Repeats int
+	// PerAddress is what all networks together may ask for one address within
+	// Life. Counted over Life, so that strangers who use it up leave the owner
+	// a mail whose link still works, or room for a new one. Default 10.
+	PerAddress int
+	// Wrong is the wrong codes all networks together may type for one address
+	// in a day. Six digits can be guessed by asking again and again; past this
+	// only the mailed link signs in, so a stranger who uses it up locks nobody
+	// out. Default 30.
+	Wrong int
+	// Life is how long a code and its link work. Default 10 minutes, at most an hour.
+	Life time.Duration
+}
+
+// SetLimits replaces the limits before serving; a zero field is the default.
+func (s *Service) SetLimits(l Limits) error {
+	l.PerNetwork = cmp.Or(l.PerNetwork, 300)
+	l.Repeats = cmp.Or(l.Repeats, 5)
+	l.PerAddress = cmp.Or(l.PerAddress, 10)
+	l.Wrong = cmp.Or(l.Wrong, 30)
+	l.Life = cmp.Or(l.Life, 10*time.Minute)
+	if min(l.PerNetwork, l.Repeats, l.PerAddress, l.Wrong) < 1 || l.Life < time.Minute || l.Life > time.Hour {
+		return errors.New("login code limits: counts must be positive and codes last between a minute and an hour")
+	}
+	s.limits = l
+	return nil
+}

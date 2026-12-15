@@ -12,6 +12,8 @@ SELECT w.* FROM workspaces w JOIN memberships m ON w.id=m.workspace_id WHERE m.u
 SELECT sqlc.embed(w), m.role FROM workspaces w JOIN memberships m ON w.id=m.workspace_id WHERE m.workspace_id=$1 AND m.user_id=$2;
 -- name: VerifyUser :exec
 UPDATE users SET verified_at=now() WHERE id=$1 AND verified_at IS NULL;
+-- name: ProveUser :execrows
+UPDATE users SET verified_at=now(),credential_epoch=credential_epoch+1 WHERE id=$1 AND verified_at IS NULL;
 -- name: CreateSessionGrant :one
 INSERT INTO session_grants(user_id,expiry) VALUES ($1,$2) RETURNING id;
 -- name: RevokeSessionGrant :exec

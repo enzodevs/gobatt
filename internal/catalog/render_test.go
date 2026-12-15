@@ -309,6 +309,10 @@ func TestMailedLinksHavePages(t *testing.T) {
 		return files
 	}
 	alone, both := render("web"), render("web", "auth-password")
+	code := "web/src/routes/account.code.tsx"
+	if page := render("web", "auth-code")[code]; !bytes.Contains(page, []byte(`createFileRoute("/account/code")({ staticData: { public: true }`)) || alone[code] != nil {
+		t.Errorf("%s is not a public page of auth-code", code)
+	}
 	for _, purpose := range []string{"verify", "reset"} {
 		p := "web/src/routes/account." + purpose + ".tsx"
 		if !bytes.Contains(both["internal/password/tokens.go"], []byte(strconv.Quote(purpose))) {

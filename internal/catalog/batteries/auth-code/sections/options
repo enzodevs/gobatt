@@ -1,0 +1,4 @@
+// LoginCodeMail writes the sign-in mail; without it the mail is in English.
+LoginCodeMail logincode.Renderer
+// LoginCodeLimits bounds sign-in mail and guesses, and says how long a code works; a zero field keeps its default.
+LoginCodeLimits logincode.Limits

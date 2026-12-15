@@ -1,0 +1,367 @@
+// Package passkey signs people in with WebAuthn passkeys. An account is opened
+// some other way; its owner then adds passkeys while signed in.
+package passkey
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/problem"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	// maxPasskeys bounds the list an account's browser has to be sent.
+	maxPasskeys = 20
+	// ceremony is how long the browser's prompt may stay open.
+	ceremony = 5 * time.Minute
+	adding   = "passkey_adding"
+	entering = "passkey_entering"
+)
+
+var (
+	errLogin      = problem.Define(http.StatusUnauthorized, "auth.passkey_refused", "this passkey was not accepted")
+	errPasskey    = problem.Define(http.StatusBadRequest, "auth.passkey_invalid", "the passkey could not be added, start again")
+	errUnverified = problem.Define(http.StatusForbidden, "auth.passkey_unverified_email", "confirm your email address first")
+	errExists     = problem.Define(http.StatusConflict, "auth.passkey_exists", "this passkey is already registered")
+	errMany       = problem.Define(http.StatusConflict, "auth.passkey_limit", "this account has too many passkeys")
+	errNoDomain   = problem.Define(http.StatusServiceUnavailable, "auth.passkey_unavailable", "passkeys need an address with a name, such as localhost")
+	errNotFound   = problem.Define(http.StatusNotFound, "auth.passkey_not_found", "passkey not found")
+)
+
+// Config says whom the passkeys are for. The zero value serves PUBLIC_URL.
+type Config struct {
+	// Name is the product's name, shown by some password managers. Default: Domain.
+	Name string
+	// Domain is the domain passkeys belong to: the host of PUBLIC_URL by
+	// default, or a parent of it ("example.com" for "app.example.com") to share
+	// them between subdomains. Changing it later makes every passkey useless.
+	Domain string
+	// Origins are further addresses of the product, like
+	// "https://school.example.com". PUBLIC_URL is always accepted.
+	Origins []string
+}
+
+type Service struct {
+	*auth.Service
+	web *webauthn.WebAuthn
+}
+
+func New(accounts *auth.Service, publicURL string, c Config) (*Service, error) {
+	u, err := url.Parse(publicURL)
+	if accounts == nil || err != nil || u.Hostname() == "" {
+		return nil, errors.New("passkeys require accounts and a PUBLIC_URL")
+	}
+	accounts.OnReclaim(func(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+		return accounts.Q.WithTx(tx).DropPasskeys(ctx, user)
+	})
+	if c.Domain == "" {
+		if _, err := netip.ParseAddr(u.Hostname()); err == nil {
+			// Browsers give no passkeys to an IP address. The rest of the
+			// product still works there, so only these operations refuse.
+			slog.Warn("passkeys are off: PUBLIC_URL is an IP address, use a name such as localhost")
+			return &Service{Service: accounts}, nil
+		}
+		c.Domain = u.Hostname()
+	}
+	if c.Name == "" {
+		c.Name = c.Domain
+	}
+	limit := webauthn.TimeoutConfig{Enforce: true, Timeout: ceremony, TimeoutUVD: ceremony}
+	web, err := webauthn.New(&webauthn.Config{
+		RPID: c.Domain, RPDisplayName: c.Name, RPOrigins: append([]string{u.Scheme + "://" + u.Host}, c.Origins...),
+		// The passkey is the only factor, so the device must check who holds
+		// it, and it must be found without typing an address.
+		AuthenticatorSelection: protocol.AuthenticatorSelection{ResidentKey: protocol.ResidentKeyRequirementRequired, UserVerification: protocol.VerificationRequired},
+		AttestationPreference:  protocol.PreferNoAttestation,
+		Timeouts:               webauthn.TimeoutsConfig{Login: limit, Registration: limit},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("passkeys: %w", err)
+	}
+	return &Service{Service: accounts, web: web}, nil
+}
+
+// owner is a user as go-webauthn sees one.
+type owner struct {
+	user        sqlc.User
+	credentials []webauthn.Credential
+}
+
+func (o owner) WebAuthnID() []byte                         { return o.user.ID[:] }
+func (o owner) WebAuthnName() string                       { return o.user.Email }
+func (o owner) WebAuthnDisplayName() string                { return o.user.Email }
+func (o owner) WebAuthnCredentials() []webauthn.Credential { return o.credentials }
+
+type (
+	// Options goes to the browser: parseCreationOptionsFromJSON or
+	// parseRequestOptionsFromJSON takes its publicKey.
+	Options struct {
+		Body struct {
+			PublicKey any `json:"publicKey"`
+		}
+	}
+	AddInput struct {
+		auth.SessionOnly
+		Body struct {
+			Name       string          `json:"name" minLength:"1" maxLength:"80"`
+			Credential json.RawMessage `json:"credential" doc:"The created credential's toJSON()."`
+		}
+	}
+	LoginInput struct {
+		auth.Public
+		Body struct {
+			Credential json.RawMessage `json:"credential" doc:"The chosen credential's toJSON()."`
+		}
+	}
+	RemoveInput struct {
+		auth.SessionOnly
+		ID uuid.UUID `path:"passkey"`
+	}
+	Passkey struct {
+		ID      uuid.UUID  `json:"id"`
+		Name    string     `json:"name"`
+		Created time.Time  `json:"created_at"`
+		Used    *time.Time `json:"used_at,omitempty"`
+	}
+	PasskeyOut  struct{ Body Passkey }
+	PasskeyList struct{ Body []Passkey }
+)
+
+// remember keeps a ceremony in the caller's session until it is answered.
+func (s *Service) remember(ctx context.Context, kind string, data *webauthn.SessionData) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return huma.Error500InternalServerError("passkeys unavailable")
+	}
+	s.Sessions.Put(ctx, kind, raw)
+	return nil
+}
+
+// answered takes the ceremony out of the session: a challenge is used once,
+// whatever the answer is worth.
+func (s *Service) answered(ctx context.Context, kind string) (webauthn.SessionData, bool) {
+	var data webauthn.SessionData
+	raw := s.Sessions.PopBytes(ctx, kind)
+	return data, len(raw) > 0 && json.Unmarshal(raw, &data) == nil
+}
+
+func (s *Service) owner(ctx context.Context) (owner, error) {
+	user, err := s.User(ctx)
+	if err != nil {
+		return owner{}, err
+	}
+	// Whoever registers an address that is not theirs must not leave a passkey
+	// behind for the day its owner arrives.
+	if !user.VerifiedAt.Valid {
+		return owner{}, errUnverified
+	}
+	rows, err := s.Q.ListPasskeys(ctx, user.ID)
+	if err != nil {
+		return owner{}, huma.Error503ServiceUnavailable("passkeys unavailable")
+	}
+	if len(rows) >= maxPasskeys {
+		return owner{}, errMany
+	}
+	o := owner{user: user, credentials: make([]webauthn.Credential, len(rows))}
+	for i, row := range rows {
+		if err := json.Unmarshal(row.Credential, &o.credentials[i]); err != nil {
+			return owner{}, huma.Error500InternalServerError("passkeys unavailable")
+		}
+	}
+	return o, nil
+}
+
+func (s *Service) addOptions(ctx context.Context, _ *auth.SessionOnly) (*Options, error) {
+	if s.web == nil {
+		return nil, errNoDomain
+	}
+	o, err := s.owner(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := make([]protocol.CredentialDescriptor, len(o.credentials))
+	for i := range o.credentials {
+		known[i] = o.credentials[i].Descriptor()
+	}
+	creation, data, err := s.web.BeginRegistration(o, webauthn.WithExclusions(known))
+	if err != nil {
+		return nil, huma.Error500InternalServerError("passkeys unavailable")
+	}
+	if err := s.remember(ctx, adding, data); err != nil {
+		return nil, err
+	}
+	out := new(Options)
+	out.Body.PublicKey = creation.Response
+	return out, nil
+}
+
+func (s *Service) add(ctx context.Context, in *AddInput) (*PasskeyOut, error) {
+	if s.web == nil {
+		return nil, errNoDomain
+	}
+	o, err := s.owner(ctx)
+	if err != nil {
+		return nil, err
+	}
+	data, ok := s.answered(ctx, adding)
+	if !ok {
+		return nil, errPasskey
+	}
+	parsed, err := protocol.ParseCredentialCreationResponseBytes(in.Body.Credential)
+	if err != nil {
+		return nil, errPasskey
+	}
+	credential, err := s.web.CreateCredential(o, data, parsed)
+	if err != nil {
+		slog.WarnContext(ctx, "passkey refused", "error", err)
+		return nil, errPasskey
+	}
+	raw, err := json.Marshal(credential)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("passkeys unavailable")
+	}
+	row, err := s.Q.AddPasskey(ctx, sqlc.AddPasskeyParams{UserID: o.user.ID, CredentialID: credential.ID, Name: in.Body.Name, Credential: raw})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errExists
+	}
+	if err != nil {
+		return nil, huma.Error503ServiceUnavailable("passkeys unavailable")
+	}
+	return &PasskeyOut{Body: Passkey{ID: row.ID, Name: in.Body.Name, Created: row.CreatedAt.Time}}, nil
+}
+
+func (s *Service) list(ctx context.Context, _ *auth.SessionOnly) (*PasskeyList, error) {
+	user, err := s.User(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.Q.ListPasskeys(ctx, user.ID)
+	if err != nil {
+		return nil, huma.Error503ServiceUnavailable("passkeys unavailable")
+	}
+	out := &PasskeyList{Body: make([]Passkey, len(rows))}
+	for i, row := range rows {
+		out.Body[i] = Passkey{ID: row.ID, Name: row.Name, Created: row.CreatedAt.Time}
+		if row.UsedAt.Valid {
+			out.Body[i].Used = &row.UsedAt.Time
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) remove(ctx context.Context, in *RemoveInput) (*struct{}, error) {
+	user, err := s.User(ctx)
+	if err != nil {
+		return nil, err
+	}
+	n, err := s.Q.RemovePasskey(ctx, sqlc.RemovePasskeyParams{ID: in.ID, UserID: user.ID})
+	if err != nil {
+		return nil, huma.Error503ServiceUnavailable("passkeys unavailable")
+	}
+	if n == 0 {
+		return nil, errNotFound
+	}
+	return new(struct{}), nil
+}
+
+// loginOptions names nobody: the browser shows the passkeys it has.
+func (s *Service) loginOptions(ctx context.Context, _ *auth.Public) (*Options, error) {
+	if s.web == nil {
+		return nil, errNoDomain
+	}
+	assertion, data, err := s.web.BeginDiscoverableLogin()
+	if err != nil {
+		return nil, huma.Error500InternalServerError("passkeys unavailable")
+	}
+	if err := s.remember(ctx, entering, data); err != nil {
+		return nil, err
+	}
+	out := new(Options)
+	out.Body.PublicKey = assertion.Response
+	return out, nil
+}
+
+func (s *Service) login(ctx context.Context, in *LoginInput) (*auth.AccountOut, error) {
+	if s.web == nil {
+		return nil, errNoDomain
+	}
+	data, ok := s.answered(ctx, entering)
+	if !ok {
+		return nil, errLogin
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(in.Body.Credential)
+	if err != nil {
+		return nil, errLogin
+	}
+	id, err := uuid.FromBytes(parsed.Response.UserHandle)
+	if err != nil {
+		return nil, errLogin
+	}
+	var user sqlc.User
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		// Locked, so two answers cannot both pass with the same counter.
+		row, err := s.Q.WithTx(tx).LockPasskey(ctx, sqlc.LockPasskeyParams{CredentialID: parsed.RawID, UserID: id})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errLogin
+		}
+		if err != nil {
+			return err
+		}
+		o := owner{user: row.User, credentials: make([]webauthn.Credential, 1)}
+		if err := json.Unmarshal(row.Credential, &o.credentials[0]); err != nil {
+			return err
+		}
+		credential, err := s.web.ValidateDiscoverableLogin(func(_, _ []byte) (webauthn.User, error) { return o, nil }, data, parsed)
+		if err != nil {
+			slog.WarnContext(ctx, "passkey refused", "passkey", row.Passkey, "error", err)
+			return errLogin
+		}
+		if credential.Authenticator.CloneWarning {
+			// The counter went back: two devices hold a key that only one should.
+			slog.WarnContext(ctx, "passkey refused: its counter went back", "passkey", row.Passkey)
+			return errLogin
+		}
+		raw, err := json.Marshal(credential)
+		if err != nil {
+			return err
+		}
+		user = row.User
+		return s.Q.WithTx(tx).UsePasskey(ctx, sqlc.UsePasskeyParams{ID: row.Passkey, Credential: raw})
+	})
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return nil, status
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "passkey sign-in failed", "error", err)
+		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
+	}
+	if err := s.Establish(ctx, user.ID, user.CredentialEpoch); err != nil {
+		return nil, err
+	}
+	out := new(auth.AccountOut)
+	out.Body.ID, out.Body.Email, out.Body.Verified = user.ID, user.Email, user.VerifiedAt.Valid
+	return out, nil
+}
+
+func (s *Service) Register(api huma.API) {
+	auth.Post(api, s.Service, "/api/auth/passkeys/options", s.addOptions)
+	auth.Post(api, s.Service, "/api/auth/passkeys", s.add)
+	auth.Get(api, s.Service, "/api/auth/passkeys", s.list)
+	auth.Delete(api, s.Service, "/api/auth/passkeys/{passkey}", s.remove)
+	auth.Post(api, s.Service, "/api/auth/passkey-login/options", s.loginOptions)
+	auth.Post(api, s.Service, "/api/auth/passkey-login", s.login)
+}

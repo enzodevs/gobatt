@@ -1,0 +1,2 @@
+passkeys,err:=passkey.New(accounts,cfg.PublicURL,options.Passkeys);if err!=nil{return err}
+passkeys.Register(api)

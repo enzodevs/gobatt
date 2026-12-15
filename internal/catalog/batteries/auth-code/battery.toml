@@ -1,0 +1,16 @@
+name = "auth-code"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "Passwordless sign-in: a six-digit code and a one-press link in the same mail"
+scaling = "Stateless: pending codes and limits live in Postgres; the mail goes through jobs. Add instances freely; every instance needs the same ACCOUNT_EMAIL_KEY. No password hashing, so sign-ins cost a few queries each."
+license = "MIT"
+requires = ["jobs","mail"]
+conflicts = []
+interacts = ["auth-password"]
+modules = []
+extensions = []
+compose = ""
+env = ["ACCOUNT_EMAIL_KEY"]
+managed_blocks = ["agents", "env", "required"]
+e2e = ["TestCodeSignsIn"]

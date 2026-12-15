@@ -1,0 +1,221 @@
+package blob
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"gocloud.dev/blob"
+)
+
+const (
+	mib = 1 << 20
+	// minPart is above S3's minimum of 5 MiB for every part but the last.
+	minPart  = 8 * mib
+	maxParts = 10000
+	// MaxUpload is the largest object S3 stores.
+	MaxUpload = 5 << 40
+)
+
+// ErrIncomplete means that Complete found other bytes than the upload declared.
+var ErrIncomplete = errors.New("blob: the uploaded parts do not add up to the declared size")
+
+// Uploads lets a browser send a large file straight to the S3 bucket, in
+// parts that can be retried alone. The server only signs: no file byte passes
+// through it. It is nil when BLOB_URL is not an S3 bucket.
+type Uploads struct {
+	client *s3.Client
+	signer *s3.PresignClient
+	bucket string
+	prefix string
+}
+
+// Upload is what the product stores with the key until Complete or Abort.
+type Upload struct {
+	ID       string
+	Size     int64
+	PartSize int64
+	Parts    int
+}
+
+// Part is one request the browser has to make: PUT the bytes from Offset to
+// Offset+Size to URL, with no extra headers.
+type Part struct {
+	Number int       `json:"number"`
+	Offset int64     `json:"offset"`
+	Size   int64     `json:"size"`
+	URL    string    `json:"url"`
+	Until  time.Time `json:"until"`
+}
+
+// NewUploads signs for the bucket New opened, or returns nil when it is not on S3.
+func NewUploads(bucket *blob.Bucket, bucketURL string) (*Uploads, error) {
+	var client *s3.Client
+	if !bucket.As(&client) || client == nil {
+		return nil, nil //nolint:nilnil // a local store has no direct uploads; callers check for nil
+	}
+	u, err := url.Parse(bucketURL)
+	if err != nil || u.Host == "" {
+		return nil, errors.New("direct uploads: BLOB_URL names no bucket")
+	}
+	if u.Query().Has("key") {
+		return nil, nil //nolint:nilnil // gocloud then keeps one object, whatever the key
+	}
+	// A checksum the SDK adds would be one of an empty body, and the browser's
+	// bytes would be refused.
+	signer := s3.NewPresignClient(client, s3.WithPresignClientFromClientOptions(func(o *s3.Options) {
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+	}))
+	return &Uploads{client: client, signer: signer, bucket: u.Host, prefix: u.Query().Get("prefix")}, nil
+}
+
+var plainKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,511}$`)
+
+func (u *Uploads) object(key string) (*string, error) {
+	// gocloud escapes other keys before S3 sees them, so Bucket would not find them.
+	if !plainKey.MatchString(key) || strings.Contains(key, "..") || strings.Contains(key, "//") {
+		return nil, fmt.Errorf("blob: unsupported upload key %q", key)
+	}
+	return aws.String(u.prefix + key), nil
+}
+
+// Begin starts the upload of size bytes to key, which must be new for every
+// attempt: Complete cannot tell an older object of the same size from this one.
+// Check size against the product's own limit first. contentType is the browser's claim, not a fact.
+func (u *Uploads) Begin(ctx context.Context, key, contentType string, size int64) (Upload, error) {
+	object, err := u.object(key)
+	if err != nil {
+		return Upload{}, err
+	}
+	if size < 1 || size > MaxUpload {
+		return Upload{}, fmt.Errorf("blob: unsupported upload size %d", size)
+	}
+	part := max(minPart, (size+maxParts-1)/maxParts)
+	part = (part + mib - 1) / mib * mib
+	out, err := u.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: &u.bucket, Key: object, ContentType: &contentType}, plainChecksums)
+	if err != nil {
+		return Upload{}, fmt.Errorf("blob: begin upload: %w", err)
+	}
+	return Upload{ID: aws.ToString(out.UploadId), Size: size, PartSize: part, Parts: int((size + part - 1) / part)}, nil
+}
+
+// plainChecksums leaves the parts without a checksum algorithm, which the
+// browser would have to compute and some S3-compatible stores refuse.
+func plainChecksums(o *s3.Options) {
+	o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+}
+
+// Sign returns part number (from 1) of up. The URL accepts exactly Size bytes
+// and works until it expires, as often as it is used: sign a few at a time,
+// when the browser is about to send them.
+func (u *Uploads) Sign(ctx context.Context, key string, up Upload, number int, life time.Duration) (Part, error) {
+	object, err := u.object(key)
+	if err != nil {
+		return Part{}, err
+	}
+	if life < time.Second {
+		return Part{}, fmt.Errorf("blob: a part cannot be sent in %s", life)
+	}
+	if number < 1 || number > up.Parts || up.PartSize < 1 {
+		return Part{}, fmt.Errorf("blob: no part %d of %d", number, up.Parts)
+	}
+	p := Part{Number: number, Offset: int64(number-1) * up.PartSize, Until: time.Now().Add(life)}
+	p.Size = min(up.PartSize, up.Size-p.Offset)
+	signed, err := u.signer.PresignUploadPart(ctx, &s3.UploadPartInput{Bucket: &u.bucket, Key: object, UploadId: &up.ID, PartNumber: aws.Int32(int32(number)), ContentLength: &p.Size}, s3.WithPresignExpires(life)) //nolint:gosec // number is at most up.Parts, 10000
+	if err != nil {
+		return Part{}, fmt.Errorf("blob: sign part: %w", err)
+	}
+	p.URL = signed.URL
+	return p, nil
+}
+
+// Sent lists the sizes of the parts the store has, by number: a page that was
+// reloaded sends only the others.
+func (u *Uploads) Sent(ctx context.Context, key string, up Upload) (map[int]int64, error) {
+	object, err := u.object(key)
+	if err != nil {
+		return nil, err
+	}
+	parts, err := u.parts(ctx, object, up)
+	sent := make(map[int]int64, len(parts))
+	for _, p := range parts {
+		sent[int(aws.ToInt32(p.PartNumber))] = aws.ToInt64(p.Size)
+	}
+	return sent, err
+}
+
+// gone reports that the store has no such unfinished upload. Not every
+// operation returns it as types.NoSuchUpload.
+func gone(err error) bool {
+	e, ok := errors.AsType[interface {
+		error
+		ErrorCode() string
+	}](err)
+	return ok && e.ErrorCode() == "NoSuchUpload"
+}
+
+func (u *Uploads) parts(ctx context.Context, object *string, up Upload) ([]types.Part, error) {
+	var parts []types.Part
+	pages := s3.NewListPartsPaginator(u.client, &s3.ListPartsInput{Bucket: &u.bucket, Key: object, UploadId: &up.ID})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("blob: list parts: %w", err)
+		}
+		parts = append(parts, page.Parts...)
+	}
+	return parts, nil
+}
+
+// Complete joins the parts into the object, after checking with the store,
+// not with the browser, that all of them arrived. Repeating it after it
+// succeeded succeeds.
+func (u *Uploads) Complete(ctx context.Context, key string, up Upload) error {
+	object, err := u.object(key)
+	if err != nil {
+		return err
+	}
+	parts, err := u.parts(ctx, object, up)
+	if gone(err) {
+		head, headErr := u.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &u.bucket, Key: object})
+		if headErr == nil && aws.ToInt64(head.ContentLength) == up.Size {
+			return nil // an earlier Complete got this far
+		}
+	}
+	if err != nil {
+		return err
+	}
+	done := make([]types.CompletedPart, len(parts))
+	var size int64
+	for i, p := range parts {
+		done[i] = types.CompletedPart{ETag: p.ETag, PartNumber: p.PartNumber}
+		size += aws.ToInt64(p.Size)
+	}
+	if len(parts) != up.Parts || size != up.Size {
+		return ErrIncomplete
+	}
+	if _, err := u.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{Bucket: &u.bucket, Key: object, UploadId: &up.ID, MultipartUpload: &types.CompletedMultipartUpload{Parts: done}}); err != nil {
+		return fmt.Errorf("blob: complete upload: %w", err)
+	}
+	return nil
+}
+
+// Abort drops an unfinished upload and the parts already paid for.
+func (u *Uploads) Abort(ctx context.Context, key string, up Upload) error {
+	object, err := u.object(key)
+	if err != nil {
+		return err
+	}
+	_, err = u.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: &u.bucket, Key: object, UploadId: &up.ID})
+	if err != nil && !gone(err) {
+		return fmt.Errorf("blob: abort upload: %w", err)
+	}
+	return nil
+}

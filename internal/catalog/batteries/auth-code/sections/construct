@@ -1,0 +1,5 @@
+codeKey,err:=logincode.Key();if err!=nil{return err}
+codes,err:=logincode.New(accounts,jobService,codeKey,options.LoginCodeLimits);if err!=nil{return err}
+codes.Register(api)
+if err:=jobs.Register(jobService,logincode.MailJob,codes.Deliver(mailer,cfg.PublicURL,options.LoginCodeMail));err!=nil{return err}
+if err:=jobs.Schedule(jobService,"forget_login_codes","1h",codes.Forget);err!=nil{return err}

@@ -1,1 +1,2 @@
 internal/platform/blob TestLocalBucket
+internal/platform/blob TestDirectUpload

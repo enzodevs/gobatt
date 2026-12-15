@@ -1,0 +1,398 @@
+package logincode_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/jobs"
+	"example.com/stack/internal/logincode"
+	"example.com/stack/internal/platform/httpx"
+	"example.com/stack/internal/platform/mail"
+	"example.com/stack/internal/testdb"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var pool *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { pool = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+// world serves the battery through the production chain. Mails are kept as the
+// renderer saw them.
+type world struct {
+	accounts *auth.Service
+	codes    *logincode.Service
+	handler  http.Handler
+	deliver  func(context.Context, logincode.MailArgs) error
+	mails    []logincode.Mail
+}
+
+func newWorld(t *testing.T, limits logincode.Limits) *world {
+	t.Helper()
+	accounts := auth.New(pool, false)
+	t.Cleanup(accounts.Close)
+	queue, err := jobs.New(context.WithoutCancel(t.Context()), pool, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes, err := logincode.New(accounts, queue, bytes.Repeat([]byte{7}, 32), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailer, err := mail.New(mail.Config{Profile: "local", MailDir: t.TempDir() + "/mail", From: "noreply@example.test"}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &world{accounts: accounts, codes: codes}
+	w.deliver = codes.Deliver(mailer, "https://app.example.test", func(_ context.Context, m logincode.Mail) (subject, body string) {
+		w.mails = append(w.mails, m)
+		return "code", m.Code
+	})
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("test", "1"))
+	accounts.Register(api)
+	codes.Register(api)
+	w.handler = accounts.Handler(mux, nil, slog.New(slog.DiscardHandler))
+	return w
+}
+
+type answer struct {
+	status int
+	body   string
+	cookie *http.Cookie
+}
+
+func (w *world) post(t *testing.T, client, path string, body any, cookie *http.Cookie) answer {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	method := http.MethodPost
+	if body == nil {
+		method = http.MethodGet
+	}
+	r := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(raw))
+	r.RemoteAddr = client + ":1"
+	r.Header.Set("Content-Type", "application/json")
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	w.handler.ServeHTTP(rec, r)
+	out := answer{status: rec.Code, cookie: cookie}
+	data, err := io.ReadAll(rec.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.body = string(data)
+	for _, c := range rec.Result().Cookies() {
+		out.cookie = c
+	}
+	return out
+}
+
+// ask requests a code and returns the request with the mail it caused, if any.
+func (w *world) ask(t *testing.T, client, email string) (uuid.UUID, *logincode.Mail) {
+	t.Helper()
+	res := w.post(t, client, "/api/auth/code/request", map[string]string{"email": email}, nil)
+	var out struct {
+		Request uuid.UUID `json:"request"`
+	}
+	if err := json.Unmarshal([]byte(res.body), &out); err != nil || res.status != http.StatusOK {
+		t.Fatal(res.status, res.body, err)
+	}
+	before := len(w.mails)
+	if err := w.deliver(t.Context(), logincode.MailArgs{Request: out.Request}); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.mails) == before {
+		return out.Request, nil
+	}
+	return out.Request, &w.mails[before]
+}
+
+func typed(request uuid.UUID, code string) map[string]string {
+	return map[string]string{"request": request.String(), "code": code}
+}
+
+func token(t *testing.T, m *logincode.Mail) map[string]string {
+	t.Helper()
+	path, secret, ok := strings.Cut(m.Link, "#")
+	if !ok || path != "https://app.example.test/account/code" {
+		t.Fatal("link", m.Link)
+	}
+	return map[string]string{"token": secret}
+}
+
+// other is a valid code that is not the mailed one.
+func other(code string) string {
+	if code == "000000" {
+		return "000001"
+	}
+	return "000000"
+}
+
+func TestCodeSignsIn(t *testing.T) {
+	w := newWorld(t, logincode.Limits{})
+	provisioned := 0
+	w.accounts.Provision = func(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+		provisioned++
+		return auth.PersonalWorkspace(ctx, tx, user)
+	}
+	request, m := w.ask(t, "192.0.2.1", " Ana@Example.test ")
+	if m == nil {
+		t.Fatal("no mail for a new address")
+	}
+	if res := w.post(t, "192.0.2.1", "/api/auth/code/login", typed(request, other(m.Code)), nil); res.status != http.StatusUnauthorized || !strings.Contains(res.body, "auth.invalid_code") {
+		t.Fatal("wrong code", res)
+	}
+	// A retried job mails the same code.
+	if err := w.deliver(t.Context(), logincode.MailArgs{Request: request}); err != nil || w.mails[len(w.mails)-1] != *m {
+		t.Fatal("a retry changed the code", err)
+	}
+	in := w.post(t, "192.0.2.1", "/api/auth/code/login", typed(request, m.Code), nil)
+	if in.status != http.StatusOK || !strings.Contains(in.body, `"email":"ana@example.test"`) || !strings.Contains(in.body, `"verified":true`) {
+		t.Fatal("sign-in", in)
+	}
+	if me := w.post(t, "192.0.2.1", "/api/auth/me", nil, in.cookie); me.status != http.StatusOK {
+		t.Fatal("no session", me)
+	}
+	for path, body := range map[string]map[string]string{"/api/auth/code/login": typed(request, m.Code), "/api/auth/code/link": token(t, m)} {
+		if res := w.post(t, "192.0.2.1", path, body, nil); res.status != http.StatusUnauthorized {
+			t.Fatal("spent request accepted", path, res)
+		}
+	}
+	// The link works from another browser, and reaches the same account.
+	_, m = w.ask(t, "192.0.2.1", "ana@example.test")
+	if m == nil {
+		t.Fatal("no mail for a known address")
+	}
+	again := w.post(t, "192.0.2.9", "/api/auth/code/link", token(t, m), nil)
+	if again.status != http.StatusOK || again.body != in.body || provisioned != 1 {
+		t.Fatal("link", again, "provisions", provisioned)
+	}
+	// Signing in again does not end the first session.
+	if me := w.post(t, "192.0.2.1", "/api/auth/me", nil, in.cookie); me.status != http.StatusOK {
+		t.Fatal("the first session ended", me)
+	}
+}
+
+func TestForgedAndExpiredLinks(t *testing.T) {
+	w := newWorld(t, logincode.Limits{})
+	request, m := w.ask(t, "192.0.2.2", "forged@example.test")
+	if m == nil {
+		t.Fatal("no mail")
+	}
+	good := token(t, m)["token"]
+	for _, bad := range []string{"", "x", request.String(), request.String() + ".", request.String() + "." + strings.Repeat("0", 64), uuid.NewString() + good[36:], good + "0"} {
+		if res := w.post(t, "192.0.2.2", "/api/auth/code/link", map[string]string{"token": bad}, nil); res.status != http.StatusUnauthorized {
+			t.Fatal("forged link", bad, res)
+		}
+	}
+	if _, err := pool.Exec(t.Context(), "UPDATE login_codes SET expires_at=now()-interval '1 second' WHERE id=$1", request); err != nil {
+		t.Fatal(err)
+	}
+	if res := w.post(t, "192.0.2.2", "/api/auth/code/link", token(t, m), nil); res.status != http.StatusUnauthorized {
+		t.Fatal("expired link", res)
+	}
+	if res := w.post(t, "192.0.2.2", "/api/auth/code/login", typed(request, m.Code), nil); res.status != http.StatusUnauthorized {
+		t.Fatal("expired code", res)
+	}
+	if err := w.codes.Forget(t.Context(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM login_codes WHERE id=$1", request).Scan(&left); err != nil || left != 0 {
+		t.Fatal("expired request kept", left, err)
+	}
+}
+
+func TestGuessesRunOut(t *testing.T) {
+	w := newWorld(t, logincode.Limits{Wrong: 8})
+	const email = "guessed@example.test"
+	request, m := w.ask(t, "192.0.2.3", email)
+	if m == nil {
+		t.Fatal("no mail")
+	}
+	// Guesses sent together count one by one.
+	var sent sync.WaitGroup
+	for range 12 {
+		sent.Go(func() { w.post(t, "192.0.2.3", "/api/auth/code/login", typed(request, other(m.Code)), nil) })
+	}
+	sent.Wait()
+	if res := w.post(t, "192.0.2.3", "/api/auth/code/login", typed(request, m.Code), nil); res.status != http.StatusUnauthorized {
+		t.Fatal("a guessed-out request accepted its code", res)
+	}
+	// Asking again does not buy more than the address's daily share: 5 + 3.
+	request, m = w.ask(t, "192.0.2.4", email)
+	if m == nil {
+		t.Fatal("no second mail")
+	}
+	for range 3 {
+		w.post(t, "192.0.2.4", "/api/auth/code/login", typed(request, other(m.Code)), nil)
+	}
+	if res := w.post(t, "192.0.2.4", "/api/auth/code/login", typed(request, m.Code), nil); res.status != http.StatusTooManyRequests || !strings.Contains(res.body, "auth.code_use_link") {
+		t.Fatal("the daily share of guesses was exceeded", res)
+	}
+	if res := w.post(t, "192.0.2.4", "/api/auth/code/link", token(t, m), nil); res.status != http.StatusOK {
+		t.Fatal("guesses locked the owner out of the link", res)
+	}
+}
+
+func TestRequestsDoNotRevealAccounts(t *testing.T) {
+	w := newWorld(t, logincode.Limits{Repeats: 2})
+	_, m := w.ask(t, "192.0.2.5", "known@example.test")
+	if m == nil {
+		t.Fatal("no mail")
+	}
+	if res := w.post(t, "192.0.2.5", "/api/auth/code/link", token(t, m), nil); res.status != http.StatusOK {
+		t.Fatal(res)
+	}
+	_, late := w.ask(t, "192.0.2.5", "late@example.test")
+	w.accounts.RegistrationClosed = true
+	// ask fails unless both are answered alike; only the mailbox differs.
+	if _, m := w.ask(t, "192.0.2.5", "known@example.test"); m == nil {
+		t.Fatal("closed registration stopped a known account")
+	}
+	if _, m := w.ask(t, "192.0.2.5", "stranger@example.test"); m != nil {
+		t.Fatal("closed registration mailed a stranger")
+	}
+	if res := w.post(t, "192.0.2.5", "/api/auth/code/link", token(t, late), nil); res.status != http.StatusForbidden {
+		t.Fatal("closed registration opened an account", res)
+	}
+	for _, email := range []string{"known@example.test", "stranger@example.test"} {
+		if email == "stranger@example.test" {
+			w.ask(t, "192.0.2.5", email)
+		}
+		if res := w.post(t, "192.0.2.5", "/api/auth/code/request", map[string]string{"email": email}, nil); res.status != http.StatusTooManyRequests {
+			t.Fatal("requests are not limited", email, res)
+		}
+	}
+	if _, m := w.ask(t, "192.0.2.6", "known@example.test"); m == nil {
+		t.Fatal("a stranger used up the owner's requests")
+	}
+}
+
+func TestFirstProofDropsWhatAStrangerSet(t *testing.T) {
+	w := newWorld(t, logincode.Limits{})
+	user, err := sqlc.New(pool).CreateUser(t.Context(), "taken@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := w.accounts.Sessions.Load(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.accounts.Establish(ctx, user.ID, user.CredentialEpoch); err != nil {
+		t.Fatal(err)
+	}
+	var dropped []uuid.UUID
+	fail := true
+	w.accounts.OnReclaim(func(_ context.Context, _ pgx.Tx, id uuid.UUID) error {
+		if fail {
+			return errors.New("not dropped")
+		}
+		dropped = append(dropped, id)
+		return nil
+	})
+	for i := range 3 {
+		_, m := w.ask(t, "192.0.2.7", user.Email)
+		if m == nil {
+			t.Fatal("no mail")
+		}
+		res := w.post(t, "192.0.2.7", "/api/auth/code/link", token(t, m), nil)
+		if fail {
+			// Nobody enters an account that still holds the stranger's credentials.
+			if res.status != http.StatusServiceUnavailable {
+				t.Fatal(res)
+			}
+			if _, err := w.accounts.User(ctx); err != nil {
+				t.Fatal("a refused sign-in changed the account", err)
+			}
+			fail = false
+			continue
+		}
+		if res.status != http.StatusOK || len(dropped) != 1 || dropped[0] != user.ID {
+			t.Fatal(i, res, dropped)
+		}
+		if _, err := w.accounts.User(ctx); err == nil {
+			t.Fatal("the stranger's session survived")
+		}
+	}
+}
+
+func TestDefaultMailAndOrigin(t *testing.T) {
+	w := newWorld(t, logincode.Limits{})
+	dir := t.TempDir() + "/mail"
+	mailer, err := mail.New(mail.Config{Profile: "local", MailDir: dir, From: "noreply@example.test"}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, m := w.ask(t, "192.0.2.8", "words@example.test")
+	if m == nil {
+		t.Fatal("no mail")
+	}
+	if err := w.codes.Deliver(mailer, "https://app.example.test", nil)(t.Context(), logincode.MailArgs{Request: request, Origin: "https://school.example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+	data, err := os.ReadFile(dir + "/" + files[0].Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"To: words@example.test", m.Code, "https://school.example.test/account/code#" + request.String() + ".", "10 minutes"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("mail lacks %q: %s", want, data)
+		}
+	}
+	var origin string
+	host := w.codes.Deliver(mailer, "https://app.example.test", func(ctx context.Context, _ logincode.Mail) (subject, body string) {
+		origin = httpx.Origin(ctx)
+		return "s", "b"
+	})
+	if err := host(t.Context(), logincode.MailArgs{Request: request, Origin: "https://school.example.test"}); err != nil || origin != "https://school.example.test" {
+		t.Fatal(origin, err)
+	}
+}
+
+func TestConfiguration(t *testing.T) {
+	for raw, ok := range map[string]bool{"": false, "zz": false, "abcd": false, strings.Repeat("ab", 32): true} {
+		t.Setenv("ACCOUNT_EMAIL_KEY", raw)
+		if _, err := logincode.Key(); (err == nil) != ok {
+			t.Error(raw, err)
+		}
+	}
+	for _, l := range []logincode.Limits{{Wrong: -1}, {PerNetwork: -1}, {Life: time.Second}, {Life: 2 * time.Hour}} {
+		if new(logincode.Service).SetLimits(l) == nil {
+			t.Error("accepted", l)
+		}
+	}
+}

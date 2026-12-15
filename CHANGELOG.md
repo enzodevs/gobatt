@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0
+
+Sign-in without passwords, and large uploads straight from the browser. Nothing breaking. Existing projects get a migration only with a battery they add.
+
+Batteries
+- New `auth-code`: one mail carries a six-digit code and a link, either signs in once. The first sign-in opens the account. Guesses are limited per request and per address, and using them up never disables the link. With `web`, the form and the link's page come along.
+- New `auth-passkey`: passkeys through go-webauthn, added by a signed-in account with a confirmed address. Choose `options.Passkeys.Domain` before the first one exists: changing it makes them useless. With `web`, the browser steps come along.
+- `blobs`: `r.Uploads` signs uploads in parts that go from the browser to an S3 bucket, checks with the bucket that all bytes arrived, and can resume. Recipe `direct-upload`. It is nil for a local folder.
+- `auth-password`: when another battery proves an address that was never confirmed, the password typed at registration stops working, because a stranger may have chosen it. Its owner sets a new one with a reset. A reset also removes the account's passkeys.
+
+Core
+- `auth.Service.ProveEmail` records that the person signing in reads the account's mail; the first time, it ends the account's sessions and API tokens. `OnReclaim` lets a battery drop its own credentials then, and on a password reset.
+- Lockset 2026.12.20 adds `go-webauthn` v0.18.2 and makes the AWS SDK that `blobs` already brought in a direct dependency.
+
 ## 0.5.2
 
 Fixes from a load test of one product on a small server. Nothing breaking. No migration.

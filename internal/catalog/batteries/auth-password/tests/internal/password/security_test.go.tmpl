@@ -398,6 +398,51 @@ func TestOnlyTheMailboxChoosesThePassword(t *testing.T) {
 	confirm(link, strangers, http.StatusBadRequest, "auth.invalid_link")
 }
 
+// Whoever got in may have added other credentials: a reset drops them, and
+// confirming the address with the password already there does not.
+func TestResetReclaimsTheAccount(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	var reclaimed []uuid.UUID
+	w.accounts.OnReclaim(func(_ context.Context, _ pgx.Tx, user uuid.UUID) error {
+		reclaimed = append(reclaimed, user)
+		return nil
+	})
+	u := w.account(t, "reclaims@example.test", false)
+	for purpose, want := range map[string]int{"verify": 0, "reset": 1} {
+		reclaimed = nil
+		if rec := w.post(t, "198.51.100.52", "/api/auth/"+purpose, `{"token":"`+w.grant(t, u, purpose)+`","password":"the owner's password"}`); rec.Code != http.StatusNoContent {
+			t.Fatal(purpose, rec.Code, rec.Body)
+		}
+		if len(reclaimed) != want {
+			t.Error(purpose, reclaimed)
+		}
+	}
+	if got := w.login(t, "198.51.100.52", u.Email, "the owner's password"); got != http.StatusOK {
+		t.Fatal(got)
+	}
+}
+
+// Another battery proved the address, which dropped the password. Registering
+// again tells the owner to reset it: a confirmation would have nothing to confirm.
+func TestRegisteringAProvedAccountWithoutPassword(t *testing.T) {
+	password.CountHashes(t)
+	w := newWorld(t)
+	u := w.account(t, "proved@example.test", false)
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error { return w.accounts.ProveEmail(t.Context(), tx, u.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.login(t, "198.51.100.53", u.Email, secret); got != http.StatusUnauthorized {
+		t.Fatal("the password typed before the proof still works", got)
+	}
+	if rec := w.post(t, "198.51.100.53", "/api/auth/register", `{"email":"`+u.Email+`","password":"another-password"}`); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if mails := w.queued(t); len(mails) != 1 || mails[0].Purpose != "registered" {
+		t.Fatal(mails)
+	}
+}
+
 // A password typed with the link of an account that has one changes nothing.
 func TestConfirmationKeepsThePassword(t *testing.T) {
 	password.CountHashes(t)

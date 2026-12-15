@@ -1,0 +1,6 @@
+{
+  "path": "internal/logincode/service.go",
+  "old": "[]byte(s.code(in.Body.Request))) != 1",
+  "new": "[]byte(s.code(in.Body.Request))) > 1",
+  "test": "TestCodeSignsIn"
+}

@@ -1,0 +1,4 @@
+internal/logincode TestCodeSignsIn
+internal/logincode TestFirstProofDropsWhatAStrangerSet
+internal/logincode TestGuessesRunOut
+internal/logincode TestRequestsDoNotRevealAccounts

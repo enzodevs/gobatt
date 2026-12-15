@@ -17,7 +17,7 @@ UPDATE users SET credential_epoch=credential_epoch+1 WHERE id=$1;
 -- name: RegisterUser :one
 INSERT INTO users(email) VALUES(lower(sqlc.arg(email))) ON CONFLICT(email) DO NOTHING RETURNING *;
 -- name: LockAccount :one
-SELECT u.id,u.credential_epoch,COALESCE(p.pending,false)::boolean AS pending FROM users u LEFT JOIN password_credentials p ON p.user_id=u.id WHERE u.email=lower(sqlc.arg(email)) FOR UPDATE OF u;
+SELECT u.id,u.credential_epoch,(COALESCE(p.pending,false) AND u.verified_at IS NULL)::boolean AS pending FROM users u LEFT JOIN password_credentials p ON p.user_id=u.id WHERE u.email=lower(sqlc.arg(email)) FOR UPDATE OF u;
 -- name: SetPending :exec
 UPDATE password_credentials SET pending=$2 WHERE user_id=$1;
 -- name: AwaitsPassword :one

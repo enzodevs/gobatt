@@ -45,6 +45,7 @@ type Service struct {
 	Proxies   httpx.Proxies
 	// ContentPolicy replaces the default Content-Security-Policy.
 	ContentPolicy httpx.ContentPolicy
+	reclaim  []ProvisionFunc
 	unlimited map[string]bool
 	scopes    []string
 	stop   func()
@@ -155,6 +156,35 @@ func (s *Service) Establish(ctx context.Context, id uuid.UUID, epoch int64) erro
 	s.Sessions.Put(ctx, "uid", id.String())
 	s.Sessions.Put(ctx, "epoch", epoch)
 	return nil
+}
+
+// OnReclaim registers, while the server is built, what must stop working when
+// the owner of an address takes its account. See Reclaim.
+func (s *Service) OnReclaim(drop ProvisionFunc) { s.reclaim = append(s.reclaim, drop) }
+
+// Reclaim drops, in the caller's transaction, every credential that someone
+// else may have added to the account: batteries register theirs with OnReclaim.
+// It runs on the first proof of the address and on a password reset. Sessions
+// and API tokens end with the credential epoch, which the caller raises.
+func (s *Service) Reclaim(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+	for _, drop := range s.reclaim {
+		if err := drop(ctx, tx, user); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ProveEmail records, in the caller's transaction, that whoever is signing in
+// reads the account's mail. Anyone can create an account with an address that
+// is not theirs, so the first proof ends every session and API token and
+// reclaims the account. Read the user again before Establish.
+func (s *Service) ProveEmail(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+	first, err := s.Q.WithTx(tx).ProveUser(ctx, user)
+	if err != nil || first == 0 {
+		return err
+	}
+	return s.Reclaim(ctx, tx, user)
 }
 
 func (s *Service) revoke(ctx context.Context) error {

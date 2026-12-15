@@ -1,0 +1,4 @@
+internal/passkey TestPasskeySignsIn
+internal/passkey TestPasskeyRefusals
+internal/passkey TestReclaimedAccountLosesItsPasskeys
+internal/passkey TestUnverifiedAccountGetsNoPasskey

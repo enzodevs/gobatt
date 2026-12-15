@@ -1,1 +1,2 @@
 bucket,err:=blob.New(ctx);if err!=nil{return err};defer func(){err=errors.Join(err,bucket.Close())}()
+uploads,err:=blob.NewUploads(bucket,blob.URL());if err!=nil{return err}

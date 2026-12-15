@@ -1,0 +1,232 @@
+// Package logincode signs people in with a code or a link sent to their
+// address. There is no separate registration: the first sign-in opens the account.
+package logincode
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/jobs"
+	"example.com/stack/internal/platform/httpx"
+	"example.com/stack/internal/platform/ids"
+	"example.com/stack/internal/platform/problem"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+var (
+	errCode    = problem.Define(http.StatusUnauthorized, "auth.invalid_code", "invalid or expired code")
+	errLink    = problem.Define(http.StatusUnauthorized, "auth.invalid_login_link", "invalid or expired link")
+	errUseLink = problem.Define(http.StatusTooManyRequests, "auth.code_use_link", "too many wrong codes for this address, open the link in the mail")
+	errTooMany = problem.Define(http.StatusTooManyRequests, "auth.too_many_codes", "too many codes requested, try again later")
+	errClosed  = problem.Define(http.StatusForbidden, "auth.code_registration_closed", "registration is closed")
+)
+
+type Service struct {
+	*auth.Service
+	Jobs *jobs.Service
+	// Key derives codes and links; it stays outside the database and job arguments.
+	Key    []byte
+	limits Limits
+}
+
+// Key loads the secret shared by every instance.
+func Key() ([]byte, error) {
+	key, err := hex.DecodeString(os.Getenv("ACCOUNT_EMAIL_KEY"))
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("ACCOUNT_EMAIL_KEY requires 32 hex-encoded random bytes")
+	}
+	return key, nil
+}
+
+func New(accounts *auth.Service, queue *jobs.Service, key []byte, limits Limits) (*Service, error) {
+	if accounts == nil || queue == nil || len(key) != 32 {
+		return nil, errors.New("sign-in codes require accounts, jobs and a 32-byte key")
+	}
+	s := &Service{Service: accounts, Jobs: queue, Key: key}
+	if err := s.SetLimits(limits); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+type (
+	CodeRequest struct {
+		auth.Public
+		Body struct {
+			Email string `json:"email" format:"email" maxLength:"254"`
+		}
+	}
+	CodeRequested struct {
+		Body struct {
+			Request uuid.UUID `json:"request" doc:"Send it back with the code."`
+		}
+	}
+	CodeInput struct {
+		auth.Public
+		Body struct {
+			Request uuid.UUID `json:"request"`
+			Code    string    `json:"code" pattern:"^[0-9]{6}$"`
+		}
+	}
+	LinkInput struct {
+		auth.Public
+		Body struct {
+			Token string `json:"token" maxLength:"128"`
+		}
+	}
+)
+
+type limit struct {
+	key  string
+	hits int
+	per  time.Duration
+}
+
+// request answers the same for every address: only the mailbox learns more.
+func (s *Service) request(ctx context.Context, in *CodeRequest) (*CodeRequested, error) {
+	email, client := strings.ToLower(strings.TrimSpace(in.Body.Email)), httpx.Client(ctx)
+	// Per caller, so nobody fills the queue; per caller and address, so a
+	// stranger cannot use up the owner's requests alone; and per address, so
+	// nobody's mailbox is flooded.
+	limits := []limit{{"code:" + email + " " + client, s.limits.Repeats, time.Hour}, {"code:" + email, s.limits.PerAddress, s.limits.Life}}
+	if client != "" {
+		limits = append([]limit{{"code-client:" + client, s.limits.PerNetwork, time.Hour}}, limits...)
+	}
+	for _, l := range limits {
+		if ok, err := s.Limits.Allow(ctx, l.key, l.hits, l.per); err != nil {
+			return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
+		} else if !ok {
+			return nil, errTooMany
+		}
+	}
+	id, err := ids.New()
+	if err != nil {
+		return nil, huma.Error500InternalServerError("sign-in unavailable")
+	}
+	if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		expires := pgtype.Timestamptz{Time: time.Now().Add(s.limits.Life), Valid: true}
+		if err := s.Q.WithTx(tx).RequestLoginCode(ctx, sqlc.RequestLoginCodeParams{ID: id, Email: email, ExpiresAt: expires}); err != nil {
+			return err
+		}
+		return jobs.EnqueueTx(s.Jobs, tx, MailJob, MailArgs{Request: id, Origin: httpx.Origin(ctx)}, "login-code:"+id.String())
+	}); err != nil {
+		slog.ErrorContext(ctx, "sign-in code not requested", "error", err)
+		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
+	}
+	out := new(CodeRequested)
+	out.Body.Request = id
+	return out, nil
+}
+
+func (s *Service) withCode(ctx context.Context, in *CodeInput) (*auth.AccountOut, error) {
+	// Counted before comparing, so parallel guesses cannot share one attempt.
+	email, err := s.Q.TryLoginCode(ctx, sqlc.TryLoginCodeParams{ID: in.Body.Request, Allowed: attempts})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errCode
+	}
+	if err != nil {
+		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
+	}
+	wrong := "code-wrong:" + email
+	if ok, err := s.Limits.Allow(ctx, wrong, s.limits.Wrong, 24*time.Hour); err != nil {
+		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
+	} else if !ok {
+		return nil, errUseLink
+	}
+	if subtle.ConstantTimeCompare([]byte(in.Body.Code), []byte(s.code(in.Body.Request))) != 1 {
+		return nil, errCode
+	}
+	if err := s.Limits.Return(ctx, 24*time.Hour, wrong); err != nil {
+		slog.ErrorContext(ctx, "sign-in attempt not taken back", "error", err)
+	}
+	return s.enter(ctx, in.Body.Request, errCode)
+}
+
+func (s *Service) withLink(ctx context.Context, in *LinkInput) (*auth.AccountOut, error) {
+	id, ok := s.opened(in.Body.Token)
+	if !ok {
+		return nil, errLink
+	}
+	return s.enter(ctx, id, errLink)
+}
+
+// enter spends a proved request and signs its address in, opening the account
+// on the first visit. refused answers a request that was spent or expired.
+func (s *Service) enter(ctx context.Context, id uuid.UUID, refused *problem.ErrorModel) (*auth.AccountOut, error) {
+	var user sqlc.User
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := s.Q.WithTx(tx)
+		email, err := q.SpendLoginCode(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return refused
+		}
+		if err != nil {
+			return err
+		}
+		// The other mails to this address were asked for before this sign-in.
+		if err := q.DropLoginCodes(ctx, email); err != nil {
+			return err
+		}
+		account, err := q.LoginCodeUser(ctx, email)
+		if errors.Is(err, pgx.ErrNoRows) {
+			account, err = s.open(ctx, tx, email)
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.ProveEmail(ctx, tx, account.ID); err != nil {
+			return err
+		}
+		user, err = q.GetUser(ctx, account.ID)
+		return err
+	})
+	if status, ok := errors.AsType[huma.StatusError](err); ok {
+		return nil, status
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "sign-in failed", "error", err)
+		return nil, huma.Error503ServiceUnavailable("sign-in unavailable")
+	}
+	if err := s.Establish(ctx, user.ID, user.CredentialEpoch); err != nil {
+		return nil, err
+	}
+	out := new(auth.AccountOut)
+	out.Body.ID, out.Body.Email, out.Body.Verified = user.ID, user.Email, user.VerifiedAt.Valid
+	return out, nil
+}
+
+func (s *Service) open(ctx context.Context, tx pgx.Tx, email string) (sqlc.User, error) {
+	if s.RegistrationClosed {
+		return sqlc.User{}, errClosed
+	}
+	q := s.Q.WithTx(tx)
+	user, err := q.OpenLoginCodeAccount(ctx, email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return q.LoginCodeUser(ctx, email) // registered at the same moment
+	}
+	if err != nil {
+		return sqlc.User{}, err
+	}
+	return user, s.Provision(ctx, tx, user.ID)
+}
+
+// Forget is the job that deletes expired requests.
+func (s *Service) Forget(ctx context.Context, _ time.Time) error { return s.Q.ForgetLoginCodes(ctx) }
+
+func (s *Service) Register(api huma.API) {
+	auth.Post(api, s.Service, "/api/auth/code/request", s.request)
+	auth.Post(api, s.Service, "/api/auth/code/login", s.withCode)
+	auth.Post(api, s.Service, "/api/auth/code/link", s.withLink)
+}

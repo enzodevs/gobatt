@@ -1,0 +1,98 @@
+package logincode
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"example.com/stack/internal/platform/httpx"
+	"example.com/stack/internal/platform/mail"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// MailJob is the jobs name of sign-in mail delivery.
+const MailJob = "login_code_mail"
+
+// MailArgs names a request. It holds no secret: jobs keep their arguments.
+type MailArgs struct {
+	Request uuid.UUID `json:"request"`
+	// Origin is the verified host the request came through; empty means PUBLIC_URL.
+	Origin string `json:"origin,omitempty"`
+}
+
+// Mail is what a sign-in mail has to say. Code may be left out, Link may not:
+// after too many wrong codes only the link signs in.
+type Mail struct {
+	Code string
+	Link string
+	// Life is how long both work after the request.
+	Life time.Duration
+}
+
+// Renderer writes the plain-text mail. httpx.Origin(ctx) is the verified host
+// it was asked from, or "" for PUBLIC_URL.
+type Renderer func(ctx context.Context, m Mail) (subject, body string)
+
+func render(_ context.Context, m Mail) (subject, body string) {
+	return "Your sign-in code: " + m.Code, fmt.Sprintf("Your code is %s\n\nOr open this link and press the button:\n%s\n\nBoth work once, for %d minutes. If you did not ask to sign in, ignore this message and tell nobody the code.", m.Code, m.Link, int(m.Life.Minutes()))
+}
+
+func (s *Service) mac(purpose string, id uuid.UUID) []byte {
+	m := hmac.New(sha256.New, s.Key)
+	m.Write([]byte(purpose + "/" + id.String()))
+	return m.Sum(nil)
+}
+
+// code is the six digits of a request. A retried mail carries the same ones.
+func (s *Service) code(id uuid.UUID) string {
+	return fmt.Sprintf("%06d", binary.BigEndian.Uint64(s.mac("login-code", id))%1_000_000)
+}
+
+// token is the secret of a request's link.
+func (s *Service) token(id uuid.UUID) string {
+	return id.String() + "." + hex.EncodeToString(s.mac("login-link", id))
+}
+
+// opened returns the request a link token was made for.
+func (s *Service) opened(token string) (uuid.UUID, bool) {
+	raw, _, _ := strings.Cut(token, ".")
+	id, err := uuid.Parse(raw)
+	return id, err == nil && len(s.Key) == 32 && hmac.Equal([]byte(token), []byte(s.token(id)))
+}
+
+// Deliver is the job that mails a request's code and link.
+func (s *Service) Deliver(mailer *mail.Mailer, publicURL string, words Renderer) func(context.Context, MailArgs) error {
+	if words == nil {
+		words = render
+	}
+	return func(ctx context.Context, a MailArgs) error {
+		email, err := s.Q.PendingLoginCode(ctx, a.Request)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // used or expired meanwhile
+		}
+		if err != nil {
+			return fmt.Errorf("sign-in mail: %w", err)
+		}
+		if s.RegistrationClosed {
+			if _, err := s.Q.LoginCodeUser(ctx, email); errors.Is(err, pgx.ErrNoRows) {
+				return nil // decided here, so the answer to the request tells nobody
+			} else if err != nil {
+				return fmt.Errorf("sign-in mail: %w", err)
+			}
+		}
+		origin := a.Origin
+		if origin == "" {
+			origin = publicURL
+		}
+		// In the fragment, which browsers send to no server and no log.
+		subject, body := words(httpx.WithOrigin(ctx, a.Origin), Mail{Code: s.code(a.Request), Link: origin + "/account/code#" + s.token(a.Request), Life: s.limits.Life})
+		return mailer.Send(ctx, email, subject, body)
+	}
+}

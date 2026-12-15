@@ -1,0 +1,390 @@
+package passkey_test
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"example.com/stack/internal/auth"
+	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/passkey"
+	"example.com/stack/internal/testdb"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const origin = "https://app.example.test"
+
+var pool *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	code, err := testdb.Run(func(p *pgxpool.Pool) int { pool = p; return m.Run() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+// device is a software authenticator holding one ES256 passkey.
+type device struct {
+	key     *ecdsa.PrivateKey
+	id      []byte
+	handle  []byte
+	counter uint32
+	domain  string
+	origin  string
+	flags   byte // user present, user verified
+}
+
+func newDevice(t *testing.T) *device {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &device{key: key, id: []byte(rand.Text()), domain: "app.example.test", origin: origin, flags: 0x05, counter: 1}
+}
+
+func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+
+func (d *device) data(flags byte) []byte {
+	sum := sha256.Sum256([]byte(d.domain))
+	return binary.BigEndian.AppendUint32(append(sum[:], flags), d.counter)
+}
+
+func (d *device) client(t *testing.T, kind, challenge string) []byte {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"type": kind, "challenge": challenge, "origin": d.origin, "crossOrigin": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// create answers navigator.credentials.create with a "none" attestation.
+func (d *device) create(t *testing.T, challenge string) any {
+	t.Helper()
+	point, err := d.key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cose := append([]byte{0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20}, point[1:33]...)
+	cose = append(append(cose, 0x22, 0x58, 0x20), point[33:]...)
+	auth := append(d.data(d.flags|0x40), make([]byte, 16)...)
+	auth = append(binary.BigEndian.AppendUint16(auth, uint16(len(d.id))), d.id...)
+	auth = append(auth, cose...)
+	object := []byte("\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58")
+	object = append(append(object, byte(len(auth))), auth...)
+	return map[string]any{"id": b64(d.id), "rawId": b64(d.id), "type": "public-key", "response": map[string]string{
+		"clientDataJSON": b64(d.client(t, "webauthn.create", challenge)), "attestationObject": b64(object),
+	}}
+}
+
+// get answers navigator.credentials.get.
+func (d *device) get(t *testing.T, challenge string) any {
+	t.Helper()
+	data, client := d.data(d.flags), d.client(t, "webauthn.get", challenge)
+	digest := sha256.Sum256(client)
+	signed := sha256.Sum256(append(bytes.Clone(data), digest[:]...))
+	signature, err := ecdsa.SignASN1(rand.Reader, d.key, signed[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]any{"id": b64(d.id), "rawId": b64(d.id), "type": "public-key", "response": map[string]string{
+		"clientDataJSON": b64(client), "authenticatorData": b64(data), "signature": b64(signature), "userHandle": b64(d.handle),
+	}}
+}
+
+type world struct {
+	accounts *auth.Service
+	handler  http.Handler
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	return newWorldAt(t, origin)
+}
+
+func newWorldAt(t *testing.T, publicURL string) *world {
+	t.Helper()
+	accounts := auth.New(pool, false)
+	t.Cleanup(accounts.Close)
+	passkeys, err := passkey.New(accounts, publicURL, passkey.Config{Name: "Test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("test", "1"))
+	accounts.Register(api)
+	passkeys.Register(api)
+	return &world{accounts, accounts.Handler(mux, nil, slog.New(slog.DiscardHandler))}
+}
+
+// browser keeps one session cookie.
+type browser struct {
+	*world
+	cookie *http.Cookie
+}
+
+func (b *browser) call(t *testing.T, method, path string, body any) (int, string) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(raw))
+	r.Header.Set("Content-Type", "application/json")
+	if b.cookie != nil {
+		r.AddCookie(b.cookie)
+	}
+	rec := httptest.NewRecorder()
+	b.handler.ServeHTTP(rec, r)
+	for _, c := range rec.Result().Cookies() {
+		b.cookie = c
+	}
+	return rec.Code, rec.Body.String()
+}
+
+func (w *world) signedIn(t *testing.T, email string, verified bool) (*browser, sqlc.User) {
+	t.Helper()
+	q := sqlc.New(pool)
+	user, err := q.CreateUser(t.Context(), email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified {
+		if err := q.VerifyUser(t.Context(), user.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, err := w.accounts.Sessions.Load(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.accounts.Establish(ctx, user.ID, user.CredentialEpoch); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := w.accounts.Sessions.Commit(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &browser{w, &http.Cookie{Name: "session", Value: token}}, user
+}
+
+type options struct {
+	PublicKey struct {
+		Challenge string `json:"challenge"`
+		User      struct {
+			ID string `json:"id"`
+		} `json:"user"`
+		RPID    string           `json:"rpId"`
+		Exclude []map[string]any `json:"excludeCredentials"`
+		UV      string           `json:"userVerification"`
+	} `json:"publicKey"`
+}
+
+func (b *browser) options(t *testing.T, path string) options {
+	t.Helper()
+	status, body := b.call(t, http.MethodPost, path, struct{}{})
+	var out options
+	if err := json.Unmarshal([]byte(body), &out); err != nil || status != http.StatusOK || out.PublicKey.Challenge == "" {
+		t.Fatal(path, status, body, err)
+	}
+	return out
+}
+
+const (
+	addOptions   = "/api/auth/passkeys/options"
+	add          = "/api/auth/passkeys"
+	loginOptions = "/api/auth/passkey-login/options"
+	login        = "/api/auth/passkey-login"
+)
+
+func (b *browser) add(t *testing.T, d *device) string {
+	t.Helper()
+	o := b.options(t, addOptions)
+	handle, err := base64.RawURLEncoding.DecodeString(o.PublicKey.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.handle = handle
+	status, body := b.call(t, http.MethodPost, add, map[string]any{"name": "Phone", "credential": d.create(t, o.PublicKey.Challenge)})
+	var out struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil || status != http.StatusOK {
+		t.Fatal(status, body, err)
+	}
+	return out.ID.String()
+}
+
+func TestPasskeySignsIn(t *testing.T) {
+	w := newWorld(t)
+	b, user := w.signedIn(t, "owner@example.test", true)
+	d := newDevice(t)
+	id := b.add(t, d)
+	if o := b.options(t, addOptions); len(o.PublicKey.Exclude) != 1 {
+		t.Fatal("a known passkey is offered again", o)
+	}
+	visitor := &browser{world: w}
+	o := visitor.options(t, loginOptions)
+	if o.PublicKey.RPID != "app.example.test" || o.PublicKey.UV != "required" {
+		t.Fatal(o)
+	}
+	d.counter++
+	answer := d.get(t, o.PublicKey.Challenge)
+	status, body := visitor.call(t, http.MethodPost, login, map[string]any{"credential": answer})
+	if status != http.StatusOK || !strings.Contains(body, user.ID.String()) {
+		t.Fatal(status, body)
+	}
+	if status, body := visitor.call(t, http.MethodGet, "/api/auth/me", nil); status != http.StatusOK || !strings.Contains(body, user.Email) {
+		t.Fatal("no session", status, body)
+	}
+	if status, body := visitor.call(t, http.MethodPost, login, map[string]any{"credential": answer}); status != http.StatusUnauthorized {
+		t.Fatal("a challenge was used twice", status, body)
+	}
+	if status, body := b.call(t, http.MethodGet, add, nil); status != http.StatusOK || !strings.Contains(body, `"used_at"`) || strings.Contains(body, "publicKey") {
+		t.Fatal(status, body)
+	}
+	stranger, _ := w.signedIn(t, "stranger@example.test", true)
+	if status, _ := stranger.call(t, http.MethodDelete, add+"/"+id, nil); status != http.StatusNotFound {
+		t.Fatal("another account's passkey removed", status)
+	}
+	if status, _ := b.call(t, http.MethodDelete, add+"/"+id, nil); status != http.StatusNoContent {
+		t.Fatal(status)
+	}
+	visitor = &browser{world: w}
+	d.counter++
+	if status, _ := visitor.call(t, http.MethodPost, login, map[string]any{"credential": d.get(t, visitor.options(t, loginOptions).PublicKey.Challenge)}); status != http.StatusUnauthorized {
+		t.Fatal("a removed passkey signed in", status)
+	}
+}
+
+func TestPasskeyRefusals(t *testing.T) {
+	w := newWorld(t)
+	b, _ := w.signedIn(t, "careful@example.test", true)
+	_, other := w.signedIn(t, "other@example.test", true)
+	d := newDevice(t)
+	d.counter = 10
+	b.add(t, d)
+	for _, c := range []struct {
+		name   string
+		change func(*device)
+		want   int
+	}{
+		{"another site", func(d *device) { d.origin = "https://evil.example" }, http.StatusUnauthorized},
+		{"another domain", func(d *device) { d.domain = "evil.example" }, http.StatusUnauthorized},
+		{"nobody checked the holder", func(d *device) { d.flags = 0x01 }, http.StatusUnauthorized},
+		{"another account", func(d *device) { d.handle = other.ID[:] }, http.StatusUnauthorized},
+		{"no account", func(d *device) { d.handle = nil }, http.StatusUnauthorized},
+		{"another key", func(d *device) { d.key = newDevice(t).key }, http.StatusUnauthorized},
+		{"counter went back", func(d *device) { d.counter = 5 }, http.StatusUnauthorized},
+		{"nothing wrong", func(*device) {}, http.StatusOK},
+	} {
+		copied := *d
+		copied.counter++
+		c.change(&copied)
+		visitor := &browser{world: w}
+		challenge := visitor.options(t, loginOptions).PublicKey.Challenge
+		if status, body := visitor.call(t, http.MethodPost, login, map[string]any{"credential": copied.get(t, challenge)}); status != c.want {
+			t.Errorf("%s: %d %s", c.name, status, body)
+		}
+	}
+	// Answers to a challenge this browser was not given.
+	visitor, elsewhere := &browser{world: w}, &browser{world: w}
+	challenge := elsewhere.options(t, loginOptions).PublicKey.Challenge
+	visitor.options(t, loginOptions)
+	d.counter += 2
+	for range 2 { // the first uses up the visitor's own challenge
+		if status, _ := visitor.call(t, http.MethodPost, login, map[string]any{"credential": d.get(t, challenge)}); status != http.StatusUnauthorized {
+			t.Error("another browser's challenge accepted", status)
+		}
+	}
+	if status, _ := visitor.call(t, http.MethodPost, login, map[string]any{"credential": "nonsense"}); status != http.StatusUnauthorized {
+		t.Error("nonsense", status)
+	}
+	// Registration: without options, and a passkey that exists already.
+	if status, _ := b.call(t, http.MethodPost, add, map[string]any{"name": "x", "credential": newDevice(t).create(t, "x")}); status != http.StatusBadRequest {
+		t.Error("added without a challenge", status)
+	}
+	o := b.options(t, addOptions)
+	if status, _ := b.call(t, http.MethodPost, add, map[string]any{"name": "x", "credential": d.create(t, o.PublicKey.Challenge)}); status != http.StatusConflict {
+		t.Error("added twice", status)
+	}
+	if status, _ := visitor.call(t, http.MethodPost, addOptions, struct{}{}); status != http.StatusUnauthorized {
+		t.Error("a visitor adds passkeys", status)
+	}
+}
+
+// A password reset and the first proof of an address both reclaim the account.
+func TestReclaimedAccountLosesItsPasskeys(t *testing.T) {
+	w := newWorld(t)
+	b, user := w.signedIn(t, "reclaimed@example.test", true)
+	other, _ := w.signedIn(t, "bystander@example.test", true)
+	d, kept := newDevice(t), newDevice(t)
+	b.add(t, d)
+	other.add(t, kept)
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error { return w.accounts.Reclaim(t.Context(), tx, user.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	for device, want := range map[*device]int{d: http.StatusUnauthorized, kept: http.StatusOK} {
+		visitor := &browser{world: w}
+		device.counter++
+		if status, _ := visitor.call(t, http.MethodPost, login, map[string]any{"credential": device.get(t, visitor.options(t, loginOptions).PublicKey.Challenge)}); status != want {
+			t.Error(status, "instead of", want)
+		}
+	}
+}
+
+func TestUnverifiedAccountGetsNoPasskey(t *testing.T) {
+	w := newWorld(t)
+	b, _ := w.signedIn(t, "unproved@example.test", false)
+	if status, body := b.call(t, http.MethodPost, addOptions, struct{}{}); status != http.StatusForbidden || !strings.Contains(body, "auth.passkey_unverified_email") {
+		t.Fatal(status, body)
+	}
+}
+
+// The local default address: the server starts and says what is missing.
+func TestPasskeysAreOffOnAnIPAddress(t *testing.T) {
+	w := newWorldAt(t, "http://127.0.0.1:8080")
+	b, _ := w.signedIn(t, "ip@example.test", true)
+	for path, body := range map[string]any{addOptions: struct{}{}, loginOptions: struct{}{}, add: map[string]any{"name": "x", "credential": struct{}{}}, login: map[string]any{"credential": struct{}{}}} {
+		if status, answer := b.call(t, http.MethodPost, path, body); status != http.StatusServiceUnavailable || !strings.Contains(answer, "auth.passkey_unavailable") {
+			t.Error(path, status, answer)
+		}
+	}
+}
+
+func TestPasskeyConfiguration(t *testing.T) {
+	accounts := newWorld(t).accounts
+	for _, c := range []struct {
+		url    string
+		config passkey.Config
+		ok     bool
+	}{
+		{"http://localhost:8080", passkey.Config{}, true},
+		{origin, passkey.Config{Domain: "example.test", Origins: []string{"https://school.example.test"}}, true},
+		{"", passkey.Config{}, false},
+		{origin, passkey.Config{Domain: "https://example.test"}, false},
+	} {
+		if _, err := passkey.New(accounts, c.url, c.config); (err == nil) != c.ok {
+			t.Errorf("%s %+v: %v", c.url, c.config, err)
+		}
+	}
+}

@@ -1,0 +1,16 @@
+name = "auth-passkey"
+version = "0.1.0"
+kind = "code"
+status = "ADOPT"
+summary = "go-webauthn v0.18.2: sign in with a passkey, added by a signed-in account"
+scaling = "Stateless: passkeys and pending ceremonies live in Postgres. Add instances freely. Passkeys belong to one domain: choose options.Passkeys.Domain before the first one is created."
+license = "BSD"
+requires = []
+conflicts = []
+interacts = []
+modules = ["github.com/go-webauthn/webauthn"]
+extensions = []
+compose = ""
+env = []
+managed_blocks = ["agents", "required"]
+e2e = ["TestPasskeySignsIn"]

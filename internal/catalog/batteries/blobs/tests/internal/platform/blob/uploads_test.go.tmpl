@@ -1,0 +1,234 @@
+package blob
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// store is the part of S3 an upload uses. Like S3, it refuses a part whose
+// length is not the signed one; it does not check the signature itself.
+type store struct {
+	sync.Mutex
+	t       *testing.T
+	parts   map[int][]byte
+	objects map[string][]byte
+	open    bool
+}
+
+func (s *store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.Lock()
+	defer s.Unlock()
+	q := r.URL.Query()
+	say := func(format string, args ...any) {
+		if _, err := fmt.Fprintf(w, format, args...); err != nil {
+			s.t.Error(err)
+		}
+	}
+	refuse := func(code string, status int) {
+		w.WriteHeader(status)
+		say("<Error><Code>%s</Code></Error>", code)
+	}
+	switch {
+	case r.Method == http.MethodPost && q.Has("uploads"):
+		s.open, s.parts = true, map[int][]byte{}
+		say("<InitiateMultipartUploadResult><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>")
+	case r.Method == http.MethodHead:
+		if o, ok := s.objects[r.URL.Path]; ok {
+			w.Header().Set("Content-Length", strconv.Itoa(len(o)))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	case !s.open || q.Get("uploadId") != "upload-1":
+		refuse("NoSuchUpload", http.StatusNotFound)
+	case r.Method == http.MethodPut:
+		data, err := io.ReadAll(r.Body)
+		n, e := strconv.Atoi(q.Get("partNumber"))
+		if err != nil || e != nil || !strings.Contains(q.Get("X-Amz-SignedHeaders"), "content-length") {
+			refuse("InvalidRequest", http.StatusBadRequest)
+			return
+		}
+		s.parts[n] = data
+	case r.Method == http.MethodGet:
+		say("<ListPartsResult><IsTruncated>false</IsTruncated>")
+		for _, n := range slices.Sorted(maps.Keys(s.parts)) {
+			say("<Part><PartNumber>%d</PartNumber><ETag>etag-%d</ETag><Size>%d</Size></Part>", n, n, len(s.parts[n]))
+		}
+		say("</ListPartsResult>")
+	case r.Method == http.MethodPost:
+		var in struct {
+			Parts []struct {
+				PartNumber int    `xml:"PartNumber"`
+				ETag       string `xml:"ETag"`
+			} `xml:"Part"`
+		}
+		if err := xml.NewDecoder(r.Body).Decode(&in); err != nil {
+			refuse("MalformedXML", http.StatusBadRequest)
+			return
+		}
+		var whole []byte
+		for _, p := range in.Parts {
+			whole = append(whole, s.parts[p.PartNumber]...)
+		}
+		s.objects[r.URL.Path], s.open = whole, false
+		say("<CompleteMultipartUploadResult></CompleteMultipartUploadResult>")
+	case r.Method == http.MethodDelete:
+		s.open = false
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		refuse("NotImplemented", http.StatusNotImplemented)
+	}
+}
+
+func openUploads(t *testing.T) (*Uploads, *store) {
+	t.Helper()
+	for k, v := range map[string]string{"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test", "AWS_EC2_METADATA_DISABLED": "true", "AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null"} {
+		t.Setenv(k, v)
+	}
+	s := &store{t: t, objects: map[string][]byte{}}
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	address := "s3://lessons?region=auto&use_path_style=true&prefix=tenant/&endpoint=" + url.QueryEscape(srv.URL)
+	bucket, err := Open(t.Context(), address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := bucket.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	u, err := NewUploads(bucket, address)
+	if err != nil || u == nil {
+		t.Fatal(u, err)
+	}
+	return u, s
+}
+
+func put(t *testing.T, p Part, data []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, p.URL, bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := res.Body.Close(); err != nil || res.StatusCode != http.StatusOK {
+		t.Fatal(res.Status, err)
+	}
+}
+
+func TestDirectUpload(t *testing.T) {
+	u, s := openUploads(t)
+	file := make([]byte, 2*minPart+123)
+	if _, err := rand.Read(file); err != nil {
+		t.Fatal(err)
+	}
+	const key = "workspace/video.mp4"
+	up, err := u.Begin(t.Context(), key, "video/mp4", int64(len(file)))
+	if err != nil || up.Parts != 3 {
+		t.Fatal(up, err)
+	}
+	send := func(number int) {
+		t.Helper()
+		p, err := u.Sign(t.Context(), key, up, number, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := url.Parse(p.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range signed.Query() {
+			if strings.Contains(strings.ToLower(name), "checksum") {
+				t.Fatal("the browser would have to send a checksum", p.URL)
+			}
+		}
+		put(t, p, file[p.Offset:p.Offset+p.Size])
+	}
+	send(3)
+	send(1)
+	if err := u.Complete(t.Context(), key, up); !errors.Is(err, ErrIncomplete) {
+		t.Fatal("completed without a part", err)
+	}
+	if sent, err := u.Sent(t.Context(), key, up); err != nil || len(sent) != 2 || sent[3] != 123 {
+		t.Fatal(sent, err)
+	}
+	send(2)
+	for range 2 { // the second is a retry after the first answer was lost
+		if err := u.Complete(t.Context(), key, up); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(s.objects["/lessons/tenant/"+key], file) {
+		t.Fatal("the object is not the file", slices.Collect(maps.Keys(s.objects)))
+	}
+	if err := u.Abort(t.Context(), key, up); err != nil {
+		t.Fatal("abort after the end", err)
+	}
+	other := up
+	other.Size++
+	if err := u.Complete(t.Context(), key, other); err == nil {
+		t.Fatal("an object of another size passed for this upload")
+	}
+}
+
+func TestUploadBounds(t *testing.T) {
+	u, _ := openUploads(t)
+	for _, size := range []int64{0, -1, MaxUpload + 1} {
+		if _, err := u.Begin(t.Context(), "key", "", size); err == nil {
+			t.Error("accepted size", size)
+		}
+	}
+	for _, key := range []string{"", "/a", "a//b", "a/../b", "a b", "a\nb"} {
+		if _, err := u.Begin(t.Context(), key, "", 1); err == nil {
+			t.Errorf("accepted key %q", key)
+		}
+	}
+	if _, err := u.Sign(t.Context(), "key", Upload{Size: 1, PartSize: minPart, Parts: 1}, 1, 0); err == nil {
+		t.Error("signed for no time")
+	}
+	for _, size := range []int64{1, minPart, minPart + 1, 100 << 30, MaxUpload} {
+		up, err := u.Begin(t.Context(), "key", "", size)
+		if err != nil || up.Parts > maxParts || up.PartSize < minPart {
+			t.Fatal(up, err)
+		}
+		last, err := u.Sign(t.Context(), "key", up, up.Parts, time.Minute)
+		if err != nil || last.Size < 1 || last.Offset+last.Size != size {
+			t.Error(size, up, last, err)
+		}
+		if _, err := u.Sign(t.Context(), "key", up, up.Parts+1, time.Minute); err == nil {
+			t.Error("signed a part past the end")
+		}
+	}
+}
+
+func TestLocalStoreHasNoDirectUploads(t *testing.T) {
+	bucket, err := Open(t.Context(), "file://"+t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := bucket.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if u, err := NewUploads(bucket, "file:///x"); u != nil || err != nil {
+		t.Fatal(u, err)
+	}
+}

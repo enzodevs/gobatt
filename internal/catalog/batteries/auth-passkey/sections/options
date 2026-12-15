@@ -1,0 +1,2 @@
+// Passkeys names the product and the domain its passkeys belong to; the default is the host of PUBLIC_URL.
+Passkeys passkey.Config

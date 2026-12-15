@@ -226,6 +226,13 @@ func (s *Service) consume(ctx context.Context, token, purpose, password string) 
 		if owner, e = q.GetUser(ctx, id); e != nil {
 			return e
 		}
+		if purpose == "reset" {
+			// A reset is how the owner gets rid of whoever else got in, so it
+			// also drops what they may have added, such as a passkey.
+			if e := s.Reclaim(ctx, tx, id); e != nil {
+				return e
+			}
+		}
 		if e := q.SetPassword(ctx, sqlc.SetPasswordParams{UserID: id, Encoded: encoded}); e != nil {
 			return e
 		}
