@@ -11,7 +11,7 @@ import (
 func TestProductRecipes(t *testing.T) {
 	for p, wants := range map[string][]string{
 		"batteries/web/recipes/pages.md":                      {"HideWorkspaceRoutes", "retarget both", "positive", "craft.md", "staticData"},
-		"core/.agents/skills/gobatt/recipes/core/dev-data.md": {"internal/testkit", "its own passing test"},
+		"core/.agents/skills/gobatt/recipes/core/dev-data.md": {"internal/testkit", "a test of its own"},
 		"batteries/signed-links/recipes/download-links.md":    {"huma.Resolver", "ctx.URL().RawQuery", "huma.ErrorWithHeaders"},
 	} {
 		t.Run(p, func(t *testing.T) {
@@ -29,11 +29,15 @@ func TestProductRecipes(t *testing.T) {
 }
 
 func TestFailedAcceptanceSummary(t *testing.T) {
-	script, err := filepath.Abs("core/scripts/test-policy.py")
+	backend, err := Render("example.test/app", "app", Current, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
+	script := filepath.Join(dir, "test-policy.py")
+	if err := os.WriteFile(script, backend["scripts/test-policy.py"], 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(dir, ".guardrails"), 0o700); err != nil {
 		t.Fatal(err)
 	}

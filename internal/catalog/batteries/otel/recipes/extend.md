@@ -5,8 +5,8 @@ Configure the provider only when an exporter endpoint is enabled. Name spans by 
 ## Lockset dependencies
 
 ```sh
-go get go.opentelemetry.io/otel/sdk@v1.47.0
-go get go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.47.0
+go get go.opentelemetry.io/otel/sdk@v1.48.0
+go get go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.48.0
 ```
 
 ## Verification

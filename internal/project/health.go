@@ -65,6 +65,13 @@ func ordered(m Manifest) ([]catalog.Battery, error) {
 }
 
 func integrity(dir string, m Manifest) error {
+	if m.Kind == catalog.GateKind {
+		files, err := catalog.RenderGate(m.Lockset)
+		if err != nil {
+			return pre(err)
+		}
+		return trusted(dir, files)
+	}
 	order, err := ordered(m)
 	if err != nil {
 		return pre(err)
@@ -91,6 +98,14 @@ func integrity(dir string, m Manifest) error {
 	if err != nil {
 		return err
 	}
+	if err := trusted(dir, files); err != nil {
+		return err
+	}
+	return schemaOwnership(dir, m, files)
+}
+
+// trusted compares the gate's own files with the ones the release shipped.
+func trusted(dir string, files map[string][]byte) error {
 	for line := range strings.SplitSeq(strings.TrimSpace(string(files[".guardrails/SHA256SUMS"])), "\n") {
 		hash, path, found := strings.Cut(line, "  ")
 		if !found {
@@ -111,7 +126,7 @@ func integrity(dir string, m Manifest) error {
 	if string(recorded) != string(files[".guardrails/SHA256SUMS"]) {
 		return &Error{Code: 3, Err: errors.New("trusted gate checksum inventory changed")}
 	}
-	return schemaOwnership(dir, m, files)
+	return nil
 }
 
 func schemaOwnership(dir string, m Manifest, shipped map[string][]byte) error {
@@ -250,6 +265,9 @@ func Doctor(ctx context.Context, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if m.Kind == catalog.GateKind {
+		return gateDoctor(ctx, dir, m)
+	}
 	l, err := catalog.Lock(m.Lockset)
 	if err != nil {
 		return "", err
@@ -287,15 +305,8 @@ func Doctor(ctx context.Context, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// govulncheck runs Go subprocesses. Use the toolchain selected by this
-	// project's go.mod even when the host go executable is an older launcher.
-	goRoot, err := command(ctx, dir, "go", "env", "GOROOT")
-	if err != nil {
-		return "", pre(err)
-	}
-	toolPath := filepath.Join(goRoot, "bin") + string(os.PathListSeparator) + os.Getenv("PATH")
-	if _, err = command(ctx, dir, "env", "PATH="+toolPath, "scripts/vuln.sh"); err != nil {
-		return "", &Error{Code: 3, Err: err}
+	if err := vulnerabilities(ctx, dir); err != nil {
+		return "", err
 	}
 	if mod.Module == nil || mod.Module.Mod.Path != m.Module {
 		return "", pre(errors.New("manifest module disagrees with go.mod"))
@@ -308,8 +319,24 @@ func Doctor(ctx context.Context, dir string) (string, error) {
 	names := slices.Clone(m.Installed)
 	slices.Sort(names)
 	label := matrixCoverage(names, l.Matrix)
-	lines := append([]string{summary, label}, boundedFindings(diffs, "untested dependencies")...)
+	lines := append([]string{summary, label}, toolDrift(ctx, dir, l)...)
+	lines = append(lines, boundedFindings(diffs, "untested dependencies")...)
 	return strings.Join(append(lines, boundedFindings(changes, "local modifications")...), "\n"), nil
+}
+
+// vulnerabilities runs govulncheck. It runs Go subprocesses, so it gets the
+// toolchain this project's go.mod selects even when the host go executable is
+// an older launcher.
+func vulnerabilities(ctx context.Context, dir string) error {
+	goRoot, err := command(ctx, dir, "go", "env", "GOROOT")
+	if err != nil {
+		return pre(err)
+	}
+	toolPath := filepath.Join(goRoot, "bin") + string(os.PathListSeparator) + os.Getenv("PATH")
+	if _, err = command(ctx, dir, "env", "PATH="+toolPath, "scripts/vuln.sh"); err != nil {
+		return &Error{Code: 3, Err: err}
+	}
+	return nil
 }
 
 // Matrix entries certify whole installations, not arbitrary subsets.

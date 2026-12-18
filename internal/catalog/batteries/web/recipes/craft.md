@@ -43,7 +43,7 @@ Avoid the generated look: gradient text, a card around every group, an icon tile
 
 ## 3. Before calling it done
 
-Run `scripts/dev.sh` and `pnpm --dir web dev`, use the page, and fix each "no":
+Run `scripts/dev.sh` and, in `web/`, `pnpm dev`, use the page, and fix each "no":
 
 - [ ] Can a stranger say in five seconds what to do?
 - [ ] Seen: every state from step 1, including offline and 429?

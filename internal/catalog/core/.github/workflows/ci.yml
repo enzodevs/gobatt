@@ -7,21 +7,22 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: {go-version: '@@toolchain@@'}
-      - uses: actions/setup-node@v4
-        with: {node-version: '24'}
+      - uses: actions/setup-node@v7
+        with: {node-version: '26'}
       - run: |
-          npm install -g corepack@0.36.0
+          npm install -g corepack@0.37.0
           corepack enable
           go install github.com/sqlc-dev/sqlc/cmd/sqlc@@@sqlc@@
           go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@@@lint@@
           go install golang.org/x/vuln/cmd/govulncheck@@@vuln@@
           go install @@toolkit@@/cmd/gobatt@v@@version@@
           python3 scripts/local-services.py
-          pnpm --dir tools/schema install --frozen-lockfile
-          if [ -d tools/reducer ]; then pnpm --dir tools/reducer install --frozen-lockfile; fi
+          for package in tools/schema tools/reducer web; do
+            if [ -f "$package/package.json" ]; then (cd "$package" && pnpm install --frozen-lockfile); fi
+          done
       - run: gobatt check
       - if: always()
         run: docker compose down --volumes

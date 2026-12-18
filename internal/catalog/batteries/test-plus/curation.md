@@ -12,7 +12,7 @@ Run one pinned real Postgres service per CI run; create an isolated migrated DB 
 
 ## Mutation testing — TRIAL gremlins · optional test-quality battery
 
-- [`github.com/go-gremlins/gremlins v0.6.0`](https://proxy.golang.org/github.com/go-gremlins/gremlins/@v/v0.6.0.info) · 2025-12-06 · Go ≥1.25 · Apache-2.0. [Repo](https://github.com/go-gremlins/gremlins): 484 stars; commit 2026-11-30; issues 18/80 open/closed, 15 closed since Oct 31. [Scorecard](https://api.securityscorecards.dev/projects/github.com/go-gremlins/gremlins): unavailable.
+- [`github.com/go-gremlins/gremlins v0.9.2`](https://proxy.golang.org/github.com/go-gremlins/gremlins/@v/v0.9.2.info) · 2026-12-17 · Go ≥1.27.0 · Apache-2.0. [Repo](https://github.com/go-gremlins/gremlins): 484 stars; commit 2026-11-30; issues 18/80 open/closed, 15 closed since Oct 31. [Scorecard](https://api.securityscorecards.dev/projects/github.com/go-gremlins/gremlins): unavailable.
 
 Run on bounded, deterministic packages (authorization decisions, config validation, state transitions) to find assertions that stay green after a meaningful code change. Review surviving mutants rather than requiring a universal score; equivalent mutants and repeated test execution make a full mandatory gate expensive. Pre-1.0; verify compiler compatibility on the generated fixture.
 

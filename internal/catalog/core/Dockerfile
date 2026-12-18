@@ -4,7 +4,7 @@ WORKDIR /src
 COPY . .
 # Every command under cmd/ ships: server, migrate and any product console.
 RUN CGO_ENABLED=0 go build -o /out/ ./cmd/...
-@@dockerstages@@FROM gcr.io/distroless/static-debian12:nonroot
+@@dockerstages@@FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/ /
 ENTRYPOINT ["/server"]
 # gobatt:end core

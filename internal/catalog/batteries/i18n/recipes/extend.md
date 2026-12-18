@@ -6,7 +6,7 @@ Load message bundles at startup. Negotiate an allowed locale using x/text/langua
 
 ```sh
 go get github.com/nicksnyder/go-i18n/v2@v2.7.0
-go get golang.org/x/text@v0.44.0
+go get golang.org/x/text@v0.45.0
 ```
 
 ## Verification

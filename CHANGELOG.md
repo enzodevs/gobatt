@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.0
+
+The gate for any Go module, and every pin moved to its newest release. Nothing breaking in Go code. Existing projects get no migration.
+
+**Action required**
+- Install the gate tools this lockset pins; `gobatt doctor` now names the ones on your PATH that differ: `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0` and `go install golang.org/x/vuln/cmd/govulncheck@v1.11.0`.
+- With `web`: pnpm moves to 12.30.1 and Node to 26. Run pnpm inside `web/` (`cd web && pnpm dev`), where the launcher runs the release `package.json` pins; `pnpm --dir web` from the project root runs your machine's default pnpm, which refuses a package pinned to another release.
+- With `vector`: the database image carries pgvector 1.0.0. After the image is replaced, run `ALTER EXTENSION vector UPDATE` once in each database that has the extension; HNSW index scans are now iterative by default: a query of yours that filters by distance and orders by it should move the filter outside a materialized CTE first ([upgrade notes](https://github.com/pgvector/pgvector#10)). The battery's own queries have no distance filter.
+
+The gate alone
+- New `gobatt gate`: at the root of any Go module it installs the quality gate without the backend, and refreshes it after a release. Same lint rules (minus the two about `huma` and `http.Error`), NilAway, race tests with the coverage minimums and govulncheck, in 11 steps that need no Docker, database or Node. `gobatt check` and `gobatt doctor` work there; `add`, `remove` and `upgrade` do not.
+- It commits nothing, refuses to replace a `.golangci.yml` or script of yours, and keeps one paragraph for agents in `AGENTS.md`.
+
+Core
+- **Changed:** a rule left the gate. A package no longer needs a passing test of its own. It pushed agents to write small unit tests to satisfy the rule. Half of the statements must still be covered, counting every test together, so integration tests that cross packages are enough; a skipped test still fails, and so does a run with no test.
+- **Fixed:** the generated CI workflow and the gate ran pnpm from the project root, so the pnpm that ran was the machine's default and not the pinned one. They now run it inside each package. The workflow also installs the `web` packages, which it did not.
+- **Fixed:** the gate step that finds Go files outside the build found none when a directory above the project started with a dot, as agent worktrees do.
+- `gobatt doctor` reports a golangci-lint or govulncheck on PATH that is not the lockset's.
+- The image stage of `web` installs corepack itself: Node 26 images no longer bring it.
+- Lockset 2026.12.22: golangci-lint 2.16.0, govulncheck 1.11.0, NilAway of 2026-12-18; DBOS 1.11.0, Genkit 1.15.0, genai 1.85.0, go-oidc 3.22.0, stripe-go 87.3.0, gocloud 0.50.0, AWS SDK 1.51.1 and S3 1.119.2, x/crypto 0.62.0, x/net 0.65.0, x/text 0.45.0; recipe pins for OpenTelemetry 1.48.0, sentry-go 0.50.1, coder/websocket 1.8.17, gremlins 0.9.2, the MCP SDK 1.9.1 and OpenFeature 1.20.1. Images: pgvector 1.0.0, Tika 4.3.0, HAProxy 3.4.9, Mailpit 1.35.1, Gotenberg 9.16.0, Node 26.15.1, distroless Debian 13. Actions `checkout`, `setup-go` and `setup-node` v7. Go stays at 1.27.5 and PostgreSQL at 18.7, the newest of their lines; PostgreSQL 19.0 is out and not adopted here, because a deployed database needs a planned major upgrade.
+
 ## 0.7.0
 
 One account, many ways in. A person can start with Google, add a password, a passkey and GitHub, and enter with any of them. What may happen at a sign-in is now the product's decision. Two migrations in core and sign-in batteries, and some breaking changes.

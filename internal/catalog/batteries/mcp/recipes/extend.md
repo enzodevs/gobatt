@@ -5,7 +5,7 @@ Serve the same tools the agent uses (reads and writes) so external agents can dr
 ## Lockset dependencies
 
 ```sh
-go get github.com/modelcontextprotocol/go-sdk@v1.9.0
+go get github.com/modelcontextprotocol/go-sdk@v1.9.1
 ```
 
 ## Verification

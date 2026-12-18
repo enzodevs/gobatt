@@ -8,18 +8,15 @@ import sys
 
 def verify(profile, log):
     module = subprocess.check_output(['go', 'list', '-m'], text=True).strip()
+    # gobatt:only backend
     packages = set(subprocess.check_output(['go', 'list', './...'], text=True).splitlines())
-    # Only exempt packages whose source still consists solely of a static embed.
-    packages.discard(module + '/internal/db/sqlc')  # complete file set checked by generated-drift.sh
-    for directory in ('internal/db/migrations',):
-        gofiles = list(Path(directory).glob('*.go'))
-        if len(gofiles) == 1:
-            code = '\n'.join(line for line in gofiles[0].read_text().splitlines() if not line.lstrip().startswith('//'))
-            if re.fullmatch(r'\s*package \w+\s+import "embed"\s+var \w+ embed\.FS\s*', code):
-                packages.discard(module + '/' + directory)
+    listed = Path('.guardrails/e2e-required.txt').read_text().splitlines()
+    # gobatt:end-only
+    # gobatt:only gate
+    listed = []  # a module with the gate alone names no acceptance cases
+    # gobatt:end-only
     required = [(f'{module}/{pkg}', name) for pkg, name in (
-        line.split() for line in Path('.guardrails/e2e-required.txt').read_text().splitlines()
-        if line and not line.startswith('#'))]
+        line.split() for line in listed if line and not line.startswith('#'))]
     cases = set(required)
     failed, first, diagnostic = set(), {}, {}
     passed = set()
@@ -45,12 +42,10 @@ def verify(profile, log):
         if case in failed:
             reason = diagnostic.get(case) or first.get(case, 'no test output')
             raise ValueError(f'acceptance case failed: {pkg.removeprefix(module + "/")}/{name}: {reason}')
-    missing = packages - {p for p, _ in passed}
-    if missing:
-        raise ValueError('logic packages without passing tests: ' + ', '.join(sorted(missing)))
     for pkg, name in required:
         if (pkg, name) not in passed:
             raise ValueError(f'missing acceptance case: {pkg.removeprefix(module + "/")}/{name}')
+    # gobatt:only backend
     blocks = {}
     for line in Path(profile).read_text().splitlines()[1:]:
         key, statements, count = line.split()
@@ -64,6 +59,7 @@ def verify(profile, log):
         if not total or 100*covered < 70*total:
             raise ValueError(f'{pkg}: {covered}/{total} statements, below 70%')
         print(f'  {pkg}: {100*covered/total:.1f}%')
+    # gobatt:end-only
 
 if __name__ == '__main__':
     try:

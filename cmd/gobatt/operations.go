@@ -19,13 +19,26 @@ func missingProject() bool {
 }
 
 func outsideProject() result {
-	return result{Code: usage, Summary: "not a gobatt project (no gobatt.toml): run `gobatt new <dir> --module <path>` or cd into a project"}
+	return result{Code: usage, Summary: "not a gobatt project (no gobatt.toml): run `gobatt new <dir> --module <path>` for a backend, `gobatt gate` for the quality gate alone, or cd into a project"}
+}
+
+// backendOnly refuses a command that changes a backend where the project has only the gate.
+func backendOnly() *result {
+	if gate, err := project.GateOnly("."); err == nil && gate {
+		return &result{Code: usage, Summary: "this project has only the gate: `gobatt gate` refreshes it; batteries, upgrades and prefetch need a backend from `gobatt new`"}
+	}
+	return nil
 }
 
 func operation(ctx context.Context, args []string) result {
 	var summary string
 	var err error
 	switch args[0] {
+	case "gate":
+		if len(args) != 1 {
+			return result{Code: usage, Summary: "usage: gobatt gate"}
+		}
+		summary, err = project.InstallGate(".")
 	case "upgrade":
 		mode := ""
 		if len(args) > 1 {
@@ -37,8 +50,16 @@ func operation(ctx context.Context, args []string) result {
 		if missingProject() {
 			return outsideProject()
 		}
+		if r := backendOnly(); r != nil {
+			return *r
+		}
 		summary, err = project.Upgrade(ctx, ".", mode)
 	case "prefetch":
+		if !missingProject() {
+			if r := backendOnly(); r != nil {
+				return *r
+			}
+		}
 		names, err := prefetchSelection(args[1:])
 		if err == nil {
 			err = project.Prefetch(ctx, names)
@@ -90,6 +111,9 @@ func operation(ctx context.Context, args []string) result {
 		}
 		if missingProject() {
 			return outsideProject()
+		}
+		if r := backendOnly(); r != nil {
+			return *r
 		}
 		summary, err = project.Change(ctx, ".", name, args[0] == "add", force, drop)
 	default:

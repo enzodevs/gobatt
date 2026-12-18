@@ -471,7 +471,7 @@ func prepareChange(ctx context.Context, dir, before string, fn func(string, stri
 }
 
 func setupTest(ctx context.Context, dir string) error {
-	if _, err := command(ctx, dir, "pnpm", "--dir", "tools/schema", "install", "--frozen-lockfile"); err != nil {
+	if _, err := pnpm(ctx, dir, "tools/schema", "install", "--frozen-lockfile"); err != nil {
 		return err
 	}
 	return installBatteryPackages(ctx, dir)

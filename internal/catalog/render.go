@@ -15,7 +15,10 @@ import (
 )
 
 var (
-	slots   = regexp.MustCompile(`@@([a-z][a-z0-9]*)@@`)
+	slots = regexp.MustCompile(`@@([a-z][a-z0-9]*)@@`)
+	// A template marks the lines only one kind of project gets, so the gate a
+	// backend runs and the gate installed alone come from the same file.
+	only    = regexp.MustCompile(`(?m)^[ \t]*# gobatt:only (backend|gate)\n((?:.*\n)*?)[ \t]*# gobatt:end-only\n`)
 	managed = map[string]bool{"agents": true, "env": true, "dockerfile": true, "ci": true, "required": true}
 )
 
@@ -174,11 +177,68 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 		}
 	}
 	for p, data := range files {
-		if bytes.Contains(data, []byte("@@")) {
-			data = slots.ReplaceAllFunc(data, func(match []byte) []byte { return []byte(sections[string(match[2:len(match)-2])]) })
-		}
-		files[p] = bytes.ReplaceAll(data, []byte("example.com/stack"), []byte(module))
+		files[p] = bytes.ReplaceAll(fill(data, "backend", sections), []byte("example.com/stack"), []byte(module))
 	}
+	files[".guardrails/SHA256SUMS"] = checksums(files)
+	return files, nil
+}
+
+// GateKind is the manifest kind of a project that has the gate and nothing else.
+const GateKind = "gate"
+
+// gatePaths are the core files that make the quality gate of any Go module.
+// A release that lacks one of them renders without it, so the set may change.
+var gatePaths = []string{".golangci.yml", ".guardrails/golangci.yml", "scripts/check.sh", "scripts/gate-check.sh", "scripts/gate-env.py", "scripts/gate-report.py", "scripts/test-policy.py", "scripts/vuln.sh"}
+
+// RenderGate returns the gate alone: the lint config and the scripts a backend
+// runs, without the steps that need its database, generated code and server.
+func RenderGate(id string) (map[string][]byte, error) {
+	lock, err := Lock(id)
+	if err != nil {
+		return nil, err
+	}
+	source, err := releaseFiles(id)
+	if err != nil {
+		return nil, err
+	}
+	sections := map[string]string{"nilaway": lock.Modules["go.uber.org/nilaway"]}
+	files := map[string][]byte{}
+	for _, p := range gatePaths {
+		data, err := fs.ReadFile(source, "core/"+p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		files[p] = fill(data, GateKind, sections)
+	}
+	// Releases before the gate could be installed alone have no marked lines.
+	if script := files["scripts/gate-check.sh"]; script == nil || bytes.Contains(script, []byte("docker compose")) {
+		return nil, fmt.Errorf("lockset %s cannot install the gate alone", id)
+	}
+	files[".guardrails/SHA256SUMS"] = checksums(files)
+	return files, nil
+}
+
+// fill keeps the lines marked for kind, drops the other kind's and fills the slots.
+func fill(data []byte, kind string, sections map[string]string) []byte {
+	if bytes.Contains(data, []byte("# gobatt:only ")) {
+		data = only.ReplaceAllFunc(data, func(block []byte) []byte {
+			parts := only.FindSubmatch(block)
+			if string(parts[1]) != kind {
+				return nil
+			}
+			return parts[2]
+		})
+	}
+	if bytes.Contains(data, []byte("@@")) {
+		data = slots.ReplaceAllFunc(data, func(match []byte) []byte { return []byte(sections[string(match[2:len(match)-2])]) })
+	}
+	return data
+}
+
+func checksums(files map[string][]byte) []byte {
 	var sums strings.Builder
 	for _, p := range trustedPaths {
 		if _, ok := files[p]; !ok {
@@ -186,8 +246,7 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 		}
 		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(files[p]), p)
 	}
-	files[".guardrails/SHA256SUMS"] = []byte(sums.String())
-	return files, nil
+	return []byte(sums.String())
 }
 
 var trustedPaths = []string{".golangci.yml", ".guardrails/golangci.yml", ".guardrails/e2e-required.txt", "scripts/check.sh", "scripts/gate-check.sh", "scripts/gate-env.py", "scripts/gate-report.py", "scripts/gen.sh", "scripts/generated-drift.sh", "scripts/test-policy.py", "scripts/e2e.sh", "scripts/local-services.py", "scripts/vuln.sh"}

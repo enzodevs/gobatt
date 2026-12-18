@@ -10,6 +10,12 @@ If anything fails, your branch is untouched. Undo with git revert.`
 var help = map[string]string{
 	"new": `usage: gobatt new <target> --module <path> [--core-only] [--with ai,retrieval] [--embedding-dimensions 3072]
 Creates a project in a new or empty directory, runs its gate and makes the first commit.`,
+	"gate": `usage: gobatt gate
+Installs the quality gate alone at the root of any Go module, or refreshes it
+to this release: the lint config, the gate scripts, gobatt.toml and a note in
+AGENTS.md. No backend, database or battery. It refuses to replace a
+.golangci.yml or script of yours, and commits nothing: run gobatt check, fix
+what it names, then commit.`,
 	"add": `usage: gobatt add <battery> [--force-red]
 Installs a battery and the ones it requires, then runs the gate. --force-red
 skips the gate run before the change.

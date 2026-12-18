@@ -1,2 +1,2 @@
-# Serve the built app (pnpm --dir web build) from this server; leave empty while Vite serves it.
+# Serve the built app (pnpm build in web/) from this server; leave empty while Vite serves it.
 WEB_DIR=

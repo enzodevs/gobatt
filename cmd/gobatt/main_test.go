@@ -31,9 +31,23 @@ func TestCLI(t *testing.T) {
 	}
 }
 
+func TestGateOnlyProjectRefusesBackendCommands(t *testing.T) {
+	t.Chdir(t.TempDir())
+	manifest := "module = 'example.test/plain'\napp = 'plain'\ngobatt_version = '" + catalog.Version + "'\nlockset = '" + catalog.Current + "'\nkind = 'gate'\ninstalled = []\n"
+	if err := os.WriteFile("gobatt.toml", []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{"add jobs", "remove jobs", "upgrade", "upgrade --check", "prefetch"} {
+		var out, diagnostics bytes.Buffer
+		if code := run(t.Context(), strings.Fields(args), &out, &diagnostics); code != 2 || !strings.Contains(diagnostics.String(), "only the gate") {
+			t.Fatalf("%q exit %d: %s", args, code, &diagnostics)
+		}
+	}
+}
+
 func TestActionableCommandErrors(t *testing.T) {
 	t.Chdir(t.TempDir())
-	for _, args := range []string{"", "bogus", "new", "list unknown", "show unknown", "add", "remove", "doctor extra", "check extra", "prefetch extra", "upgrade --bad", "help extra", "version extra", "add jobs", "remove jobs", "check", "doctor", "upgrade"} {
+	for _, args := range []string{"", "bogus", "new", "list unknown", "show unknown", "add", "remove", "doctor extra", "check extra", "prefetch extra", "gate", "gate extra", "upgrade --bad", "help extra", "version extra", "add jobs", "remove jobs", "check", "doctor", "upgrade"} {
 		var out, diagnostics bytes.Buffer
 		code := run(t.Context(), strings.Fields(args), &out, &diagnostics)
 		lines := strings.Split(strings.TrimSpace(diagnostics.String()), "\n")

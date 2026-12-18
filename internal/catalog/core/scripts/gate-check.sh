@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Quality gate for agent-written Go. Exit 0 = nothing blocking.
+# gobatt:only backend
+#   check.sh        full gate: drift, services, generated code, coverage, format, lint, nolint reasons, suppressions, nilaway, tests, API smoke test, govulncheck
+# gobatt:end-only
+# gobatt:only gate
 #   check.sh        full gate: drift, coverage, format, lint, nolint reasons, suppressions, nilaway, tests, govulncheck
+# gobatt:end-only
 #   check.sh fast   excludes govulncheck and labels the partial run.
 # This local gate gives feedback. A CI or evaluator should run its own trusted copy
 # of this script and config, not the one inside the repository.
@@ -20,16 +25,19 @@ step() {
 if cmp -s "$G/golangci.yml" .golangci.yml; then step drift pass; else
   step drift fail; echo "  .golangci.yml differs from $G/golangci.yml: fix the code, do not change the lint config"; fi
 
+# gobatt:only backend
 if out=$(docker compose --env-file /dev/null up -d --wait 2>&1); then step compose pass; else
   step compose fail; echo "$out"; docker compose --env-file /dev/null logs; exit 1; fi
 if out=$(scripts/generated-drift.sh 2>&1); then step generated pass; else step generated fail; echo "$out"; fi
 echo "$out"
+# gobatt:end-only
 
 # Every first-party .go file must be part of a package the gate builds (build tags,
 # go.mod ignore directives or nested modules can hide files from lint and tests).
 # shellcheck disable=SC2016 # Go template, not shell
 listed="$(go list -e -f '{{$d := .Dir}}{{range .GoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .TestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}' ./... 2>&1)"; lrc=$?
-present="$(find "$PWD" -name '*.go' -not -path '*/node_modules/*' -not -path '*/vendor/*' -not -path '*/testdata/*' -not -path '*/.*/*' | sort)"
+# Relative paths: a dot directory above the project must not hide every file.
+present="$(find . -name '*.go' -not -path '*/node_modules/*' -not -path '*/vendor/*' -not -path '*/testdata/*' -not -path '*/.*/*' | sed "s|^\.|$PWD|" | sort)"
 hidden="$(comm -23 <(echo "$present") <(echo "$listed" | sort -u))"
 if [ $lrc -ne 0 ]; then step coverage fail; echo "$listed"
 elif [ -n "$hidden" ]; then step coverage fail; echo "  files outside the build (build tags, ignore directives, nested modules):"; printf '%s\n' "${hidden//"$PWD"\//  }"
@@ -66,7 +74,12 @@ else step nilaway fail; echo "  nilaway error (exit $rc):"; echo "$out"; fi
 profile=$(mktemp) || exit 2
 events=$GOBATT_TEST_EVENTS
 trap 'rm -f "$profile"' EXIT
+# gobatt:only backend
 owned=$(go list ./... | rg -v '/internal/db/sqlc$' | paste -sd, -) || exit 2
+# gobatt:end-only
+# gobatt:only gate
+owned=$(go list ./... | paste -sd, -) || exit 2
+# gobatt:end-only
 out="$(go test -race -count=1 -coverpkg="$owned" -coverprofile="$profile" -json ./... 2>&1)"; rc=$?
 printf '%s\n' "$out" >"$events"
 if policy=$(python3 scripts/test-policy.py "$profile" "$events" 2>&1); then step critical pass; else step critical fail; fi
@@ -79,10 +92,12 @@ if [ $rc -eq 0 ] && [ "${ran:-0}" -gt 0 ]; then step test pass
 elif [ $rc -eq 0 ]; then step test fail; echo "  no tests ran: write tests"
 else step test fail; jq -Rr 'fromjson? // {Output: (. + "\n")} | select(.Output != null) | .Output' <<<"$out" | rg -v '^=== (RUN|PAUSE|CONT)'; fi
 
+# gobatt:only backend
 # API smoke test: boots the server on a free local port and sends it a few HTTP
 # requests (go test ./tests/e2e). No browser, no deployed environment, no load.
 if out=$(scripts/e2e.sh 2>&1); then step api-smoke pass; else step api-smoke fail; fi
 echo "$out"
+# gobatt:end-only
 if [ "$MODE" != fast ]; then
   out="$(scripts/vuln.sh 2>&1)"; rc=$?
   if [ $rc -eq 0 ]; then step vuln pass; else step vuln fail; echo "$out"; fi

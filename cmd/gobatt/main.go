@@ -41,7 +41,7 @@ func execute(ctx context.Context, args []string) result {
 		}
 	}
 	switch args[0] {
-	case "add", "remove", "doctor", "check", "prefetch", "upgrade":
+	case "add", "remove", "doctor", "check", "prefetch", "upgrade", "gate":
 		return operation(ctx, args)
 	}
 	if args[0] == "show" {
@@ -61,7 +61,7 @@ func execute(ctx context.Context, args []string) result {
 	}
 	switch args[0] {
 	case "--help", "help", "-h":
-		return result{Summary: "gobatt commands: new, add, remove, list, show, doctor, check, prefetch, upgrade, version\nRun gobatt <command> --help for what a command changes. new, add, remove and upgrade commit their result."}
+		return result{Summary: "gobatt commands: new, gate, add, remove, list, show, doctor, check, prefetch, upgrade, version\nRun gobatt <command> --help for what a command changes. new, add, remove and upgrade commit their result."}
 	case "version", "--version":
 		return result{Summary: "gobatt " + catalog.Version + " · lockset " + catalog.Current}
 	default:
@@ -101,6 +101,8 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 			fix = "see `gobatt list`"
 		case "new":
 			fix = "run `gobatt new <dir> --module <path>`"
+		case "gate":
+			fix = "see `gobatt gate --help`"
 		case "check", "doctor":
 			fix = "review the findings and run `gobatt doctor`"
 		case "upgrade":

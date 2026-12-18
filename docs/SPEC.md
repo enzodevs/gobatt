@@ -237,40 +237,40 @@ Versions are today's latest; the lockset is the source of truth after v0.1.
 | Rate limit | x/time/rate per process | BSD | shared quotas = `quota` battery |
 | IDs | Postgres `uuidv7()`; gofrs/uuid v5.5.1 when needed before insert | MIT | google/uuid quiet since 2024 |
 | Validation | Huma at the edge, explicit Go checks in services | — | no validator tags |
-| Gate | golangci-lint v2.15.0, NilAway (pinned), govulncheck v1.10.0, go-cmp v0.7.0, Compose v5 | GPL-3 tool (not linked)/Apache/BSD | D1 |
+| Gate | golangci-lint v2.16.0, NilAway (pinned), govulncheck v1.11.0, go-cmp v0.7.0, Compose v5 | GPL-3 tool (not linked)/Apache/BSD | D1 |
 
 ### Batteries (code = in v0.1; recipe = recipe-only in v0.1)
 | Battery | Pick | Status | License | Requires | v0.1 |
 |---|---|---|---|---|---|
-| auth-password | x/crypto v0.60.0 Argon2id; verification/recovery mail | ADOPT, default | BSD | jobs, mail | code |
+| auth-password | x/crypto v0.62.0 Argon2id; verification/recovery mail | ADOPT, default | BSD | jobs, mail | code |
 | auth-code | owned code on crypto/hmac; mailed code and link | ADOPT (since 0.6) | MIT | jobs, mail | — |
 | auth-passkey | go-webauthn v0.18.2 | ADOPT (since 0.6) | BSD | core | — |
-| auth-oidc | go-oidc v3.21.0 + x/oauth2 v0.38.0; GitHub and Apple since 0.7 | ADOPT | Apache/BSD | core | code |
+| auth-oidc | go-oidc v3.22.0 + x/oauth2 v0.38.0; GitHub and Apple since 0.7 | ADOPT | Apache/BSD | core | code |
 | jobs | River v0.51.2 (periodic = best effort) | ADOPT | MPL-2.0 (unmodified dep) | core | code |
 | mail | go-mail v0.8.2 | ADOPT | MIT | core | code |
-| blobs | gocloud.dev v0.49.0 (fileblob local, s3blob prod) | ADOPT | Apache | core | code |
-| ai | Genkit Go v1.14.0 + googlegenai; genai at lockset latest | ADOPT | Apache | core | code |
+| blobs | gocloud.dev v0.50.0 (fileblob local, s3blob prod) | ADOPT | Apache | core | code |
+| ai | Genkit Go v1.15.0 + googlegenai; genai at lockset latest | ADOPT | Apache | core | code |
 | chat | Durable turns + AI SDK UI stream | ADOPT | MIT-0 | ai | code |
-| rag | pgvector 0.8.7 + pgvector-go v0.4.1; Tika Server 4.2.0 | ADOPT | PostgreSQL/MIT/Apache | ai, blobs, jobs | code |
+| rag | pgvector 1.0.0 + pgvector-go v0.4.1; Tika Server 4.3.0 | ADOPT | PostgreSQL/MIT/Apache | ai, blobs, jobs | code |
 | webhooks | standard-webhooks `/libraries` v1.3.0; inbox + delivery tables | ADOPT | Apache | jobs | code |
-| payments | stripe-go v87.2.0; Stripe's own signature verifier; event inbox | ADOPT | MIT | core | code |
+| payments | stripe-go v87.3.0; Stripe's own signature verifier; event inbox | ADOPT | MIT | core | code |
 | mcp | modelcontextprotocol/go-sdk v1.8.0 | ADOPT | Apache/MIT | core | recipe |
-| workflows | DBOS Transact Go v1.10.0 | TRIAL | MIT | core | recipe |
+| workflows | DBOS Transact Go v1.11.0 | TRIAL | MIT | core | recipe |
 | quota | Postgres buckets + cleanup job | ADOPT | — | jobs | recipe |
-| realtime | stdlib SSE; coder/websocket v1.8.15 for duplex | ADOPT | BSD/ISC | core | recipe |
+| realtime | stdlib SSE; coder/websocket v1.8.17 for duplex | ADOPT | BSD/ISC | core | recipe |
 | cache | Otter v2.4.0; valkey-go only for shared invalidation | ADOPT | Apache | core | recipe |
 | search | Postgres FTS (GIN, websearch_to_tsquery) | ADOPT | — | core | recipe |
 | search-bm25 | ParadeDB pg_search | HOLD (license review) | AGPL? to verify | core | — |
-| flags | OpenFeature go-sdk v1.20.0 (memprovider) | ADOPT | Apache | core | recipe |
-| i18n | go-i18n/v2 v2.7.0 + x/text v0.44.0 | ADOPT | MIT/BSD | core | recipe |
+| flags | OpenFeature go-sdk v1.20.1 (memprovider) | ADOPT | Apache | core | recipe |
+| i18n | go-i18n/v2 v2.7.0 + x/text v0.45.0 | ADOPT | MIT/BSD | core | recipe |
 | http-client | failsafe-go v0.9.8 | ADOPT | MIT | core | recipe |
 | money | integer minor units + shopspring/decimal v1.6.0 | ADOPT | MIT | core | recipe |
 | xlsx | excelize/v2 v2.11.1 | ADOPT | BSD | core | recipe |
-| pdf | Gotenberg 9.10.3 (service) | ADOPT | MIT | core | recipe |
+| pdf | Gotenberg 9.16.0 (service) | ADOPT | MIT | core | recipe |
 | images | stdlib image; govips TRIAL (CGO) | ADOPT | BSD | blobs | recipe |
 | geo | PostGIS 3.7.0 (in DB image) + go-geom v1.7.0 + pgx-geom v1.0.0 | ADOPT | GPL-2 server only/BSD/MIT | core | recipe |
-| otel | OTel SDK v1.47.0, exporter opt-in | ADOPT | Apache | core | recipe |
-| sentry | sentry-go v0.50.0 | TRIAL | MIT | core | recipe |
+| otel | OTel SDK v1.48.0, exporter opt-in | ADOPT | Apache | core | recipe |
+| sentry | sentry-go v0.50.1 | TRIAL | MIT | core | recipe |
 | test-plus | rapid v1.3.0 (property), gremlins (mutation) | TRIAL | MPL-2.0/Apache | core | recipe |
 
 ### Decisions
@@ -358,3 +358,21 @@ Each step leaves `go test ./...`, the gobatt gate and a generated `--with` all p
 
 ### Outside scope
 Re-evaluate Laravel Rust after its 1.0, including pairing it with rust-guardrails.
+
+## 14. The gate alone (0.8)
+`gobatt gate`, at the root of any Go module, installs the gate without the backend and
+refreshes it after a new release. The files are rendered from the core's own gate templates:
+lines between `# gobatt:only backend` and `# gobatt:end-only` (Compose, generated contracts,
+the API smoke test, the acceptance-case list, per-package minimums of core packages, the
+`huma` and `http.Error` lint rules) are left out, lines marked `gate` come in. One source, so
+the two gates cannot drift apart.
+
+- `gobatt.toml` records `kind = "gate"`. `check` verifies the same checksums and runs the
+  gate; `doctor` reports integrity, vulnerabilities, a `go.mod` version other than the
+  lockset's and gate tools on PATH that are not the pinned ones. `add`, `remove` and
+  `upgrade` refuse: they belong to a backend.
+- It commits nothing and runs no gate: a module that never met the gate rarely passes at once.
+- It refuses to overwrite a file of the owner's on first install. The paragraph it keeps in
+  `AGENTS.md` sits in a `gobatt:begin gate` block; the rest of the file is the owner's.
+- Not there, on purpose: a way to switch off a rule, exemptions for generated code, and files
+  for other operating systems. Add them when a real module needs one.

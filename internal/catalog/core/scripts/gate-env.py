@@ -8,6 +8,7 @@ DOCKER_CONTEXT DOCKER_CERT_PATH DOCKER_TLS_VERIFY GOPATH GOMODCACHE GOCACHE GOPR
 GOSUMDB GOTOOLCHAIN GOBATT_OFFLINE npm_config_offline HTTP_PROXY HTTPS_PROXY NO_PROXY
 http_proxy https_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR LANG LC_ALL USER""".split()
 
+# gobatt:only backend
 PROJECT_KEYS = set("""COMPOSE_PROJECT_NAME POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB
 POSTGRES_PORT DATABASE_URL TEST_DATABASE_ADMIN_URL APP_PROFILE HTTP_ADDR PUBLIC_URL COOKIE_SECURE SESSION_COOKIE_NAME SESSION_LIFETIME TRUSTED_PROXIES ACCOUNT_EMAIL_KEY
 TIKA_PORT TIKA_URL JOB_CONCURRENCY WORKER_IN_SERVER AI_SYSTEM_PROMPT OIDC_ISSUER OIDC_SLUG OIDC_CLIENT_ID OIDC_CLIENT_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET
@@ -15,7 +16,9 @@ AI_MODEL AI_MODELS AI_EMBEDDING_MODEL RETRIEVAL_STRATEGY RETRIEVAL_LANGUAGE BLOB
 DEV_MAIL_DIR SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASSWORD MAIL_FROM WEBHOOK_SECRET
 WEBHOOK_WORKSPACE_ID WEBHOOK_DELIVERY_URL WEBHOOK_DELIVERY_SECRET""".split())
 
+# gobatt:end-only
 env = {key: os.environ[key] for key in HOST_KEYS if key in os.environ}
+# gobatt:only backend
 for name in (".env.example", ".env"):
     for line in Path(name).read_text().splitlines():
         key, sep, value = line.partition("=")
@@ -24,4 +27,8 @@ for name in (".env.example", ".env"):
                 value = value[1:-1]
             env[key] = value
 env.update(AI_FAKE="1", GOWORK="off", COMPOSE_DISABLE_ENV_FILE="1")
+# gobatt:end-only
+# gobatt:only gate
+env.update(GOWORK="off")
+# gobatt:end-only
 os.execvpe(sys.argv[1], sys.argv[1:], env)

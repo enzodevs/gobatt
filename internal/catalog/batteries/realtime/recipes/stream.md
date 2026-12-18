@@ -55,7 +55,7 @@ auth.Get(api, r.Auth, "/api/events/{event}/stream", func(ctx context.Context, in
 - Read from `r.Pool`. `r.Replica` may not have the change yet.
 - The signal wakes every open stream of the topic at once: keep the query cheap, and cache it per topic when thousands watch the same thing.
 - The browser side is `new EventSource(url)`; it sends the session cookie and reconnects by itself.
-- For messages in both directions use `go get github.com/coder/websocket@v1.8.15`: authenticate the upgrade, check the origin, bound message size and queues.
+- For messages in both directions use `go get github.com/coder/websocket@v1.8.17`: authenticate the upgrade, check the origin, bound message size and queues.
 
 ## Verification
 

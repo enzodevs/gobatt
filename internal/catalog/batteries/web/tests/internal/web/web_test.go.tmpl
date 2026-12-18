@@ -113,7 +113,9 @@ func TestBuiltApp(t *testing.T) {
 	checkRouteTree(t)
 	out := t.TempDir()
 	for _, args := range [][]string{{"exec", "tsc", "-b"}, {"run", "test"}, {"exec", "vite", "build", "--logLevel", "warn", "--outDir", out, "--emptyOutDir"}} {
-		cmd := exec.CommandContext(t.Context(), "pnpm", append([]string{"--dir", "../../web"}, args...)...)
+		// Inside web/, so the launcher runs the pnpm that package.json pins.
+		cmd := exec.CommandContext(t.Context(), "pnpm", args...)
+		cmd.Dir = "../../web"
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("pnpm %v: %v\n%s", args, err, b)
 		}
@@ -165,6 +167,6 @@ func checkRouteTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, want) {
-		t.Fatal("web/src/routeTree.gen.ts does not match web/src/routes: run pnpm --dir web routes and commit it")
+		t.Fatal("web/src/routeTree.gen.ts does not match web/src/routes: run pnpm routes in web/ and commit it")
 	}
 }

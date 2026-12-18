@@ -2,7 +2,7 @@
 
 The `ai` battery serves `POST /api/agent` as an AI SDK UI message stream. Consume it with the SDK, not with `api` or TanStack Query: the JSON client would wait for the whole body.
 
-Add the client pinned to the reducer the gate checks (`tools/reducer/package.json`): `pnpm --dir web add ai@7.0.184 @ai-sdk/react@4.0.189` (that release depends on exactly `ai@7.0.184`; recheck with `npm view @ai-sdk/react@<v> dependencies` when the reducer pin moves). Only projects with `ai` install it.
+Add the client pinned to the reducer the gate checks (`tools/reducer/package.json`): `pnpm add ai@7.1.13 @ai-sdk/react@4.0.209` in `web/` (that release depends on exactly `ai@7.1.13`; recheck with `npm view @ai-sdk/react@<v> dependencies` when the reducer pin moves). Only projects with `ai` install it.
 
 ```tsx
 import { useChat } from "@ai-sdk/react";

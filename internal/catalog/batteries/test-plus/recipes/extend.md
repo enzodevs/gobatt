@@ -6,7 +6,7 @@ Choose a domain invariant with a deterministic oracle. Generate boundary-biased 
 
 ```sh
 go get pgregory.net/rapid@v1.3.0
-go get github.com/go-gremlins/gremlins@v0.6.0
+go get github.com/go-gremlins/gremlins@v0.9.2
 ```
 
 ## Verification

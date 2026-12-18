@@ -5,7 +5,7 @@ Enable the SDK only with an explicit DSN. Scrub request bodies, cookies, authori
 ## Lockset dependencies
 
 ```sh
-go get github.com/getsentry/sentry-go@v0.50.0
+go get github.com/getsentry/sentry-go@v0.50.1
 ```
 
 ## Verification

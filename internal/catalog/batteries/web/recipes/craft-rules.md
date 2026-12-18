@@ -35,6 +35,6 @@ Move only to show what changed or where it came from: 100–200 ms, ease-out, `t
 
 ## Performance
 
-- JavaScript at most 150 kB gzip (starter: about 112; `pnpm --dir web build` prints it). Over it, find the costly dependency, then try `tanstackRouter({ target: "react", autoCodeSplitting: true })` in `vite.config.ts`.
+- JavaScript at most 150 kB gzip (starter: about 112; `pnpm build` in `web/` prints it). Over it, find the costly dependency, then try `tanstackRouter({ target: "react", autoCodeSplitting: true })` in `vite.config.ts`.
 - Prefer `<dialog>`, `popover`, `<details>`, `<input type="date">` and CSS to a dependency. Never two component libraries.
 - Images: width, height, a modern format. System font, or one self-hosted variable font.

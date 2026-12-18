@@ -17,7 +17,7 @@ Add to `compose.yaml`:
 ```yaml
 services:
   mailpit:                 # no `ports`: its inbox opens every account
-    image: axllent/mailpit:v1.34.1
+    image: axllent/mailpit:v1.35.1
     environment: { MP_SMTP_TLS_CERT: /certs/mailpit.pem, MP_SMTP_TLS_KEY: /certs/mailpit-key.pem, MP_SMTP_REQUIRE_STARTTLS: "true", MP_MAX_MESSAGES: "500" }
     volumes: [./certs:/certs:ro]
   app:                     # add to what is there

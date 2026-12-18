@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -325,5 +328,101 @@ func TestMailedLinksHavePages(t *testing.T) {
 		if alone[p] != nil {
 			t.Errorf("%s installed without auth-password", p)
 		}
+	}
+}
+
+// The gate installed alone is the backend's gate minus the steps that need a
+// database, generated code and a server, from the same template lines.
+func TestGateAlone(t *testing.T) {
+	gate, err := RenderGate(Current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := Render("example.test/app", "app", Current, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, data := range gate {
+		text := string(data)
+		for _, backendOnly := range []string{"gobatt:", "@@", "docker compose", "generated-drift", "e2e", "huma", "problem.Write", "internal/db", ".env.example", "AI_FAKE"} {
+			if strings.Contains(text, backendOnly) {
+				t.Fatalf("gate-only %s mentions %q", p, backendOnly)
+			}
+		}
+		if strings.Contains(string(backend[p]), "gobatt:only") || strings.Contains(string(backend[p]), "gobatt:end-only") {
+			t.Fatalf("backend %s keeps a marker", p)
+		}
+	}
+	// Both renders must still be programs, and the gate's own policy must judge a module.
+	for kind, files := range map[string]map[string][]byte{"gate": gate, "backend": backend} {
+		dir := t.TempDir()
+		for _, p := range gatePaths {
+			if strings.HasPrefix(p, "scripts/") {
+				if err := os.WriteFile(filepath.Join(dir, path.Base(p)), files[p], 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		for _, check := range [][]string{{"bash", "-n", "check.sh"}, {"bash", "-n", "gate-check.sh"}, {"bash", "-n", "vuln.sh"}, {"python3", "-m", "py_compile", "gate-env.py", "gate-report.py", "test-policy.py"}} {
+			cmd := exec.CommandContext(t.Context(), check[0], check[1:]...)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s %v: %v\n%s", kind, check, err, out)
+			}
+		}
+	}
+	module := t.TempDir()
+	for p, data := range map[string]string{
+		"go.mod": "module example.test/plain\n\ngo 1.27.5\n", "a/a.go": "package a\n", "b/b.go": "package b\n", "profile": "mode: atomic\n",
+		"policy.py": string(gate["scripts/test-policy.py"]),
+		"pass":      `{"Action":"pass","Package":"example.test/plain/a","Test":"TestA"}` + "\n" + `{"Action":"pass","Package":"example.test/plain/b","Test":"TestB"}`,
+		"untested":  `{"Action":"pass","Package":"example.test/plain/a","Test":"TestA"}`,
+		"skipped":   `{"Action":"pass","Package":"example.test/plain/a","Test":"TestA"}` + "\n" + `{"Action":"skip","Package":"example.test/plain/b","Test":"TestB"}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(module, p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(module, p), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for events, want := range map[string]string{"pass": "", "untested": "", "skipped": "skipped test: TestB"} {
+		cmd := exec.CommandContext(t.Context(), "python3", "policy.py", "profile", events)
+		cmd.Dir = module
+		out, err := cmd.CombinedOutput()
+		if (want == "") != (err == nil) || !strings.Contains(string(out), want) {
+			t.Fatalf("gate policy on %s: %v\n%s", events, err, out)
+		}
+	}
+	if len(gate) != len(gatePaths)+1 || !strings.Contains(string(gate[".guardrails/SHA256SUMS"]), "  scripts/test-policy.py\n") {
+		t.Fatalf("gate files: %d", len(gate))
+	}
+	if !bytes.Equal(gate[".golangci.yml"], gate[".guardrails/golangci.yml"]) {
+		t.Fatal("the lint config and its trusted copy differ")
+	}
+	lock, err := Lock(Current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gate["scripts/gate-check.sh"]), "nilaway@"+lock.Modules["go.uber.org/nilaway"]) {
+		t.Fatal("gate does not pin NilAway")
+	}
+	for _, kept := range []string{"docker compose", "scripts/e2e.sh", "internal/db/sqlc"} {
+		if !strings.Contains(string(backend["scripts/gate-check.sh"]), kept) {
+			t.Fatalf("backend gate lost %q", kept)
+		}
+	}
+	if !strings.Contains(string(backend[".golangci.yml"]), "problem.Write") || !strings.Contains(string(backend["scripts/test-policy.py"]), "e2e-required.txt") {
+		t.Fatal("backend gate lost its own rules")
+	}
+	// Vet-style steps run in both: the gate alone drops no check a plain module can run.
+	for _, step := range []string{"step drift", "step coverage", "step fmt", "step lint", "step nolint", "step suppress", "step nilaway", "step critical", "step statements", "step test", "step vuln"} {
+		if !strings.Contains(string(gate["scripts/gate-check.sh"]), step) {
+			t.Fatalf("gate alone lost %q", step)
+		}
+	}
+	if _, err := RenderGate("2026.12.21"); err == nil {
+		t.Fatal("a release from before the gate could be installed alone rendered one")
 	}
 }

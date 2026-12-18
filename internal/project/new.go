@@ -22,15 +22,17 @@ import (
 )
 
 type Manifest struct {
-	EmbeddingDimensions int      `toml:"embedding_dimensions,omitempty"`
-	Module              string   `toml:"module"`
-	App                 string   `toml:"app"`
-	Version             string   `toml:"gobatt_version"`
-	Lockset             string   `toml:"lockset"`
-	Installed           []string `toml:"installed"`
-	Removed             []string `toml:"removed,omitempty"`
-	Drift               []string `toml:"drift,omitempty"`
-	Exceptions          []string `toml:"exceptions,omitempty"`
+	EmbeddingDimensions int    `toml:"embedding_dimensions,omitempty"`
+	Module              string `toml:"module"`
+	App                 string `toml:"app"`
+	Version             string `toml:"gobatt_version"`
+	Lockset             string `toml:"lockset"`
+	// Kind is "gate" for a Go module that has the quality gate and no backend.
+	Kind       string   `toml:"kind,omitempty"`
+	Installed  []string `toml:"installed"`
+	Removed    []string `toml:"removed,omitempty"`
+	Drift      []string `toml:"drift,omitempty"`
+	Exceptions []string `toml:"exceptions,omitempty"`
 }
 type Error struct {
 	Code int
@@ -149,7 +151,7 @@ func generate(ctx context.Context, dir string, formatPaths ...string) error {
 	_, app := fs.Stat(os.DirFS(dir), "web/package.json")
 	_, routes := fs.Stat(os.DirFS(dir), "web/src/routes")
 	if err := errors.Join(app, routes); err == nil {
-		if _, err := command(ctx, dir, "pnpm", "--dir", "web", "run", "--if-present", "routes"); err != nil {
+		if _, err := pnpm(ctx, dir, "web", "run", "--if-present", "routes"); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -157,12 +159,25 @@ func generate(ctx context.Context, dir string, formatPaths ...string) error {
 	}
 
 	format := append([]string{"golangci-lint", "fmt"}, formatPaths...)
-	for _, args := range [][]string{{"sqlc", "generate"}, {"go", "mod", "tidy"}, {"pnpm", "--dir", "tools/schema", "install", "--frozen-lockfile"}, {"scripts/gen.sh"}, format, format} {
-		if _, err := command(ctx, dir, args[0], args[1:]...); err != nil {
+	for _, args := range [][]string{{"sqlc", "generate"}, {"go", "mod", "tidy"}, {"pnpm"}, {"scripts/gen.sh"}, format, format} {
+		var err error
+		if args[0] == "pnpm" {
+			_, err = pnpm(ctx, dir, "tools/schema", "install", "--frozen-lockfile")
+		} else {
+			_, err = command(ctx, dir, args[0], args[1:]...)
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// pnpm runs inside the package: there the launcher picks the release that
+// package.json pins. From the project root it would run the host's default,
+// which refuses a package pinned to another.
+func pnpm(ctx context.Context, dir, pkg string, args ...string) (string, error) {
+	return command(ctx, filepath.Join(dir, pkg), "pnpm", args...)
 }
 
 // batteryPackages are the pnpm projects a battery may install; their tests run them.
@@ -175,7 +190,7 @@ func installBatteryPackages(ctx context.Context, dir string) error {
 		} else if err != nil {
 			return err
 		}
-		if _, err := command(ctx, dir, "pnpm", "--dir", p, "install", "--frozen-lockfile"); err != nil {
+		if _, err := pnpm(ctx, dir, p, "install", "--frozen-lockfile"); err != nil {
 			return err
 		}
 	}

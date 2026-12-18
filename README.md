@@ -55,7 +55,7 @@ The default includes password auth, transactional mail and durable jobs on DBOS.
 
 | What was exercised | What the repository records |
 | --- | --- |
-| Battery combinations | Lockset 2026.12.21 covers **core alone**, **retrieval with and without vector**, and **all 17 code batteries together**. [Recorded matrix](internal/catalog/locksets/2026.12.21.json) |
+| Battery combinations | Lockset 2026.12.22 covers **core alone**, **retrieval with and without vector**, and **all 17 code batteries together**. [Recorded matrix](internal/catalog/locksets/2026.12.22.json) |
 | Planted defects (0.1) | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. The 0.1.7 release ran this harness. It is heavy, so it runs by hand outside the repository. [Acceptance harness at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/acceptance.py) |
 | Database compatibility (0.1) | **PostgreSQL 18.7 and 19.0** both passed the then job-queue schema, pgvector distance and PostGIS intersection checks on Linux amd64. The current lockset ships 18.7. [Matrix and versions](docs/decisions/0002-postgres.md) |
 | Fresh agent (0.1) | The project reports a pass after **three rounds**. Using only the generated guidance, the agent had to build workspace-scoped bookmark search, prove isolation for identical titles, and justify an off-catalog phone library. Evaluation combines the gate with a human review of the query and tests. [Task and evaluation at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/validator.md) |
@@ -93,6 +93,17 @@ Every code battery states how it behaves with several server instances. Run `gob
 
 A route registered without an authorization decision does not compile, and direct `huma` route registration fails lint. The full **14-step gate** also starts Compose, regenerates contracts to detect drift, checks build inclusion and formatting, audits lint suppressions, enforces coverage floors, runs an API smoke test (HTTP requests to a local server, no browser) and calls govulncheck. It verifies trusted scripts and config before execution. [Gate steps](internal/catalog/core/scripts/gate-check.sh) · [Lint policy](.golangci.yml)
 
+### The gate alone
+
+Any Go module can have this gate without the backend: a standard-library service, a CLI, a library. At its root:
+
+```sh
+gobatt gate      # writes the lint config, the gate scripts, gobatt.toml and a note in AGENTS.md
+gobatt check     # 11 steps: no Compose, generated contracts or API smoke test
+```
+
+It needs Go, golangci-lint, govulncheck, Python 3, jq and ripgrep: no Docker, database or Node. The gate runs with a clean environment, so `GOFLAGS` or `GOVULNDB` in your shell cannot change its verdict. The rules are the backend's, minus the two that name its HTTP packages. The whole gate applies from the first run: a skipped test fails, a file outside the build fails (a file for another operating system counts) and half of the statements must be covered, counting every test together: a suite of integration tests alone can pass. `gobatt gate` refuses to replace a `.golangci.yml` or script that is yours and commits nothing. After a new gobatt release, run it again to refresh the gate; `gobatt doctor` names a linter on your PATH that is not the pinned one. In CI, install gobatt at this release and the pinned tools, then run `gobatt check`: it verifies the gate files before it runs them, which `scripts/check.sh` alone does not.
+
 ## 🧩 How it stays yours
 
 Wire handlers, jobs and tools in `cmd/server/app.go`: `configure` builds your service once, `options.Start` completes it with the running batteries and a context that ends at shutdown. Register routes with `auth.Get`/`Post`/… and an input that embeds `auth.Public`, `auth.SignedIn` or `auth.SessionOnly` or implements `Authorize`. Put domain code in `internal/<product>/`. Put product queries in `internal/db/queries/app/` and Goose migrations in `internal/db/migrations/app/`, with sequential IDs starting at 1000000. The generated skill and its battery recipes describe the available hooks. [Registration hook](internal/catalog/core/cmd/server/app.go.tmpl) · [Agent guidance](internal/catalog/core/AGENTS.md)
@@ -104,6 +115,7 @@ Wire handlers, jobs and tools in `cmd/server/app.go`: `configure` builds your se
 | Command | Use it to |
 | --- | --- |
 | `new DIR --module PATH [--with ai,retrieval]` | Create a gated project in a new or empty directory. |
+| `gate` | Install or refresh the quality gate alone at the root of any Go module. No backend. |
 | `list` · `show NAME` | Browse the catalog, then inspect one entry’s pins, files, recipes and curation. |
 | `add NAME` · `remove NAME` | Change batteries in a clean project and commit the result. `remove --drop-data NAME` writes a down migration for review. |
 | `check` · `doctor` | Run the verified gate, or inspect compatibility, local modifications, dependency drift and called vulnerabilities. |

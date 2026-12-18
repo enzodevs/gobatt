@@ -44,7 +44,7 @@ func Open(dir string) (http.Handler, error) {
 		return nil, fmt.Errorf("WEB_DIR: %w", err)
 	}
 	if info, err := root.Stat("index.html"); err != nil || info.IsDir() {
-		return nil, errors.Join(fmt.Errorf("WEB_DIR %s has no index.html: run pnpm --dir web build", dir), root.Close())
+		return nil, errors.Join(fmt.Errorf("WEB_DIR %s has no index.html: run pnpm build in web/", dir), root.Close())
 	}
 	return Handler(root.FS()), nil
 }

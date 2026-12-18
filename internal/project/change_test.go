@@ -158,7 +158,7 @@ func TestGenerateDerivesRouteTree(t *testing.T) {
 	}
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "pnpm.log")
 	t.Setenv("PNPM_LOG", log)
-	if err := os.WriteFile(filepath.Join(bin, "pnpm"), []byte("#!/bin/sh\necho \"$@\" >>\"$PNPM_LOG\"\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "pnpm"), []byte("#!/bin/sh\necho \"in $(basename \"$PWD\"): $*\" >>\"$PNPM_LOG\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -166,7 +166,7 @@ func TestGenerateDerivesRouteTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(log)
-	install, routes := strings.Index(string(got), "--dir web install"), strings.Index(string(got), "--dir web run --if-present routes")
+	install, routes := strings.Index(string(got), "in web: install"), strings.Index(string(got), "in web: run --if-present routes")
 	if err != nil || install < 0 || routes < install {
 		t.Fatalf("%v\n%s", err, got)
 	}
@@ -174,7 +174,7 @@ func TestGenerateDerivesRouteTree(t *testing.T) {
 	if err := errors.Join(removeFile(dir, "web/package.json"), os.Remove(log), generate(t.Context(), dir)); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(log); err != nil || strings.Contains(string(got), "--dir web") {
+	if got, err := os.ReadFile(log); err != nil || strings.Contains(string(got), "in web:") {
 		t.Fatalf("pnpm ran in a removed web app: %v\n%s", err, got)
 	}
 }
