@@ -52,7 +52,7 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 	sections := map[string]string{
 		"dimensions": strconv.Itoa(width), "toolkit": Module, "version": lock.Toolkit, "lockset": lock.ID, "toolchain": lock.Go,
 		"lint": lock.Modules["github.com/golangci/golangci-lint/v2"], "sqlc": lock.Modules["github.com/sqlc-dev/sqlc"], "vuln": lock.Modules["golang.org/x/vuln"], "nilaway": lock.Modules["go.uber.org/nilaway"],
-		"tika": lock.Images["tika"], "proxy": lock.Images["tika-ingress"], "app": strconv.Quote(app), "postgres": lock.Images["postgres"],
+		"tika": lock.Images["tika"], "proxy": lock.Images["tika-ingress"], "app": strconv.Quote(app), "postgres": lock.Images["postgres"], "pgmajor": major(lock.Postgres),
 	}
 	mods := strings.Fields("github.com/alexedwards/scs/pgxstore github.com/alexedwards/scs/v2 github.com/danielgtaylor/huma/v2 github.com/google/uuid github.com/jackc/pgx/v5 github.com/pressly/goose/v3 golang.org/x/time")
 	// Above what other modules ask for, to clear an advisory; locksets before
@@ -276,4 +276,11 @@ func collect(source fs.FS, dest map[string][]byte, root, prefix string) error {
 		dest[name] = data
 		return nil
 	})
+}
+
+// major names the local data volume: an image of one major version refuses to
+// start on the data of another, so each gets a volume of its own.
+func major(version string) string {
+	m, _, _ := strings.Cut(version, ".")
+	return m
 }

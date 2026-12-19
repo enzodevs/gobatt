@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 
 	"example.com/stack/internal/auth"
@@ -37,7 +38,12 @@ type ResolveFunc func(ctx context.Context, tx pgx.Tx, id Identity) (uuid.UUID, e
 
 type Service struct {
 	*auth.Service
-	Resolve   ResolveFunc
+	Resolve ResolveFunc
+	// Domain is the domain whose hosts the product serves itself: a sign-in
+	// begun at a verified host (httpx.WithOrigin) at it or under it ends at
+	// that host. Default: the host of PUBLIC_URL. Never a domain where
+	// someone else controls DNS: they could sign in as your users.
+	Domain    string
 	providers map[string]*provider
 }
 
@@ -53,6 +59,9 @@ func New(ctx context.Context, a *auth.Service, mux *http.ServeMux, origin string
 		return nil, err
 	}
 	s := &Service{Service: a, Resolve: resolve}
+	if u, err := url.Parse(origin); err == nil {
+		s.Domain = u.Hostname()
+	}
 	a.OnReclaim(func(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
 		return a.Q.WithTx(tx).DropStrangeIdentities(ctx, user)
 	})

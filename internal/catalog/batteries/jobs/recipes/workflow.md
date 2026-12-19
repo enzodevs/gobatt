@@ -22,6 +22,8 @@ func refund(ctx dbos.Context, r Refund) (string, error) {
 - Register in `registerApp`: `dbos.RegisterWorkflow(r.Jobs.DBOS, refund, dbos.WithWorkflowName("refund"))`, before the workers start.
 - Start it in the request's transaction, keyed by the business operation: `dbos.Enqueue[string](r.Jobs.DBOS, "jobs", "refund", r, dbos.WithEnqueueWorkflowID("refund-"+r.OrderID), dbos.WithEnqueueTransaction(tx))`. A repeated request finds the same workflow.
 - Deliver the approval from an authorized route: `dbos.Send(r.Jobs.DBOS, "refund-"+orderID, "approve", "decision", dbos.WithIdempotencyKey(...))`. Check the caller may approve that workspace's refund before sending.
+- After a crash, finished steps do not run again; the interrupted one runs again from its start, when a process starts with the same `DBOS__VMID` (`TestWorkflowResumesAfterTheProcessDies`). A step that pays or sends must carry an idempotency key built from the workflow's ID and the step, and the provider must honour it: otherwise a crash there charges twice. Put one effect in each step, so that a crash repeats only that one. A step that writes a file writes a temporary name and renames it.
+- A program a step runs (`exec.CommandContext(c, "ffmpeg", ...)`) can outlive a killed server and still be writing when the step starts again: give each attempt its own temporary name.
 - Code between steps must be deterministic: no clock, randomness, I/O or map iteration outside `RunAsStep`.
 - Changing the steps of a workflow already in flight breaks its replay. Drain or finish old ones first, then bump `jobs.Version`.
 - Schedules: `jobs.Schedule`, whose run may enqueue the workflow; global limits: `dbos.RegisterQueue` with `dbos.WithGlobalConcurrency` or `dbos.WithRateLimiter`.
@@ -29,4 +31,4 @@ func refund(ctx dbos.Context, r Refund) (string, error) {
 
 ## Verification
 
-Test the approval path end to end. Then kill the worker after the first step commits, restart it, deliver the decision, and assert exactly one external effect. Run `gobatt check`.
+Test the approval path end to end. The battery's test already kills a process inside a step and resumes it; test your own steps for what it cannot know: call each one twice and assert exactly one external effect. Run `gobatt check`.

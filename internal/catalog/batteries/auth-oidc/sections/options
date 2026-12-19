@@ -1,2 +1,4 @@
 // Identity is the product's say about a person arriving from a provider: whose account to open, or a refusal.
 Identity oidcauth.ResolveFunc
+// SignInDomain is the domain whose hosts you serve yourself, such as "example.com" for "school.example.com": a provider sign-in begun at one of them ends there. Default: the host of PUBLIC_URL.
+SignInDomain string

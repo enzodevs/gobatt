@@ -5,3 +5,5 @@ internal/oidcauth TestNativeToken
 internal/oidcauth TestProductResolvesIdentities
 internal/oidcauth TestReclaimDropsStrangeIdentities
 internal/oidcauth TestWhoseAccountOpens
+internal/oidcauth TestFlowReturnsToTheHostItBeganAt
+internal/oidcauth TestFlowStaysAwayFromAForeignHost

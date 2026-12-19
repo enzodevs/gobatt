@@ -11,10 +11,13 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/platform/problem"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-webauthn/webauthn/protocol"
@@ -55,7 +58,9 @@ type Config struct {
 	// them between subdomains. Changing it later makes every passkey useless.
 	Domain string
 	// Origins are further addresses of the product, like
-	// "https://school.example.com". PUBLIC_URL is always accepted.
+	// "https://school.example.com". PUBLIC_URL is always accepted, and so is
+	// the verified host of a request (httpx.WithOrigin) at Domain or under it,
+	// so hosts registered while the server runs need no entry here.
 	Origins []string
 }
 
@@ -215,6 +220,27 @@ func (o owner) descriptors() []protocol.CredentialDescriptor {
 	return known
 }
 
+// here is the verifier for this request: the configured one, which also
+// accepts the request's verified origin when that is Domain or a subdomain.
+// A browser gives a passkey to no other host, whatever is accepted here.
+func (s *Service) here(ctx context.Context) *webauthn.WebAuthn {
+	origin := httpx.Origin(ctx)
+	u, err := url.Parse(origin)
+	if err != nil || origin == "" || slices.Contains(s.web.Config.RPOrigins, origin) {
+		return s.web
+	}
+	if host := strings.ToLower(u.Hostname()); host != s.web.Config.RPID && !strings.HasSuffix(host, "."+s.web.Config.RPID) {
+		return s.web
+	}
+	c := *s.web.Config
+	c.RPOrigins = append(slices.Clone(c.RPOrigins), origin)
+	web, err := webauthn.New(&c)
+	if err != nil {
+		return s.web
+	}
+	return web
+}
+
 func (s *Service) addOptions(ctx context.Context, _ *auth.Proved) (*Options, error) {
 	if s.web == nil {
 		return nil, errNoDomain
@@ -251,7 +277,7 @@ func (s *Service) add(ctx context.Context, in *AddInput) (*PasskeyOut, error) {
 	if err != nil {
 		return nil, errPasskey
 	}
-	credential, err := s.web.CreateCredential(o, data, parsed)
+	credential, err := s.here(ctx).CreateCredential(o, data, parsed)
 	if err != nil {
 		slog.WarnContext(ctx, "passkey refused", "error", err)
 		return nil, errPasskey
@@ -415,7 +441,7 @@ func (s *Service) check(ctx context.Context, kind string, holder uuid.UUID, answ
 		if err := json.Unmarshal(row.Credential, &o.credentials[0]); err != nil {
 			return err
 		}
-		credential, err := s.web.ValidateLogin(o, data, parsed)
+		credential, err := s.here(ctx).ValidateLogin(o, data, parsed)
 		if err != nil {
 			slog.WarnContext(ctx, "passkey refused", "passkey", row.Passkey, "error", err)
 			return errLogin

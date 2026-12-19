@@ -7,7 +7,7 @@ Use this on a host that already runs a reverse proxy (Caddy, nginx, Traefik) for
 ```yaml
 services:
   db:
-    image: postgres:18.7-alpine   # use the pgvector image when `vector` is installed
+    image: postgres:19.0-alpine3.25   # use the pgvector image when `vector` is installed
     environment: { POSTGRES_USER: app, POSTGRES_DB: app, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}" }
     volumes: [db:/var/lib/postgresql]
     healthcheck: { test: ["CMD", "pg_isready", "-U", "app"], interval: 5s, retries: 20 }
@@ -27,6 +27,8 @@ volumes: { db: {}, blobs: {} }
 networks:        # a fixed address, so TRUSTED_PROXIES survives `docker compose down`
   default: { ipam: { config: [{ subnet: 10.203.0.0/24, gateway: 10.203.0.1 }] } }
 ```
+
+A database that already runs keeps the major version of its image (`postgres:18.7-alpine`): the image of another refuses to start on its data. To move, stop the app, `docker compose exec db pg_dumpall -U app > all.sql`, start the new image on a new volume and load the file with `psql`. The code needs nothing from 19.
 
 `.env` on the host (mode 600) holds every variable of `.env.example` that the installed batteries need, with production values:
 

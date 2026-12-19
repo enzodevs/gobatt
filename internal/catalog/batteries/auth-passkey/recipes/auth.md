@@ -8,6 +8,8 @@ People sign in with a fingerprint, a face or a device PIN. A passkey does not op
 options.Passkeys = passkey.Config{Name: "Example", Domain: "example.com", Origins: []string{"https://school.example.com"}}
 ```
 
+Hosts registered while the server runs need no `Origins`: one the product verified (core `verified-host` recipe, `httpx.WithOrigin`) is accepted when it is `Domain` or under it. A customer's own domain (`school.org`) cannot use these passkeys: browsers refuse.
+
 | Operation | Use |
 |---|---|
 | `POST /api/auth/passkey-login/options`, then `POST /api/auth/passkey-login` `{credential}` | Sign in. No address is asked: the browser lists its passkeys. |

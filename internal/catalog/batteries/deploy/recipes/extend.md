@@ -24,11 +24,13 @@ env:
   secret: [DATABASE_URL]    # add GEMINI_API_KEY, STRIPE_* … as installed
 accessories:
   db:
-    image: postgres:18.7-alpine   # use the pgvector image when `vector` is installed
+    image: postgres:19.0-alpine3.25   # use the pgvector image when `vector` is installed
     host: 203.0.113.10
     env: { secret: [POSTGRES_PASSWORD] }
-    directories: [data:/var/lib/postgresql/data]
+    directories: [data:/var/lib/postgresql]
 ```
+
+A database that already runs keeps the major version of its image and its mount: the image of another refuses its data (recipe `shared-host` has the move).
 
 `TRUSTED_PROXIES` is required behind any proxy: without it every visitor counts as the proxy's address and they all share one rate limit. List only addresses that nothing but your proxy can use. To check, open the site: `client` in the app's `request` log lines must be your public address. On a host with many Docker networks it may be outside `172.16.0.0/12`.
 

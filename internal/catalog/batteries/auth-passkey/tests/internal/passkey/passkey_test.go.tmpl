@@ -20,6 +20,7 @@ import (
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/passkey"
+	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/testdb"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -135,13 +136,26 @@ func newWorldAt(t *testing.T, publicURL string) *world {
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	accounts.Register(api)
 	passkeys.Register(api)
-	return &world{accounts, accounts.Handler(mux, nil, slog.New(slog.DiscardHandler))}
+	served := accounts.Handler(mux, nil, slog.New(slog.DiscardHandler))
+	// The product's middleware: hosts registered while the server runs.
+	return &world{accounts, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Host == school || r.Host == foreign {
+			r = r.WithContext(httpx.WithOrigin(r.Context(), "https://"+r.Host))
+		}
+		served.ServeHTTP(rw, r)
+	})}
 }
+
+const (
+	school  = "school.app.example.test"
+	foreign = "xapp.example.test" // registered, but outside the passkeys' domain
+)
 
 // browser keeps one session cookie.
 type browser struct {
 	*world
 	cookie *http.Cookie
+	host   string // where it is, when not at PUBLIC_URL
 }
 
 func (b *browser) call(t *testing.T, method, path string, body any) (int, string) {
@@ -152,6 +166,9 @@ func (b *browser) call(t *testing.T, method, path string, body any) (int, string
 	}
 	r := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/json")
+	if b.host != "" {
+		r.Host = b.host
+	}
 	if b.cookie != nil {
 		r.AddCookie(b.cookie)
 	}
@@ -186,7 +203,7 @@ func (w *world) signedIn(t *testing.T, email string, verified bool) (*browser, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &browser{w, &http.Cookie{Name: "session", Value: token}}, user
+	return &browser{world: w, cookie: &http.Cookie{Name: "session", Value: token}}, user
 }
 
 type options struct {
@@ -276,6 +293,45 @@ func TestPasskeySignsIn(t *testing.T) {
 	d.counter++
 	if status, _ := visitor.call(t, http.MethodPost, login, map[string]any{"credential": d.get(t, visitor.options(t, loginOptions).PublicKey.Challenge)}); status != http.StatusUnauthorized {
 		t.Fatal("a removed passkey signed in", status)
+	}
+}
+
+// A host registered while the server runs takes passkeys when the product
+// verified it and it lies under their domain; the browser's word is not enough.
+func TestPasskeyAtAVerifiedHost(t *testing.T) {
+	w := newWorld(t)
+	b, user := w.signedIn(t, uuid.NewString()+"@example.test", true)
+	try := func(host, from string) int {
+		t.Helper()
+		b.host = host
+		d := newDevice(t)
+		d.origin = from
+		status, _ := b.call(t, http.MethodPost, add, map[string]any{"name": "Phone", "credential": d.create(t, b.options(t, addOptions).PublicKey.Challenge)})
+		return status
+	}
+	if status := try("", "https://"+school); status != http.StatusBadRequest {
+		t.Fatal("an origin nobody verified was accepted", status)
+	}
+	if status := try(foreign, "https://"+foreign); status != http.StatusBadRequest {
+		t.Fatal("a host outside the domain was accepted", status)
+	}
+	if status := try(school, "https://evil.app.example.test"); status != http.StatusBadRequest {
+		t.Fatal("a verified host accepted another origin", status)
+	}
+	b.host = school
+	d := newDevice(t)
+	d.origin = "https://" + school
+	b.add(t, d)
+	visitor := &browser{world: w, host: school}
+	d.counter++
+	status, body := visitor.call(t, http.MethodPost, login, map[string]any{"credential": d.get(t, visitor.options(t, loginOptions).PublicKey.Challenge)})
+	if status != http.StatusOK || !strings.Contains(body, user.ID.String()) {
+		t.Fatal(status, body)
+	}
+	elsewhere := &browser{world: w}
+	d.counter++
+	if status, _ := elsewhere.call(t, http.MethodPost, login, map[string]any{"credential": d.get(t, elsewhere.options(t, loginOptions).PublicKey.Challenge)}); status != http.StatusUnauthorized {
+		t.Fatal("the host's origin was accepted where nobody verified it", status)
 	}
 }
 

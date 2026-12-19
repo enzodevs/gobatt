@@ -1,2 +1,3 @@
 providers,err:=oidcauth.New(ctx,accounts,mux,cfg.PublicURL,options.Identity);if err!=nil{return err}
+if options.SignInDomain!=""{providers.Domain=options.SignInDomain}
 providers.Register(api)

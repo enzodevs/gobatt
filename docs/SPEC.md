@@ -229,7 +229,7 @@ Versions are today's latest; the lockset is the source of truth after v0.1.
 | Toolchain | Go 1.27.5 | BSD | latest |
 | HTTP / CSRF / logs | stdlib ServeMux, CrossOriginProtection, slog | BSD | stdlib is enough |
 | Contract | Huma v2.41.0 (humago) | MIT | Go types → OpenAPI 3.1 |
-| Postgres | PostgreSQL 18.7 image owned by core; pgx v5.13.0 | PostgreSQL/MIT | PG 19.0 per D2 |
+| Postgres | PostgreSQL 19.0 image owned by core; pgx v5 | PostgreSQL/MIT | D2 |
 | Queries / migrations | sqlc v1.31.1, goose v3.30.2 | MIT | explicit `cmd/migrate` |
 | Config | caarlos0/env v11.4.2 | MIT | per-battery structs at boot |
 | Sessions | scs v2.9.0 + pgxstore (pinned pseudo-version) | MIT | opaque cookie token |
@@ -278,9 +278,9 @@ Versions are today's latest; the lockset is the source of truth after v0.1.
   toolchain-sensitive); the lockset pins the pseudo-version and the gate builds it with the
   project toolchain; production code only. Revisit if false positives exceed ~1/kLOC in
   battery code.
-- **D2 Postgres:** v0.1 ships **18.7**. PostgreSQL 19.0 (2026-11-19) becomes the default in
-  the first lockset whose matrix passes with pgvector, PostGIS and River on 19; until then the
-  result is recorded in `docs/decisions/`.
+- **D2 Postgres:** 19.0 since lockset 2026.12.23 (0.8.1), after the matrix passed on it with
+  pgvector; 18.7 before. Each major version has its own local volume, because an image
+  refuses the data of another.
 - **D3 Authorization is core**: every battery depends on workspace scoping.
 - **D4 OTel is a battery only**; core logs need no SDK.
 - Deliberately absent: ORM, Redis in core, DI container, validator tags, Temporal.

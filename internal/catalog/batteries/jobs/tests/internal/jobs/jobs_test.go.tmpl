@@ -2,10 +2,12 @@ package jobs_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,13 +22,142 @@ import (
 
 var database *pgxpool.Pool
 
+// A test that starts this process to kill it names its database and workflow.
+const (
+	crashEnv = "JOBS_CRASH_DATABASE"
+	crashID  = "JOBS_CRASH_WORKFLOW"
+)
+
 func TestMain(m *testing.M) {
+	if url := os.Getenv(crashEnv); url != "" {
+		fmt.Fprintln(os.Stderr, doomed(url, os.Getenv(crashID)))
+		os.Exit(1)
+	}
 	code, err := testdb.Run(func(p *pgxpool.Pool) int { database = p; return m.Run() })
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		code = 1
 	}
 	os.Exit(code)
+}
+
+// lesson is a workflow like the processing of an upload: three steps, each
+// with an effect the test can count. stall holds the second one forever.
+func lesson(pool *pgxpool.Pool, stall bool) func(dbos.Context, string) (string, error) {
+	return func(ctx dbos.Context, id string) (string, error) {
+		for _, name := range []string{"extract", "transcribe", "publish"} {
+			_, err := dbos.RunAsStep(ctx, func(c context.Context) (struct{}, error) {
+				if _, err := pool.Exec(c, "INSERT INTO crash_runs(step) VALUES($1)", name); err != nil {
+					return struct{}{}, err
+				}
+				if stall && name == "transcribe" {
+					<-c.Done()
+					return struct{}{}, c.Err()
+				}
+				return struct{}{}, nil
+			}, dbos.WithStepName(name))
+			if err != nil {
+				return "", err
+			}
+		}
+		return "done " + id, nil
+	}
+}
+
+// doomed is the process the test kills: it starts the workflow and never
+// leaves its second step.
+func doomed(url, id string) error {
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		return err
+	}
+	s, err := jobs.New(ctx, pool, slog.New(slog.DiscardHandler))
+	if err != nil {
+		return err
+	}
+	dbos.RegisterWorkflow(s.DBOS, lesson(pool, true), dbos.WithWorkflowName("lesson"))
+	if err := s.Start(); err != nil {
+		return err
+	}
+	if _, err := dbos.Enqueue[string](s.DBOS, "jobs", "lesson", id, dbos.WithEnqueueWorkflowID(id)); err != nil {
+		return err
+	}
+	time.Sleep(2 * time.Minute) // the test kills it long before; alone, it leaves
+	return errors.New("nobody killed this process")
+}
+
+// A process killed in the middle of a workflow loses nothing that a step
+// finished: the next process with the host's ID runs the interrupted step
+// again, from its start, and goes on. So a step with a paid or outside effect
+// needs an idempotency key; the steps before it are not paid twice.
+func TestWorkflowResumesAfterTheProcessDies(t *testing.T) {
+	t.Setenv("WORKER_IN_SERVER", "true")
+	t.Setenv("DBOS__VMID", "crashed-host")
+	if _, err := database.Exec(t.Context(), "CREATE TABLE IF NOT EXISTS crash_runs(step text NOT NULL); TRUNCATE crash_runs"); err != nil {
+		t.Fatal(err)
+	}
+	id := "lesson-" + rand.Text()
+	runs := func() string {
+		t.Helper()
+		var got string
+		if err := database.QueryRow(t.Context(), "SELECT coalesce(string_agg(step||' '||n, ', ' ORDER BY first),'') FROM (SELECT step, count(*) n, min(ctid) first FROM crash_runs GROUP BY step) s").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	until := func(want string) {
+		t.Helper()
+		for deadline := time.Now().Add(time.Minute); runs() != want; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("steps ran: %q, want %q", runs(), want)
+			}
+		}
+	}
+	process := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$")
+	process.Env = append(os.Environ(), crashEnv+"="+database.Config().ConnString(), crashID+"="+id)
+	process.Stderr = os.Stderr
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var killed bool
+	t.Cleanup(func() {
+		if !killed {
+			t.Log("stopped the process:", process.Process.Kill(), process.Wait())
+		}
+	})
+	until("extract 1, transcribe 1")
+	killed = true
+	if err := process.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Wait(); err == nil {
+		t.Fatal("the process was not killed")
+	}
+	s, err := jobs.New(t.Context(), database, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbos.RegisterWorkflow(s.DBOS, lesson(database, false), dbos.WithWorkflowName("lesson"))
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Stop(10 * time.Second); err != nil {
+			t.Error(err)
+		}
+	})
+	until("extract 1, transcribe 2, publish 1")
+	handle, err := dbos.RetrieveWorkflow[string](s.DBOS, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := handle.GetResult(); err != nil || got != "done "+id {
+		t.Fatal(got, err)
+	}
+	if got := runs(); got != "extract 1, transcribe 2, publish 1" {
+		t.Fatal("a finished workflow ran again:", got)
+	}
 }
 
 func TestWorkerConfiguration(t *testing.T) {

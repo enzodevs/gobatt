@@ -144,7 +144,7 @@ func TestSyntheticSchemaMatchesRelease(t *testing.T) {
 		}
 	}
 	for owner, n := range owners {
-		want := map[string]int{"webhooks": 3, "payments": 3, "notifications": 2, "auth-password": 2, "auth-code": 2, "auth-oidc": 2, "core": 5}[path.Base(owner)]
+		want := map[string]int{"webhooks": 3, "payments": 3, "notifications": 2, "auth-password": 2, "auth-code": 2, "auth-oidc": 3, "core": 5}[path.Base(owner)]
 		if want == 0 {
 			want = 1
 		}

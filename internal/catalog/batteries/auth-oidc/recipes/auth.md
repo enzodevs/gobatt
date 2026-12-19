@@ -1,6 +1,6 @@
 # Google, GitHub, Apple or another provider
 
-Each provider is on when its client ID is set, in `.env`. Register `PUBLIC_URL/api/auth/<slug>/callback` at the provider.
+Each provider is on when its client ID is set, in `.env`. Register `PUBLIC_URL/api/auth/<slug>/callback` at the provider: one address, however many hosts the product answers at. A sign-in begun at a host the product verified (core `verified-host` recipe, `httpx.WithOrigin`) passes through that address and ends at the host it began at, with the session there, when that host is under a domain you serve yourself: set `options.SignInDomain = "example.com"` in `configure` for `school.example.com` (default: the host of `PUBLIC_URL`). At a customer's own domain a provider sign-in fails, on purpose: whoever controls that DNS could sign in as anyone. Send those people to a host of yours.
 
 | Provider | Settings |
 |---|---|

@@ -21,6 +21,7 @@ import (
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
 	"example.com/stack/internal/oidcauth"
+	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/platform/problem"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/danielgtaylor/huma/v2"
@@ -134,9 +135,22 @@ func newWorld(t *testing.T) *world {
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	w.accounts.Register(api)
 	w.providers.Register(api)
-	w.handler = w.accounts.Handler(mux, nil, slog.New(slog.DiscardHandler))
+	served := w.accounts.Handler(mux, nil, slog.New(slog.DiscardHandler))
+	// The product's middleware: one registered host besides PUBLIC_URL's.
+	w.handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		// The second is a customer's own domain; the third arrives through an
+		// ingress that rewrote Host.
+		if r.Host == school || r.Host == "school.org" {
+			r = r.WithContext(httpx.WithOrigin(r.Context(), "https://"+r.Host))
+		} else if r.Header.Get("X-Public-Host") == school {
+			r = r.WithContext(httpx.WithOrigin(r.Context(), "https://"+school))
+		}
+		served.ServeHTTP(rw, r)
+	})
 	return w
 }
+
+const school = "school.app.example.test"
 
 // token is an ID token about w.who.
 func (w *world) token(t *testing.T, issuer, audience, nonce string) string {
@@ -157,10 +171,14 @@ func someone(email string) person {
 type browser struct {
 	*world
 	cookie *http.Cookie
+	host   string // where it is, when not at PUBLIC_URL
 }
 
 func (b *browser) send(t *testing.T, r *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
+	if b.host != "" {
+		r.Host = b.host
+	}
 	if b.cookie != nil {
 		r.AddCookie(b.cookie)
 	}
@@ -269,6 +287,89 @@ func TestGoogleBinding(t *testing.T) {
 	}
 	if w.provided != 1 {
 		t.Fatal("provisioned", w.provided)
+	}
+}
+
+// A cookie belongs to one host and the provider knows one callback address:
+// a flow begun at a registered host is finished there.
+func TestFlowReturnsToTheHostItBeganAt(t *testing.T) {
+	w := newWorld(t)
+	at, main := &browser{world: w, host: school}, &browser{world: w}
+	at.who = someone(fresh())
+	leave := mustQuery(t, at.get(t, "/api/auth/google?next=/home").Header().Get("Location"))
+	if to := leave.Get("redirect_uri"); to != "http://app.example.test/api/auth/google/callback" {
+		t.Fatal("the provider was given another callback", to)
+	}
+	w.nonce = leave.Get("nonce")
+	back := "/api/auth/google/callback?code=c&state=" + leave.Get("state")
+	rec := main.get(t, back)
+	to, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || rec.Code != http.StatusSeeOther || to.Scheme+"://"+to.Host+to.Path != "https://"+school+"/api/auth/google/callback" || to.Query().Get("state") != leave.Get("state") || to.Query().Get("code") != "c" {
+		t.Fatal("the callback did not return to the host of the flow", rec.Code, to, err)
+	}
+	if rec := (&browser{world: w, host: school}).get(t, back); rec.Code != http.StatusUnauthorized {
+		t.Fatal("another browser finished the flow there", rec.Code)
+	}
+	if rec := at.get(t, back); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/home" {
+		t.Fatal(rec.Code, rec.Header().Get("Location"), rec.Body)
+	}
+	if at.me(t).Email == "" {
+		t.Fatal("no session at the host")
+	}
+	if rec := main.get(t, back); rec.Code != http.StatusUnauthorized {
+		t.Fatal("a spent flow still sends browsers away", rec.Code, rec.Header().Get("Location"))
+	}
+	// It is sent once: a host that lost its registration, or an ingress that
+	// rewrites Host, ends the flow where it is and does not loop.
+	for _, arrive := range []func(*http.Request){
+		func(r *http.Request) { r.Host = "gone.example.test" },
+		func(r *http.Request) { r.Host = "internal:8080"; r.Header.Set("X-Public-Host", school) },
+	} {
+		leave = mustQuery(t, at.get(t, "/api/auth/google").Header().Get("Location"))
+		w.nonce = leave.Get("nonce")
+		there, err := url.Parse(main.get(t, "/api/auth/google/callback?code=c&state="+leave.Get("state")).Header().Get("Location"))
+		if err != nil || there.Host != school {
+			t.Fatal(there, err)
+		}
+		r := httptest.NewRequestWithContext(w.base, http.MethodGet, there.RequestURI(), nil)
+		r.AddCookie(at.cookie)
+		arrive(r)
+		rec := httptest.NewRecorder()
+		w.handler.ServeHTTP(rec, r)
+		if to := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || to != "/" {
+			t.Fatal("a returned flow was sent on", rec.Code, to)
+		}
+	}
+}
+
+// Whoever controls the DNS of a customer's domain could begin a flow there,
+// give the provider's link to someone else and read their answer: the callback
+// sends nothing to a host outside the domain the product serves.
+func TestFlowStaysAwayFromAForeignHost(t *testing.T) {
+	w := newWorld(t)
+	theirs, victim := &browser{world: w, host: "school.org"}, &browser{world: w}
+	w.who = someone(fresh())
+	leave := mustQuery(t, theirs.get(t, "/api/auth/google").Header().Get("Location"))
+	w.nonce = leave.Get("nonce")
+	back := "/api/auth/google/callback?code=c&state=" + leave.Get("state")
+	if rec := victim.get(t, back); rec.Code != http.StatusUnauthorized || rec.Header().Get("Location") != "" {
+		t.Fatal("the answer of another browser left for a foreign host", rec.Code, rec.Header().Get("Location"))
+	}
+	// The same person at a host of the product: nobody else's browser finishes it.
+	ours := &browser{world: w, host: school}
+	leave = mustQuery(t, ours.get(t, "/api/auth/google").Header().Get("Location"))
+	w.nonce = leave.Get("nonce")
+	sent := victim.get(t, "/api/auth/google/callback?code=c&state="+leave.Get("state")).Header().Get("Location")
+	there, err := url.Parse(sent)
+	if err != nil || there.Host != school {
+		t.Fatal(sent, err)
+	}
+	arrived := &browser{world: w, host: school}
+	if rec := arrived.get(t, there.RequestURI()); rec.Code != http.StatusUnauthorized {
+		t.Fatal("a browser that did not begin the flow finished it", rec.Code)
+	}
+	if status, _ := arrived.call(t, http.MethodGet, "/api/auth/me", nil); status == http.StatusOK {
+		t.Fatal("it got a session")
 	}
 }
 

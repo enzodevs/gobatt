@@ -13,6 +13,7 @@ import (
 
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
+	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/platform/problem"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
@@ -82,7 +83,7 @@ func (s *Service) store(ctx context.Context, p *provider, purpose Purpose, f flo
 		if _, e := tx.Exec(ctx, "DELETE FROM oidc_flows WHERE expires<=now() OR (binding=$1 AND (state IN (SELECT state FROM oidc_flows WHERE binding=$1 ORDER BY expires DESC,state OFFSET 7) OR ($2='native' AND purpose=$2 AND provider=$3)))", binding, purpose, p.Slug); e != nil {
 			return e
 		}
-		_, e := tx.Exec(ctx, "INSERT INTO oidc_flows(binding,state,nonce,verifier,provider,purpose,next,user_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", binding, f.state, f.nonce, f.verifier, p.Slug, purpose, landing(next), user)
+		_, e := tx.Exec(ctx, "INSERT INTO oidc_flows(binding,state,nonce,verifier,provider,purpose,next,user_id,origin) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", binding, f.state, f.nonce, f.verifier, p.Slug, purpose, landing(next), user, s.home(ctx))
 		return e
 	})
 	if err != nil {
@@ -114,8 +115,51 @@ func formCallback(w http.ResponseWriter, r *http.Request, c Config) {
 	http.Redirect(w, r, c.Path()+"/callback?"+q.Encode(), http.StatusSeeOther)
 }
 
+// home is the verified host a flow began at, when the callback may send the
+// provider's answer there: a host at Domain or under it, which the product
+// serves itself. Whoever controls the DNS of any other host could begin a flow
+// there, hand its provider link to someone else and read their answer.
+func (s *Service) home(ctx context.Context) string {
+	origin := httpx.Origin(ctx)
+	u, err := url.Parse(origin)
+	domain := strings.ToLower(s.Domain)
+	if err != nil || origin == "" || domain == "" {
+		return ""
+	}
+	if host := strings.ToLower(u.Hostname()); host != domain && !strings.HasSuffix(host, "."+domain) {
+		return ""
+	}
+	return origin
+}
+
+// elsewhere is the callback's address on the host where the flow began, or ""
+// when this request is already there. Providers know one callback address,
+// PUBLIC_URL's, and the session cookie belongs to one host: a flow begun at
+// another host goes back to it once, and is finished only there, by the
+// browser that began it. The origin comes from the database, never from the
+// request.
+func (s *Service) elsewhere(r *http.Request, p *provider) string {
+	if r.URL.Query().Has("returned") {
+		return ""
+	}
+	var origin string
+	if err := s.Pool.QueryRow(r.Context(), "SELECT origin FROM oidc_flows WHERE state=$1 AND provider=$2 AND expires>now()", r.URL.Query().Get("state"), p.Slug).Scan(&origin); err != nil {
+		return ""
+	}
+	u, err := url.Parse(origin)
+	if err != nil || origin == "" || origin == httpx.Origin(r.Context()) || strings.EqualFold(u.Host, r.Host) {
+		return ""
+	}
+	q := url.Values{"state": {r.URL.Query().Get("state")}, "code": {r.URL.Query().Get("code")}, "returned": {"1"}}
+	return origin + p.Path() + "/callback?" + q.Encode()
+}
+
 func (s *Service) callback(w http.ResponseWriter, r *http.Request, p *provider) {
 	ctx := r.Context()
+	if there := s.elsewhere(r, p); there != "" {
+		http.Redirect(w, r, there, http.StatusSeeOther)
+		return
+	}
 	var nonce, pkce, next string
 	var purpose Purpose
 	var user pgtype.UUID

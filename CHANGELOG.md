@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.1
+
+PostgreSQL 19, sign-in at the product's other hosts, and a test that kills a process in the middle of a workflow. Nothing breaking in Go code. One migration, with `auth-oidc`.
+
+**Action required**
+- The local database moves to PostgreSQL 19.0 and starts empty, in a new volume (`<project>_pg19`): the image of one major version refuses the data of another. `scripts/dev.sh` migrates it; load your seed again. The old data stays in the volume `<project>_pgdata`: dump it with the old image if you want it, then `docker volume rm` it.
+- A database in production is not touched and keeps the image it runs. Nothing in the code needs 19. To move it, see the `deploy` recipe `shared-host`.
+- With `deploy` and Kamal: the recipe mounted the database at `/var/lib/postgresql/data`, where the images of PostgreSQL 18 and 19 refuse to start. If your `deploy.yml` has that line and the database runs, it is an older image: keep it. A new one mounts `/var/lib/postgresql`.
+
+Sign-in at other hosts (for products that answer at one host per customer, recipe `verified-host`)
+- `auth-oidc`: **Fixed:** a sign-in with Google, GitHub or Apple begun at a host other than `PUBLIC_URL`'s always failed: the provider returns to one address and the session cookie belongs to one host. The callback now sends the browser back to the host the flow began at, which finishes it, when the product verified that host with `httpx.WithOrigin` and it lies under a domain you serve yourself: set `options.SignInDomain = "example.com"` (default: the host of `PUBLIC_URL`). Only the browser that began the flow can finish it there. At a customer's own domain a provider sign-in still fails, on purpose: whoever controls that DNS could begin a flow, hand the provider's link to someone else and sign in as them. One callback address at the provider serves every host. Migration `00203`.
+- `auth-passkey`: a verified host at the passkeys' domain or under it is accepted without being listed in `passkey.Config.Origins`, so hosts registered while the server runs work without a restart.
+
+jobs
+- New test `TestWorkflowResumesAfterTheProcessDies`, required by the gate: it kills a process inside the second of three steps and starts another. The finished step does not run again, the interrupted one runs again from its start, and the workflow ends once.
+- Recipe `workflow`: a step that pays or sends needs an idempotency key the provider honours, one effect a step, and a temporary file name for each attempt.
+
+Core
+- Lockset 2026.12.23: PostgreSQL 19.0 (`postgres:19.0-alpine3.25`, pgvector 1.0.0 and PostGIS 3.7 images for 19). No Go module changed.
+
 ## 0.8.0
 
 The gate for any Go module, and every pin moved to its newest release. Nothing breaking in Go code. Existing projects get no migration.

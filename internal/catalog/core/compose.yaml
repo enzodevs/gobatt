@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
       POSTGRES_DB: ${POSTGRES_DB:?set in .env}
     volumes:
-      - pgdata:/var/lib/postgresql
+      - pg@@pgmajor@@:/var/lib/postgresql
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
@@ -16,4 +16,4 @@ services:
       timeout: 2s
       retries: 30
 volumes:
-  pgdata:
+  pg@@pgmajor@@:
