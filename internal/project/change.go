@@ -455,15 +455,11 @@ func prepareChange(ctx context.Context, dir, before string, fn func(string, stri
 		return "", err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
-	stage := filepath.Join(temp, "project")
-	if _, err := command(ctx, dir, "git", "worktree", "add", "-q", "--detach", stage, before); err != nil {
+	stage, cleanup, err := projectWorktree(ctx, dir, temp, before)
+	if err != nil {
 		return "", err
 	}
-	defer func() {
-		cleanup := context.WithoutCancel(ctx)
-		_, e := command(cleanup, dir, "git", "worktree", "remove", "--force", stage)
-		err = errors.Join(err, e)
-	}()
+	defer func() { err = errors.Join(err, cleanup()) }()
 	if err := fn(stage, temp); err != nil {
 		return "", err
 	}
@@ -564,14 +560,14 @@ func Change(ctx context.Context, dir, name string, adding, force, drop bool) (su
 		if err := withServices(ctx, stage, func() error { return Check(ctx, stage) }); err != nil {
 			return err
 		}
-		if _, err := command(ctx, stage, "git", "add", "-A"); err != nil {
+		if _, err := worktreeGit(ctx, stage, "add", "-A", "--", "."); err != nil {
 			return err
 		}
 		if err := verifyStaged(ctx, stage, next); err != nil {
 			return err
 		}
 		phase(ctx, "Publishing battery changes")
-		return gitCommit(ctx, stage, msg)
+		return worktreeCommit(ctx, stage, msg)
 	})
 	if err != nil {
 		return "", err

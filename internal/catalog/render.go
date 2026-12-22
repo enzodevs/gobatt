@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"go/format"
 	"io/fs"
 	"maps"
 	"path"
@@ -178,6 +179,13 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 	}
 	for p, data := range files {
 		files[p] = bytes.ReplaceAll(fill(data, "backend", sections), []byte("example.com/stack"), []byte(module))
+	}
+	if id == Current {
+		const server = "cmd/server/batteries_gen.go"
+		files[server], err = format.Source(files[server])
+		if err != nil {
+			return nil, fmt.Errorf("format %s: %w", server, err)
+		}
 	}
 	files[".guardrails/SHA256SUMS"] = checksums(files)
 	return files, nil

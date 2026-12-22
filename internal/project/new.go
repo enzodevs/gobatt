@@ -77,6 +77,9 @@ func command(ctx context.Context, dir string, name string, args ...string) (stri
 		}
 		return strings.TrimSpace(string(out)), fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, out)
 	}
+	if slices.Contains(args, "--show-prefix") || slices.Contains(args, "-z") {
+		return strings.TrimSuffix(string(out), "\n"), nil
+	}
 	return strings.TrimSpace(string(out)), nil
 }
 
@@ -90,9 +93,6 @@ func write(dir, name string, data []byte) (err error) {
 		return err
 	}
 	mode := fs.FileMode(0o600)
-	if strings.HasPrefix(name, "ops/") {
-		mode = 0o644
-	}
 	if strings.HasPrefix(name, "scripts/") && strings.HasSuffix(name, ".sh") {
 		mode = 0o700
 	}
@@ -250,11 +250,6 @@ func archivedGate(ctx context.Context, dir string, m Manifest) (err error) {
 	return err
 }
 
-func gitCommit(ctx context.Context, dir, message string) error {
-	_, err := command(ctx, dir, "git", "-c", "user.name=gobatt", "-c", "user.email=gobatt@localhost", "commit", "-qm", message)
-	return err
-}
-
 // The allocator writes this header exclusively before starting Compose. On a
 // failed startup it distinguishes a partially created stack from an unused name.
 func serviceReserved(dir, project string) (bool, error) {
@@ -270,6 +265,41 @@ func serviceReserved(dir, project string) (bool, error) {
 	return string(data) == header, errors.Join(e, f.Close())
 }
 
+// Docker bind mounts preserve host permissions. Both creation and a fresh
+// Git checkout apply the caller's umask, so set the mode in the disposable
+// project just before Compose starts. Never widen permissions via a symlink.
+func prepareProxyMount(dir string) (err error) {
+	const config = "ops/tika-proxy.cfg"
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	info, err := root.Lstat(config)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("expected regular proxy configuration: %s", config)
+	}
+	f, err := root.Open(config)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, opened) {
+		return fmt.Errorf("proxy configuration changed: %s", config)
+	}
+	return f.Chmod(0o644)
+}
+
 // The allocator derives its unique Compose identity from this disposable worktree.
 func withServices(ctx context.Context, dir string, run func() error) (err error) {
 	if _, e := os.Lstat(filepath.Join(dir, ".env")); !errors.Is(e, fs.ErrNotExist) {
@@ -277,6 +307,9 @@ func withServices(ctx context.Context, dir string, run func() error) (err error)
 			return e
 		}
 		return pre(errors.New("refusing to replace existing .env in disposable worktree"))
+	}
+	if err := prepareProxyMount(dir); err != nil {
+		return err
 	}
 	absolute, e := filepath.EvalSymlinks(dir)
 	if e != nil {
@@ -341,16 +374,15 @@ func NewWithWidth(ctx context.Context, target, mod string, names []string, width
 	if err != nil {
 		return "", err
 	}
-	stage, err := os.MkdirTemp(filepath.Dir(dest), ".gobatt-new-")
+	temp, err := os.MkdirTemp(filepath.Dir(dest), ".gobatt-new-")
 	if err != nil {
 		return "", err
 	}
-	published := false
-	defer func() {
-		if !published {
-			err = errors.Join(err, os.RemoveAll(stage))
-		}
-	}()
+	defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
+	stage, env, err := scaffoldStage(ctx, temp, dest)
+	if err != nil {
+		return "", err
+	}
 	m := Manifest{EmbeddingDimensions: width, Module: mod, App: filepath.Base(dest), Version: catalog.Version, Lockset: catalog.Current}
 	for _, b := range order {
 		m.Installed = append(m.Installed, b.Name)
@@ -382,8 +414,11 @@ func NewWithWidth(ctx context.Context, target, mod string, names []string, width
 			return "", err
 		}
 	}
-	if _, err = command(ctx, stage, "git", "init", "-q"); err != nil {
-		return "", err
+	stageGit := func(args ...string) (string, error) {
+		if env == nil {
+			return command(ctx, stage, "git", args...)
+		}
+		return command(ctx, stage, "env", append(env, args...)...)
 	}
 	phase(ctx, "Generating project")
 	if err := generate(ctx, stage); err != nil {
@@ -401,26 +436,36 @@ func NewWithWidth(ctx context.Context, target, mod string, names []string, width
 			return "", e
 		}
 	}
+	var paths string
 	phase(ctx, "Running generated project gate")
 	if err := withServices(ctx, stage, func() error {
-		if _, err := command(ctx, stage, "git", "add", "."); err != nil {
+		if _, err := stageGit("add", "."); err != nil {
 			return err
+		}
+		if env != nil {
+			list, e := stageGit("ls-files", "-z")
+			if e != nil {
+				return e
+			}
+			if e := verifyScaffold(stage, list); e != nil {
+				return e
+			}
+			paths = list
 		}
 		if err := gate(ctx, stage); err != nil {
 			return err
 		}
-		_, err := command(ctx, stage, "git", "diff", "--exit-code")
+		_, err := stageGit("diff", "--exit-code", "--", ".")
 		return err
 	}); err != nil {
 		return "", err
 	}
 	phase(ctx, "Publishing scaffold")
-	if err := gitCommit(ctx, stage, "Scaffold gated Go backend"); err != nil {
-		return "", err
-	}
-	head, err = command(ctx, stage, "git", "rev-parse", "--short", "HEAD")
-	if err != nil {
-		return "", err
+	if env == nil {
+		head, err = scaffoldCommit(ctx, stage, false)
+		if err != nil {
+			return "", err
+		}
 	}
 	if err := targetReady(dest); err != nil {
 		return "", pre(err)
@@ -428,6 +473,54 @@ func NewWithWidth(ctx context.Context, target, mod string, names []string, width
 	if err := syscall.Rename(stage, dest); err != nil {
 		return "", err
 	}
-	published = true
+	if env != nil {
+		args := append([]string{"--literal-pathspecs", "add", "--"}, strings.Split(strings.TrimSuffix(paths, "\x00"), "\x00")...)
+		if _, e := command(ctx, dest, "git", args...); e != nil {
+			return "", e
+		}
+		return scaffoldCommit(ctx, dest, true)
+	}
 	return head, nil
+}
+
+func scaffoldCommit(ctx context.Context, dir string, published bool) (string, error) {
+	if err := gitCommit(ctx, dir, "Scaffold gated Go backend"); err != nil {
+		if published {
+			return "", fmt.Errorf("scaffold left in %s after commit failure; review staged files there, fix the error and run git commit --only -- .: %w", dir, err)
+		}
+		return "", err
+	}
+	return command(ctx, dir, "git", "rev-parse", "--short", "HEAD")
+}
+
+// Before the gate, every file in the fresh scaffold is ours except local
+// services and package caches. Include generated files, symlinks and snapshots.
+func verifyScaffold(stage, list string) error {
+	tracked := map[string]bool{}
+	for p := range strings.SplitSeq(list, "\x00") {
+		tracked[p] = true
+	}
+	var missing []string
+	err := fs.WalkDir(os.DirFS(stage), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "node_modules" || p == ".var" || p == "web/dist" {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if p != ".env" && !tracked[p] {
+			missing = append(missing, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return pre(fmt.Errorf("scaffold files missing from Git index (check ignore rules): %s", strings.Join(missing, ", ")))
+	}
+	return nil
 }

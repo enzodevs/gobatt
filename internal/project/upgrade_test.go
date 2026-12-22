@@ -14,12 +14,23 @@ import (
 	"github.com/enzodevs/gobatt/internal/catalog"
 )
 
-func TestUpgradeResolution(t *testing.T)                               { exerciseUpgrade(t, false) }
-func TestInterruptedPublicationResumesVerifiedResolution(t *testing.T) { exerciseUpgrade(t, true) }
-func exerciseUpgrade(t *testing.T, interrupt bool) {
+func TestUpgradeResolution(t *testing.T) {
+	projectLayouts(t, func(t *testing.T, dir string) {
+		t.Helper()
+		exerciseUpgrade(t, false, dir)
+	})
+}
+
+func TestInterruptedPublicationResumesVerifiedResolution(t *testing.T) {
+	projectLayouts(t, func(t *testing.T, dir string) {
+		t.Helper()
+		exerciseUpgrade(t, true, dir)
+	})
+}
+
+func exerciseUpgrade(t *testing.T, interrupt bool, dir string) {
 	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/upgrade", []string{"auth-password", "web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -175,88 +186,95 @@ func TestBinaryAndDeletedConflictsResume(t *testing.T) {
 		{"deleted keep", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stubCommands(t)
-			dir := filepath.Join(t.TempDir(), "app")
-			if _, err := New(t.Context(), dir, "example.test/conflicts", nil); err != nil {
-				t.Fatal(err)
-			}
-			const path = "owner.asset"
-			if err := write(dir, ".gobatt/base/"+path, []byte("old")); err != nil {
-				t.Fatal(err)
-			}
-			if tc.local != nil {
-				if err := write(dir, path, []byte(*tc.local)); err != nil {
+			projectLayouts(t, func(t *testing.T, dir string) {
+				t.Helper()
+
+				stubCommands(t)
+				if _, err := New(t.Context(), dir, "example.test/conflicts", nil); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if _, err := command(t.Context(), dir, "git", "add", "."); err != nil {
-				t.Fatal(err)
-			}
-			if err := gitCommit(t.Context(), dir, "Owner version"); err != nil {
-				t.Fatal(err)
-			}
-			head, err := clean(t.Context(), dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, abort := range []bool{true, false} {
-				_, err := prepareChange(t.Context(), dir, head, func(stage, _ string) error {
-					base, err := snapshot(stage)
-					if err != nil {
-						return err
-					}
-					base[path] = []byte("incoming")
-					conflicts, err := reconcile(t.Context(), stage, base)
-					if err != nil {
-						return err
-					}
-					if len(conflicts) != 1 {
-						t.Fatalf("expected conflict, got %v", conflicts)
-					}
-					return exposeConflicts(t.Context(), dir, stage, conflicts, nil)
-				})
-				if Code(err) != 4 {
-					t.Fatalf("expected exit 4: %v", err)
+				const path = "owner.asset"
+				if err := write(dir, ".gobatt/base/"+path, []byte("old")); err != nil {
+					t.Fatal(err)
 				}
-				if abort {
-					if _, err := Upgrade(t.Context(), dir, "--abort"); err != nil {
+				if tc.local != nil {
+					if err := write(dir, path, []byte(*tc.local)); err != nil {
 						t.Fatal(err)
 					}
-					after, err := clean(t.Context(), dir)
-					if err != nil || after != head {
-						t.Fatal(after, err)
-					}
-					continue
 				}
-				if tc.choice != nil {
-					if err := write(dir, path, []byte(*tc.choice)); err != nil {
+				if _, err := command(t.Context(), dir, "git", "add", "."); err != nil {
+					t.Fatal(err)
+				}
+				if err := gitCommit(t.Context(), dir, "Owner version"); err != nil {
+					t.Fatal(err)
+				}
+				head, err := clean(t.Context(), dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, abort := range []bool{true, false} {
+					_, err := prepareChange(t.Context(), dir, head, func(stage, _ string) error {
+						base, err := snapshot(stage)
+						if err != nil {
+							return err
+						}
+						base[path] = []byte("incoming")
+						conflicts, err := reconcile(t.Context(), stage, base)
+						if err != nil {
+							return err
+						}
+						if len(conflicts) != 1 {
+							t.Fatalf("expected conflict, got %v", conflicts)
+						}
+						return exposeConflicts(t.Context(), dir, stage, conflicts, nil)
+					})
+					if Code(err) != 4 {
+						t.Fatalf("expected exit 4: %v", err)
+					}
+					if abort {
+						if _, err := Upgrade(t.Context(), dir, "--abort"); err != nil {
+							t.Fatal(err)
+						}
+						after, err := clean(t.Context(), dir)
+						if err != nil || after != head {
+							t.Fatal(after, err)
+						}
+						continue
+					}
+					if tc.choice != nil {
+						if err := write(dir, path, []byte(*tc.choice)); err != nil {
+							t.Fatal(err)
+						}
+					} else if err := removeFile(dir, path); err != nil {
 						t.Fatal(err)
 					}
-				} else if err := removeFile(dir, path); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := Upgrade(t.Context(), dir, "--continue"); err != nil {
-					t.Fatal(err)
-				}
-				got, err := os.ReadFile(filepath.Join(dir, path))
-				if tc.choice == nil {
-					if !errors.Is(err, fs.ErrNotExist) {
+					if _, err := Upgrade(t.Context(), dir, "--continue"); err != nil {
+						t.Fatal(err)
+					}
+					got, err := os.ReadFile(filepath.Join(dir, path))
+					if tc.choice == nil {
+						if !errors.Is(err, fs.ErrNotExist) {
+							t.Fatal(string(got), err)
+						}
+					} else if err != nil || string(got) != *tc.choice {
 						t.Fatal(string(got), err)
 					}
-				} else if err != nil || string(got) != *tc.choice {
-					t.Fatal(string(got), err)
+					if _, err := clean(t.Context(), dir); err != nil {
+						t.Fatal(err)
+					}
 				}
-				if _, err := clean(t.Context(), dir); err != nil {
-					t.Fatal(err)
-				}
-			}
+			})
 		})
 	}
 }
 
 func TestRenameConflictRestoresBothSnapshotPaths(t *testing.T) {
+	projectLayouts(t, exerciseRenameConflictRestoresBothSnapshotPaths)
+}
+
+func exerciseRenameConflictRestoresBothSnapshotPaths(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/rename", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -362,8 +380,12 @@ func TestSavedUpgradeStateRoundTrip(t *testing.T) {
 // project) leaves the upgrade pending in the working copy. The owner fixes a
 // product file, which no upgrade path covers, and continues.
 func TestBreakingUpgradeIsResolvedInProductCode(t *testing.T) {
+	projectLayouts(t, exerciseBreakingUpgradeIsResolvedInProductCode)
+}
+
+func exerciseBreakingUpgradeIsResolvedInProductCode(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/breaking", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -445,14 +467,22 @@ func TestBreakingUpgradeIsResolvedInProductCode(t *testing.T) {
 }
 
 func TestUpgradeNamesStaleSettings(t *testing.T) {
-	dir := t.TempDir()
+	projectLayouts(t, exerciseStaleSettings)
+}
+
+func exerciseStaleSettings(t *testing.T, dir string) {
+	t.Helper()
+	stubCommands(t)
+	if _, err := New(t.Context(), dir, "example.test/settings", nil); err != nil {
+		t.Fatal(err)
+	}
 	git := func(args ...string) {
 		t.Helper()
 		if _, err := command(t.Context(), dir, "git", args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	git("init", "-q")
+
 	if err := write(dir, ".env.example", []byte("BLOB_URL=old\nKEPT=same\nUNSET=old\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -469,5 +499,75 @@ func TestUpgradeNamesStaleSettings(t *testing.T) {
 	note := staleSettings(t.Context(), dir, "HEAD")
 	if !strings.Contains(note, ".env still sets BLOB_URL:") || strings.Contains(note, "secret-old-value") || strings.Contains(note, "KEPT") || strings.Contains(note, "UNSET") || strings.Contains(note, "ADDED") {
 		t.Fatal(note)
+	}
+}
+
+func TestAbortAfterUnrelatedCommit(t *testing.T) {
+	stubCommands(t)
+	ctx := t.Context()
+	dir, _ := monorepo(t)
+	if _, err := New(ctx, dir, "example.test/api", nil); err != nil {
+		t.Fatal(err)
+	}
+	head, err := clean(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := savePending(ctx, dir, upgradeState{Head: head, Paths: []string{"AGENTS.md"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, "AGENTS.md", []byte("pending")); err != nil {
+		t.Fatal(err)
+	}
+	sibling := filepath.Join(filepath.Dir(filepath.Dir(dir)), "other")
+	if err := gitCommit(ctx, sibling, "Outside change"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Upgrade(ctx, dir, "--continue"); Code(err) != 2 || !strings.Contains(err.Error(), "discards your resolution") {
+		t.Fatal(err)
+	}
+	if _, err := Upgrade(ctx, dir, "--abort"); err != nil {
+		t.Fatal(err)
+	}
+	if now, err := clean(ctx, dir); err != nil || now == head {
+		t.Fatal(now, err)
+	}
+	if err := savePending(ctx, dir, upgradeState{Head: head, Paths: []string{"AGENTS.md"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, "AGENTS.md", []byte("new owner edit")); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitCommit(ctx, dir, "Inside change"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Upgrade(ctx, dir, "--abort"); Code(err) != 2 || !strings.Contains(err.Error(), head) {
+		t.Fatal(err)
+	}
+	if _, err := clean(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPendingStateBelongsToProject(t *testing.T) {
+	ctx := t.Context()
+	dir, _ := monorepo(t)
+	other := filepath.Join(filepath.Dir(dir), "sibling")
+	for _, project := range []string{dir, other} {
+		if err := os.Mkdir(project, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pending(ctx, project); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s saw another project's pending upgrade: %v", project, err)
+		}
+		if err := savePending(ctx, project, upgradeState{Head: filepath.Base(project)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, project := range []string{dir, other} {
+		state, err := pending(ctx, project)
+		if err != nil || state.Head != filepath.Base(project) {
+			t.Fatal(state, err)
+		}
 	}
 }

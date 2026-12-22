@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.2
+
+A gobatt project can live in a subdirectory of a larger Git repository. Lockset 2026.12.24 keeps the Go modules, tools and images from 0.8.1. No migration is needed.
+
+- `new` uses the enclosing repository instead of creating a nested one. If Git would omit scaffold files, it names them and stops before publishing. Run `check`, `add`, `remove` and `upgrade` from the project directory. Changes outside it, including staged changes, stay out of gobatt commits and conflict recovery.
+- `cmd/server/batteries_gen.go` is formatted when rendered. Earlier releases keep their original merge bases.
+- `jobs`: the short-job test waits for each of 24 jobs to start instead of requiring all of them to start within three seconds. The queue still polls every 100 ms.
+- Limits: temporary worktree commits skip Git hooks; `new` runs them and a rejected commit leaves the scaffold staged. `upgrade --continue` needs the original HEAD; `--abort` also works after an unrelated commit if the project tree did not change. GitHub Actions needs a root workflow. See [monorepo setup and recovery](README.md#inside-a-monorepo).
+
 ## 0.8.1
 
 PostgreSQL 19, sign-in at the product's other hosts, and a test that kills a process in the middle of a workflow. Nothing breaking in Go code. One migration, with `auth-oidc`.

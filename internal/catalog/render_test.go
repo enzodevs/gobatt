@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"go/format"
 	"os"
 	"os/exec"
 	"path"
@@ -234,6 +235,11 @@ func TestPreviousBatteryRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The archived merge base predates formatting of generated wiring.
+	old := prior["cmd/server/batteries_gen.go"]
+	if formatted, err := format.Source(old); err != nil || bytes.Equal(formatted, old) {
+		t.Fatal("archived wiring must retain its original formatting", err)
+	}
 	if bytes.Equal(prior["scripts/local-services.py"], current["scripts/local-services.py"]) {
 		t.Fatal("previous release lost its original gate")
 	}
@@ -424,5 +430,68 @@ func TestGateAlone(t *testing.T) {
 	}
 	if _, err := RenderGate("2026.12.21"); err == nil {
 		t.Fatal("a release from before the gate could be installed alone rendered one")
+	}
+}
+
+func TestFormattedServer(t *testing.T) {
+	files, err := Render("example.test/api", "API", Current, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := files["cmd/server/batteries_gen.go"]
+	formatted, err := format.Source(src)
+	if err != nil || !bytes.Equal(src, formatted) {
+		t.Fatal("server needs gofmt", err)
+	}
+}
+
+func TestShortJobPollingPolicy(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := Resolve(entries, []string{"jobs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Render("example.test/api", "API", Current, order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pin the queue configuration directly, not how fast a loaded CI runner can execute 24 jobs.
+	jobs := string(files["internal/jobs/jobs.go"])
+	if !strings.Contains(jobs, "pollInterval = 100 * time.Millisecond") || !strings.Contains(jobs, "dbos.WithQueueBasePollingInterval(pollInterval)") {
+		t.Fatal("worker must refill free slots at the configured short interval")
+	}
+	prior, err := Render("example.test/api", "API", "2026.12.23", order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(prior["internal/jobs/jobs_test.go"], []byte("func TestShortJobsStartWithoutWaitingForTheNextSecond(")) {
+		t.Fatal("0.8.1 lost its archived jobs test")
+	}
+	tests := string(files["internal/jobs/jobs_test.go"])
+	if !strings.Contains(tests, "func TestShortJobsDrainAcrossBatches(") || strings.Contains(tests, "time.After(3 * time.Second)") {
+		t.Fatal("test queue progress without a three-second throughput target")
+	}
+}
+
+func TestPostgresReadiness(t *testing.T) {
+	files, err := Render("example.test/app", "app", Current, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := string(files["compose.yaml"])
+	for _, want := range []string{"postgres:\n    init: true", "psql -XAtw -h 127.0.0.1", `-U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"`, `SELECT NOT pg_is_in_recovery()`, "grep -qx t"} {
+		if !strings.Contains(compose, want) {
+			t.Errorf("missing postgres readiness safeguard: %s", want)
+		}
+	}
+	prior, err := Render("example.test/app", "app", "2026.12.23", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(prior["compose.yaml"], []byte("pg_isready")) {
+		t.Fatal("prior release lost its original health check")
 	}
 }

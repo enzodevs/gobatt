@@ -30,7 +30,7 @@ func load(dir string) (Manifest, error) {
 }
 
 func manifestAt(ctx context.Context, dir, head string) (Manifest, error) {
-	data, err := command(ctx, dir, "git", "show", head+":gobatt.toml")
+	data, err := command(ctx, dir, "git", "show", head+":./gobatt.toml")
 	if err != nil {
 		return Manifest{}, pre(err)
 	}
@@ -468,7 +468,7 @@ func Prefetch(ctx context.Context, names []string) (err error) {
 }
 
 func clean(ctx context.Context, dir string) (string, error) {
-	s, err := command(ctx, dir, "git", "status", "--porcelain", "--untracked-files=all")
+	s, err := command(ctx, dir, "git", "status", "--porcelain", "--untracked-files=all", "--", ".")
 	if err != nil {
 		return "", pre(err)
 	}
@@ -489,7 +489,7 @@ func committed(ctx context.Context, dir, before string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	paths, err := command(ctx, dir, "git", "diff", "--no-renames", "--name-only", before, "HEAD")
+	paths, err := command(ctx, dir, "git", "diff", "--no-renames", "--name-only", before, "HEAD", "--", ".")
 	if err != nil {
 		return "", err
 	}

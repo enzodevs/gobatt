@@ -3,6 +3,7 @@ package project
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,16 @@ type upgradeState struct {
 }
 
 func gitDir(ctx context.Context, dir string) (string, error) {
-	return command(ctx, dir, "git", "rev-parse", "--absolute-git-dir")
+	root, err := command(ctx, dir, "git", "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	prefix, err := gitPrefix(ctx, dir)
+	if err != nil || prefix == "" {
+		return root, err
+	}
+	root = filepath.Join(root, fmt.Sprintf("gobatt-%x", sha256.Sum256([]byte(prefix))))
+	return root, os.MkdirAll(root, 0o700)
 }
 
 func pending(ctx context.Context, dir string) (upgradeState, error) {
@@ -252,7 +262,7 @@ func staleSettings(ctx context.Context, dir, revision string) string {
 		}
 		return out
 	}
-	before, err := command(ctx, dir, "git", "show", revision+":.env.example")
+	before, err := command(ctx, dir, "git", "show", revision+":./.env.example")
 	if err != nil {
 		return ""
 	}
@@ -299,21 +309,21 @@ func finishUpgrade(ctx context.Context, dir string) error {
 	if err := withServices(ctx, dir, func() error { return Check(ctx, dir) }); err != nil {
 		return err
 	}
-	if _, err := command(ctx, dir, "git", "add", "-A"); err != nil {
+	if _, err := worktreeGit(ctx, dir, "add", "-A", "--", "."); err != nil {
 		return err
 	}
 	phase(ctx, "Preparing verified upgrade commit")
-	return gitCommit(ctx, dir, "Upgrade to lockset "+catalog.Current)
+	return worktreeCommit(ctx, dir, "Upgrade to lockset "+catalog.Current)
 }
 
 // exposeConflicts leaves the merged project in the working copy as a pending
 // upgrade: because files conflict, or because cause failed regeneration or the
 // gate on the merged project.
 func exposeConflicts(ctx context.Context, dir, stage string, conflicts []string, cause error) error {
-	if _, err := command(ctx, stage, "git", "add", "-A"); err != nil {
+	if _, err := worktreeGit(ctx, stage, "add", "-A", "--", "."); err != nil {
 		return err
 	}
-	paths, err := command(ctx, stage, "git", "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD")
+	paths, err := command(ctx, stage, "git", "diff", "--cached", "--no-renames", "--relative", "--name-only", "-z", "HEAD", "--", ".")
 	if err != nil {
 		return err
 	}
@@ -332,7 +342,7 @@ func exposeConflicts(ctx context.Context, dir, stage string, conflicts []string,
 	state.Paths = append(state.Paths, conflicts...)
 	slices.Sort(state.Paths)
 	state.Paths = slices.Compact(state.Paths)
-	if err := gitCommit(ctx, stage, "Pending upgrade conflicts"); err != nil {
+	if err := worktreeCommit(ctx, stage, "Pending upgrade conflicts"); err != nil {
 		return err
 	}
 	state.Candidate, err = command(ctx, stage, "git", "rev-parse", "HEAD")
@@ -362,7 +372,7 @@ func restorePending(ctx context.Context, dir, revision string, paths []string) e
 	if err != nil {
 		return err
 	}
-	tree, err := command(ctx, dir, "git", "ls-tree", "-rz", "--name-only", revision)
+	tree, err := command(ctx, dir, "git", "ls-tree", "-rz", "--name-only", revision, "--", ".")
 	if err != nil {
 		return err
 	}
@@ -375,7 +385,7 @@ func restorePending(ctx context.Context, dir, revision string, paths []string) e
 	args := []string{"restore", "--source=" + revision, "--staged", "--worktree", "--"}
 	for _, p := range paths {
 		if available[p] {
-			args = append(args, p)
+			args = append(args, ":(literal)"+p)
 		} else if err := removeFile(dir, p); err != nil {
 			return err
 		}
@@ -440,17 +450,17 @@ func resolutionPaths(ctx context.Context, dir, temp, output string, state upgrad
 	if err := resolutionIndex(ctx, dir, env, state); err != nil {
 		return "", err
 	}
-	if _, err := command(ctx, dir, "env", env, "git", "diff", "--cached", "--binary", "--output="+output, state.Head); err != nil {
+	if _, err := command(ctx, dir, "env", env, "git", "diff", "--cached", "--binary", "--output="+output, state.Head, "--", "."); err != nil {
 		return "", err
 	}
-	return command(ctx, dir, "env", env, "git", "diff", "--cached", "--no-renames", "--name-only", "-z", state.Head)
+	return command(ctx, dir, "env", env, "git", "diff", "--cached", "--no-renames", "--relative", "--name-only", "-z", state.Head, "--", ".")
 }
 
 func resolutionIndex(ctx context.Context, dir, env string, state upgradeState) error {
 	if _, err := command(ctx, dir, "env", env, "git", "read-tree", state.Head); err != nil {
 		return err
 	}
-	if _, err := command(ctx, dir, "env", env, "git", "add", "-A"); err != nil {
+	if _, err := command(ctx, dir, "env", env, "git", "add", "-A", "--", "."); err != nil {
 		return err
 	}
 	tracked, err := command(ctx, dir, "env", env, "git", "ls-files", "-z")
@@ -470,7 +480,7 @@ func resolutionIndex(ctx context.Context, dir, env string, state upgradeState) e
 				return err
 			}
 		}
-		args = append(args, p)
+		args = append(args, ":(literal)"+p)
 	}
 	if len(args) > 6 {
 		if _, err := command(ctx, dir, "env", args...); err != nil {
@@ -493,7 +503,14 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 		return "Upgraded to " + catalog.Current, clearPending(ctx, dir, state)
 	}
 	if head != state.Head {
-		return "", pre(errors.New("HEAD changed since upgrade began"))
+		// An unrelated commit does not change the baseline for restoring
+		// pending paths. Never publish a resolution on a different HEAD.
+		if !abort {
+			return "", pre(fmt.Errorf("HEAD changed since upgrade began at %s; `gobatt upgrade --abort` discards your resolution on pending paths; back up your edits first", state.Head))
+		}
+		if _, err := command(ctx, dir, "git", "diff", "--quiet", state.Head, head, "--", "."); err != nil {
+			return "", pre(fmt.Errorf("cannot safely abort: project changed since upgrade began at %s: %w", state.Head, err))
+		}
 	}
 	if abort {
 		phase(ctx, "Restoring pending paths")
@@ -542,16 +559,12 @@ func resume(ctx context.Context, dir string, abort bool) (summary string, err er
 	if err != nil {
 		return "", err
 	}
-	stage := filepath.Join(temp, "project")
-	if _, err := command(ctx, dir, "git", "worktree", "add", "-q", "--detach", stage, head); err != nil {
+	stage, cleanup, err := projectWorktree(ctx, dir, temp, head)
+	if err != nil {
 		return "", err
 	}
-	defer func() {
-		cleanup := context.WithoutCancel(ctx)
-		_, e := command(cleanup, dir, "git", "worktree", "remove", "--force", stage)
-		err = errors.Join(err, e)
-	}()
-	if _, err := command(ctx, stage, "git", "apply", "--allow-empty", "--index", patch); err != nil {
+	defer func() { err = errors.Join(err, cleanup()) }()
+	if _, err := worktreeGit(ctx, stage, "apply", "--allow-empty", "--index", patch); err != nil {
 		return "", err
 	}
 	if err := finishUpgrade(ctx, stage); err != nil {

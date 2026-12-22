@@ -259,9 +259,9 @@ func TestTransactionalEnqueue(t *testing.T) {
 	}
 }
 
-// Short jobs must not wait a second for each batch of JOB_CONCURRENCY: with
-// the queue polled once a second these 24 took six seconds.
-func TestShortJobsStartWithoutWaitingForTheNextSecond(t *testing.T) {
+// More jobs than slots must drain across multiple polls. The deadline guards
+// against a stalled worker, not the throughput of the database or the runner.
+func TestShortJobsDrainAcrossBatches(t *testing.T) {
 	t.Setenv("WORKER_IN_SERVER", "true")
 	t.Setenv("JOB_CONCURRENCY", "4")
 	s, err := jobs.New(t.Context(), database, slog.New(slog.DiscardHandler))
@@ -269,17 +269,26 @@ func TestShortJobsStartWithoutWaitingForTheNextSecond(t *testing.T) {
 		t.Fatal(err)
 	}
 	const total = 24
-	var ran sync.WaitGroup
-	ran.Add(total)
-	if err := jobs.Register(s, "quick", func(context.Context, note) error { ran.Done(); return nil }); err != nil {
+	started := make(chan string, total)
+	if err := jobs.Register(s, "quick", func(ctx context.Context, n note) error {
+		select {
+		case started <- n.Text:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := database.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
+	pending := make(map[string]bool, total)
 	for i := range total {
-		if err := jobs.EnqueueTx(s, tx, "quick", note{}, fmt.Sprintf("quick-%d", i)); err != nil {
+		id := fmt.Sprintf("quick-%d", i)
+		pending[id] = true
+		if err := jobs.EnqueueTx(s, tx, "quick", note{Text: id}, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -294,12 +303,22 @@ func TestShortJobsStartWithoutWaitingForTheNextSecond(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	done := make(chan struct{})
-	go func() { ran.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("24 short jobs with 4 slots were not all started in 3 seconds")
+	// Inspect what DBOS actually registered, independently of host load.
+	queue, err := dbos.RetrieveQueue(s.DBOS, "jobs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := queue.GetPollingInterval(); got != 100*time.Millisecond {
+		t.Fatalf("jobs polling interval = %s, want 100ms", got)
+	}
+	deadline := time.After(30 * time.Second)
+	for len(pending) > 0 {
+		select {
+		case id := <-started:
+			delete(pending, id)
+		case <-deadline:
+			t.Fatalf("worker stalled; jobs not started: %v", pending)
+		}
 	}
 }
 

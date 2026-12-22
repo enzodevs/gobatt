@@ -51,11 +51,31 @@ scripts/dev.sh
 
 The default includes password auth, transactional mail and durable jobs on DBOS. `--core-only` starts with sessions, API tokens and workspace authorization. The local agent endpoint uses a deterministic fake model. Stop the server with Ctrl-C and run `docker compose down` to stop its services.
 
+### Inside a monorepo
+
+From an existing checkout, run `mkdir -p backend && gobatt new backend/api --module example.com/backend/api`. The scaffold commit belongs to the enclosing repository. Run `gobatt check`, `add`, `remove` and `upgrade` from `backend/api`. Only that directory needs to be clean for mutations; staged and unstaged work elsewhere stays out of the commit. If Git would ignore scaffold files, `new` lists the missing paths and stops before publishing. Adjust the ignore rules and retry. During a pending upgrade, keep HEAD unchanged until you continue or abort.
+
+`add`, `remove` and `upgrade` make their own commits in temporary worktrees that contain only the project. Preparing and committing a candidate there skips Git hooks (disabled `core.hooksPath`, including relative paths, and `--no-verify` for commits), even for a pending conflict snapshot. The gobatt gate still runs before publishing a verified change. `new` commits in the real checkout and runs its hooks.
+
+If a hook rejects the `new` commit, the scaffold is already in the target directory and its files are staged. Do not rerun `new`. In that directory, inspect `git status -- .` and `git diff --cached -- .`, fix the cause, stage any fixes explicitly, rerun `gobatt check` and finish with `git commit --only -m "Scaffold gated Go backend" -- .`. To unstage instead, run `git restore --staged -- .` (on an unborn branch, `git rm -r --cached -- .`); this keeps the files on disk.
+
+If HEAD moves during an upgrade, `--continue` refuses. `gobatt upgrade --abort` can still restore the pending paths when the committed project tree is unchanged (for example, another team committed outside it). If the project changed too, first back up your working files and staged changes, including any resolution, and note your current branch. In the same checkout, `git switch --detach <original-commit>` using the hash in the error, run `gobatt upgrade --abort`, then `git switch <your-branch>`. If Git refuses to switch, do not force it: preserve the conflicting local edits separately before retrying.
+
+GitHub Actions only discovers workflows at the repository root. Copy `backend/api/.github/workflows/ci.yml` to `.github/workflows/api.yml` yourself. In the copy, add this alongside `runs-on` under `jobs.test`:
+
+```yaml
+defaults:
+  run:
+    working-directory: backend/api
+```
+
+Keep the checkout and tool setup steps, the service and package installation, `gobatt check` and the `always()` Compose cleanup. The default applies to every `run` step, not to `uses` steps. Review the root copy when the generated workflow changes.
+
 ## 📊 Does it work?
 
 | What was exercised | What the repository records |
 | --- | --- |
-| Battery combinations | Lockset 2026.12.23 covers **core alone**, **retrieval with and without vector**, and **all 17 code batteries together**. [Recorded matrix](internal/catalog/locksets/2026.12.23.json) |
+| Battery combinations | Lockset 2026.12.24 covers **core alone**, **retrieval with and without vector**, and **all 17 code batteries together**. [Recorded matrix](internal/catalog/locksets/2026.12.24.json) |
 | Planted defects (0.1) | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. The 0.1.7 release ran this harness. It is heavy, so it runs by hand outside the repository. [Acceptance harness at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/acceptance.py) |
 | Database compatibility (0.1) | **PostgreSQL 18.7 and 19.0** both passed the then job-queue schema, pgvector distance and PostGIS intersection checks on Linux amd64. The current lockset ships 19.0. [Matrix and versions](docs/decisions/0002-postgres.md) |
 | Fresh agent (0.1) | The project reports a pass after **three rounds**. Using only the generated guidance, the agent had to build workspace-scoped bookmark search, prove isolation for identical titles, and justify an off-catalog phone library. Evaluation combines the gate with a human review of the query and tests. [Task and evaluation at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/validator.md) |

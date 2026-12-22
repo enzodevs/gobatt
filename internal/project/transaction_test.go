@@ -35,9 +35,11 @@ func stubCommands(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-func TestTransaction(t *testing.T) {
+func TestTransaction(t *testing.T) { projectLayouts(t, exerciseTransaction) }
+
+func exerciseTransaction(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/txn", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -97,9 +99,11 @@ func TestTransaction(t *testing.T) {
 	}
 }
 
-func TestTrackedEnvNeverTornDown(t *testing.T) {
+func TestTrackedEnvNeverTornDown(t *testing.T) { projectLayouts(t, exerciseTrackedEnvNeverTornDown) }
+
+func exerciseTrackedEnvNeverTornDown(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/services", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -135,13 +139,19 @@ func TestTrackedEnvNeverTornDown(t *testing.T) {
 	}
 }
 
-func TestMutationHonorsGitLock(t *testing.T) {
+func TestMutationHonorsGitLock(t *testing.T) { projectLayouts(t, exerciseMutationHonorsGitLock) }
+
+func exerciseMutationHonorsGitLock(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/lock", nil); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.Create(filepath.Join(dir, ".git", "gobatt.lock"))
+	root, err := command(t.Context(), dir, "git", "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(root, "gobatt.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +172,12 @@ func TestMutationHonorsGitLock(t *testing.T) {
 }
 
 func TestIgnoredBatterySourceBlocksPublication(t *testing.T) {
+	projectLayouts(t, exerciseIgnoredBatterySourceBlocksPublication)
+}
+
+func exerciseIgnoredBatterySourceBlocksPublication(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/ignored", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -196,8 +210,12 @@ func TestIgnoredBatterySourceBlocksPublication(t *testing.T) {
 }
 
 func TestDoctorRejectsInvalidInventory(t *testing.T) {
+	projectLayouts(t, exerciseDoctorRejectsInvalidInventory)
+}
+
+func exerciseDoctorRejectsInvalidInventory(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/inventory", []string{"mail"}); err != nil {
 		t.Fatal(err)
 	}
@@ -219,10 +237,15 @@ func TestDoctorRejectsInvalidInventory(t *testing.T) {
 }
 
 func TestCommandPhasesAndFailureLog(t *testing.T) {
+	projectLayouts(t, exerciseCommandPhasesAndFailureLog)
+}
+
+func exerciseCommandPhasesAndFailureLog(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
 	var progress strings.Builder
 	ctx, out := WithOutput(t.Context(), &progress)
-	dir := filepath.Join(t.TempDir(), "app")
+
 	if _, err := New(ctx, dir, "example.test/progress", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -326,8 +349,12 @@ func TestOnlyReservedServiceIdentitiesAreCleaned(t *testing.T) {
 }
 
 func TestRegenerationPreservesAdopterSource(t *testing.T) {
+	projectLayouts(t, exerciseRegenerationPreservesAdopterSource)
+}
+
+func exerciseRegenerationPreservesAdopterSource(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/owner", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -357,9 +384,11 @@ done
 	}
 }
 
-func TestAdopterSchemaLifecycle(t *testing.T) {
+func TestAdopterSchemaLifecycle(t *testing.T) { projectLayouts(t, exerciseAdopterSchemaLifecycle) }
+
+func exerciseAdopterSchemaLifecycle(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/schema", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -404,8 +433,12 @@ func TestAdopterSchemaLifecycle(t *testing.T) {
 // A command that commits starts only from a clean tree, so work in progress
 // can never enter its commit, and says what it committed.
 func TestChangesNeverCommitUnrelatedWork(t *testing.T) {
+	projectLayouts(t, exerciseChangesNeverCommitUnrelatedWork)
+}
+
+func exerciseChangesNeverCommitUnrelatedWork(t *testing.T, dir string) {
+	t.Helper()
 	stubCommands(t)
-	dir := filepath.Join(t.TempDir(), "app")
 	if _, err := New(t.Context(), dir, "example.test/dirty", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +476,7 @@ func TestChangesNeverCommitUnrelatedWork(t *testing.T) {
 		if err != nil || after != before {
 			t.Errorf("%s work changed: %q, %v", state.name, after, err)
 		}
-		for _, args := range [][]string{{"reset", "-q", "--hard"}, {"clean", "-qfd"}} {
+		for _, args := range [][]string{{"restore", "--source=HEAD", "--staged", "--worktree", "--", "."}, {"clean", "-qfd", "--", "."}} {
 			if _, err := command(t.Context(), dir, "git", args...); err != nil {
 				t.Fatal(err)
 			}
@@ -491,5 +524,156 @@ func TestCommitSummaryCountsFiles(t *testing.T) {
 		if got, err := committed(t.Context(), dir, before); err != nil || !strings.HasSuffix(got, c.want) {
 			t.Errorf("%q, %v: want %s", got, err, c.want)
 		}
+	}
+}
+
+func projectLayouts(t *testing.T, run func(*testing.T, string)) {
+	t.Helper()
+	t.Run("root", func(t *testing.T) { run(t, filepath.Join(t.TempDir(), "app")) })
+	t.Run("subfolder", func(t *testing.T) { dir, check := monorepo(t); run(t, dir); check() })
+}
+
+func monorepo(t *testing.T) (string, func()) {
+	t.Helper()
+	root := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := command(t.Context(), root, "git", args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	git("init", "-q")
+	put := func(name, data string) {
+		t.Helper()
+		if err := write(root, name, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("other/file", "original\n")
+	git("add", ".")
+	if err := gitCommit(t.Context(), root, "initial"); err != nil {
+		t.Fatal(err)
+	}
+	put("other/file", "staged\n")
+	git("add", ".")
+	index := git("ls-files", "--stage", "--", "other")
+	put("other/file", "unstaged\n")
+	put("other/new", "new\n")
+	dir := filepath.Join(root, "backend [go]", "api")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	return dir, func() {
+		t.Helper()
+		for name, want := range map[string]string{"file": "unstaged\n", "new": "new\n"} {
+			data, err := os.ReadFile(filepath.Join(root, "other", name))
+			if err != nil || string(data) != want {
+				t.Fatal(name, err)
+			}
+		}
+		if git("ls-files", "--stage", "--", "other") != index || git("log", "--format=%s", "--", "other") != "initial" {
+			t.Fatal("outside index or history changed")
+		}
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal("nested repository", err)
+		}
+		if git("ls-files", "--", ":(literal)backend [go]/api/gobatt.toml") == "" {
+			t.Fatal("missing scaffold")
+		}
+	}
+}
+
+func TestMonorepoChanges(t *testing.T) {
+	stubCommands(t)
+	dir, check := monorepo(t)
+	ctx := t.Context()
+	if _, err := New(ctx, dir, "example.test/api", nil); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := Check(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, add := range []bool{true, false} {
+		if _, err := Change(ctx, dir, "auth-password", add, false, false); err != nil {
+			t.Fatal(err)
+		}
+		check()
+	}
+}
+
+func TestMonorepoNewProtectsStagedDeletion(t *testing.T) {
+	stubCommands(t)
+	dir, _ := monorepo(t)
+	ctx := t.Context()
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(dir, "previous", []byte("owner")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := command(ctx, dir, "git", "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitCommit(ctx, dir, "old project"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "previous")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(ctx, dir, "example.test/api", nil); Code(err) != 2 || !strings.Contains(err.Error(), "tracked files") {
+		t.Fatal("lost unstaged deletion", err)
+	}
+	if _, err := command(ctx, dir, "git", "rm", "previous"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(ctx, dir, "example.test/api", nil); Code(err) != 2 {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "gobatt.toml")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+func TestWorktreeCommitsSkipHooks(t *testing.T) {
+	for _, relative := range []bool{false, true} {
+		t.Run(fmt.Sprintf("relative=%t", relative), func(t *testing.T) {
+			stubCommands(t)
+			ctx := t.Context()
+			dir, check := monorepo(t)
+			if _, err := New(ctx, dir, "example.test/api", nil); err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Dir(filepath.Dir(dir))
+			hooks := filepath.Join(root, ".git", "hooks")
+			if relative {
+				hooks = filepath.Join(dir, "hooks")
+				if err := os.Mkdir(hooks, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, hook := range []string{"post-checkout", "prepare-commit-msg"} {
+				if err := os.WriteFile(filepath.Join(hooks, hook), []byte("#!/bin/sh\ntest -f other/file\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if relative {
+				if _, err := command(ctx, dir, "git", "add", "hooks"); err != nil {
+					t.Fatal(err)
+				}
+				if err := gitCommit(ctx, dir, "Install hook"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := command(ctx, dir, "git", "config", "core.hooksPath", "backend [go]/api/hooks"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := Change(ctx, dir, "blobs", true, false, false); err != nil {
+				t.Fatal(err)
+			}
+			check()
+		})
 	}
 }
