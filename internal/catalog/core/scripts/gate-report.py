@@ -15,7 +15,7 @@ with (tempfile.NamedTemporaryFile(prefix="gobatt-gate-", suffix=".log", delete=F
             env=os.environ | {"GOBATT_GATE_LOG": log.name, "GOBATT_GATE_STEPS": events.name,
                               "GOBATT_TEST_EVENTS": test_events.name},
         )
-        steps = [(int(offset), name, status) for offset, name, status in
+        steps = [(int(offset), name, status, int(ms)) for offset, name, status, ms in
                  (line.split() for line in events)]
 
     report_end = log.tell()
@@ -23,13 +23,13 @@ with (tempfile.NamedTemporaryFile(prefix="gobatt-gate-", suffix=".log", delete=F
         log.write(b"\nGo race test events\n")
         shutil.copyfileobj(test_events, log)
 path = Path(log.name)
-failed = sum(status == "fail" for _, _, status in steps)
+failed = sum(status == "fail" for _, _, status, _ in steps)
 if run.returncode and not failed:
-    steps.append((report_end, "gate", "fail"))
+    steps.append((report_end, "gate", "fail", 0))
     failed = 1
 if failed:
     with path.open("rb") as raw:
-        for i, (offset, name, status) in enumerate(steps):
+        for i, (offset, name, status, _) in enumerate(steps):
             if status != "fail":
                 continue
             end = steps[i + 1][0] if i + 1 < len(steps) else report_end
@@ -43,6 +43,7 @@ if failed:
     print(f"Full log: {path}")
 else:
     path.unlink()
+print("seconds: " + ", ".join(f"{name} {ms / 1000:.1f}" for _, name, _, ms in steps))
 if "fast" in sys.argv[1:]:
     print("Partial gate (govulncheck skipped)")
 print(f"check: {'fail' if failed else 'pass'} ({len(steps)} steps, {failed} failed)")

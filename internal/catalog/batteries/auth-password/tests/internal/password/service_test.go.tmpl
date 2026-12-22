@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"example.com/stack/internal/platform/mail"
+	"example.com/stack/internal/platform/ratelimit"
 
 	"example.com/stack/internal/auth"
 	"example.com/stack/internal/db/sqlc"
@@ -35,6 +36,16 @@ import (
 )
 
 var pool *pgxpool.Pool
+
+// started is the instant every rate limit in these tests reads: windows start
+// on the clock, and a real one would end in the middle of a test now and then.
+var started = time.Now()
+
+func frozen(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(ratelimit.At(r.Context(), started)))
+	})
+}
 
 func TestMain(m *testing.M) {
 	code, err := testdb.Run(func(p *pgxpool.Pool) int { pool = p; return m.Run() })
@@ -62,7 +73,7 @@ func TestAccountLifecycle(t *testing.T) {
 	p.Register(api)
 	q := sqlc.New(pool)
 	(tenancy.Service{Auth: s, Q: q}).Register(api)
-	srv := httptest.NewServer(s.Sessions.LoadAndSave(mux))
+	srv := httptest.NewServer(frozen(s.Sessions.LoadAndSave(mux)))
 	t.Cleanup(srv.Close)
 	client := srv.Client()
 	client.Jar, err = cookiejar.New(nil)
@@ -269,7 +280,7 @@ func TestRegistrationAdmission(t *testing.T) {
 	})
 	mux := http.NewServeMux()
 	p.Register(humago.New(mux, huma.DefaultConfig("test", "1")))
-	h := s.Handler(mux, nil, slog.Default())
+	h := frozen(s.Handler(mux, nil, slog.Default()))
 	register := func(email string) int {
 		t.Helper()
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/register", strings.NewReader(`{"email":"`+email+`","password":"some-test-password"}`))
@@ -312,5 +323,24 @@ func TestRegistrationAdmission(t *testing.T) {
 	var created int
 	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM users WHERE email LIKE 'admission%'").Scan(&created); err != nil || created != 1 {
 		t.Fatal("accounts created", created, err)
+	}
+}
+
+// Eleven sign-ins take longer than this window of a second, so they pass only
+// if every one counts at the instant the test chose.
+func TestLoginWindowIsTheTests(t *testing.T) {
+	w := newWorld(t)
+	if err := w.passwords.SetLoginLimits(password.LoginLimits{Window: time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	from := time.Now()
+	for range 10 {
+		if got := w.login(t, "203.0.113.90", "window@example.test", "a-wrong-password"); got != http.StatusUnauthorized {
+			t.Fatal("refused before the limit", got)
+		}
+	}
+	time.Sleep(time.Until(from.Add(1100 * time.Millisecond)))
+	if got := w.login(t, "203.0.113.90", "window@example.test", "a-wrong-password"); got != http.StatusTooManyRequests {
+		t.Fatal("the clock moved the window", got)
 	}
 }

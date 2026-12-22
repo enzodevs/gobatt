@@ -16,12 +16,20 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// setup bounds creating and migrating the database. Nobody else uses it, so it
+// waits for no lock: the time is work on a machine that dozens of packages
+// share, a second or two when it is idle. A server that is down or refuses the
+// credentials fails at once, whatever this bound is; one that stopped
+// answering is reported before go test's own ten minutes.
+const setup = 5 * time.Minute
+
 func Run(run func(*pgxpool.Pool) int) (code int, err error) {
 	adminURL := os.Getenv("TEST_DATABASE_ADMIN_URL")
 	if adminURL == "" {
 		return 1, errors.New("set TEST_DATABASE_ADMIN_URL to a test-only administrator")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	begin := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), setup)
 	defer cancel()
 	admin, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
@@ -38,7 +46,7 @@ func Run(run func(*pgxpool.Pool) int) (code int, err error) {
 		return 1, fmt.Errorf("create test database: %w", err)
 	}
 	defer func() {
-		c, stop := context.WithTimeout(context.Background(), time.Minute)
+		c, stop := context.WithTimeout(context.Background(), setup)
 		defer stop()
 		_, dropErr := admin.Exec(c, "DROP DATABASE "+ident)
 		err = errors.Join(err, dropErr)
@@ -49,7 +57,7 @@ func Run(run func(*pgxpool.Pool) int) (code int, err error) {
 	}
 	u.Path = "/" + name
 	if err := db.Migrate(ctx, u.String()); err != nil {
-		return 1, err
+		return 1, fmt.Errorf("migrate test database, %s after the start: %w", time.Since(begin).Round(time.Second), err)
 	}
 	pool, err := db.Open(ctx, u.String())
 	if err != nil {

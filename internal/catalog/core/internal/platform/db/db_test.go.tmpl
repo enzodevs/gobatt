@@ -2,9 +2,11 @@ package db_test
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"testing"
 
+	"example.com/stack/internal/platform/db"
 	"example.com/stack/internal/testdb"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -24,5 +26,35 @@ func TestFreshDatabase(t *testing.T) {
 	var present bool
 	if err := database.QueryRow(t.Context(), "SELECT to_regclass('users') IS NOT NULL").Scan(&present); err != nil || !present {
 		t.Fatalf("users: %v", err)
+	}
+}
+
+// A machine with few CPUs still gets room beside the connections a job worker
+// keeps, and a size in the URL wins.
+func TestPoolSize(t *testing.T) {
+	u, err := url.Parse(database.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := func(set string) int32 {
+		t.Helper()
+		query := u.Query()
+		query.Del("pool_max_conns")
+		if set != "" {
+			query.Set("pool_max_conns", set)
+		}
+		u.RawQuery = query.Encode()
+		pool, err := db.Open(t.Context(), u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		return pool.Config().MaxConns
+	}
+	if got := size(""); got < 10 {
+		t.Errorf("default pool has %d connections, want at least 10", got)
+	}
+	if got := size("3"); got != 3 {
+		t.Errorf("pool_max_conns=3 opened a pool of %d", got)
 	}
 }

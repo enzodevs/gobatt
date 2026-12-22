@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export TMPDIR="${HOME}/.cache/gobatt-tmp" GOWORK=off
+export TMPDIR="${HOME}/.cache/gobatt-tmp" GOWORK=off GOFLAGS=-trimpath
 mkdir -p "$TMPDIR"
 go_root=$(go env GOROOT)
 export PATH="$go_root/bin:$PATH"

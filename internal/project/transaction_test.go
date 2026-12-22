@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -675,5 +676,45 @@ func TestWorktreeCommitsSkipHooks(t *testing.T) {
 			}
 			check()
 		})
+	}
+}
+
+// The gate's database is thrown away and may skip fsync. The project that new
+// publishes keeps the same .env, and its database must not.
+func TestPublishedDatabaseIsSafe(t *testing.T) { projectLayouts(t, exercisePublishedDatabaseIsSafe) }
+
+func exercisePublishedDatabaseIsSafe(t *testing.T, dir string) {
+	t.Helper()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubCommands(t)
+	bin, _, _ := strings.Cut(os.Getenv("PATH"), string(os.PathListSeparator))
+	seen := filepath.Join(t.TempDir(), "gate.env")
+	for name, script := range map[string]string{
+		"python3": fmt.Sprintf("HOME='%s' exec '%s' \"$@\"", t.TempDir(), python),
+		"docker":  fmt.Sprintf(`case "$*" in *" up -d") cp .env '%s';; esac`, seen),
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := New(t.Context(), dir, "example.test/safe", nil); err != nil {
+		t.Fatal(err)
+	}
+	const unsafe = "\nPOSTGRES_FSYNC=off\n"
+	during, err := os.ReadFile(seen)
+	if err != nil || !strings.Contains(string(during), unsafe) {
+		t.Fatalf("the gate's database waited for the disk: %v\n%s", err, during)
+	}
+	path := filepath.Join(dir, ".env")
+	published, err := os.ReadFile(path)
+	if err != nil || string(published) != strings.Replace(string(during), unsafe, "\n", 1) {
+		t.Fatalf("published .env: %v\n%s", err, published)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal("published .env mode", info, err)
 	}
 }

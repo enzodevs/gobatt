@@ -8,9 +8,10 @@ import re
 import secrets
 import socket
 import subprocess
+import sys
 
 
-def configure(root, env):
+def configure(root, env, disposable=False):
     project = "gobatt-" + hashlib.sha256(os.fsencode(root.resolve())).hexdigest()[:24]
     sockets = []
     try:
@@ -47,6 +48,8 @@ def configure(root, env):
         )
         if "TIKA_PORT=" not in text:
             text += f"TIKA_PORT={ports['TIKA']}\nTIKA_URL=http://127.0.0.1:{ports['TIKA']}\n"
+        if disposable:  # The database goes away with the checkout: skip waiting for the disk.
+            text += "POSTGRES_FSYNC=off\n"
         with open(root / ".env", "x", opener=lambda p, f: os.open(p, f, 0o600)) as out:
             out.write(f"COMPOSE_PROJECT_NAME={project}\n" + text + f"ACCOUNT_EMAIL_KEY={secrets.token_hex(32)}\n")
     finally:
@@ -61,13 +64,13 @@ if __name__ == "__main__":
     cache.mkdir(mode=0o700, exist_ok=True, parents=True)
     with (cache / "ports.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        name = configure(Path.cwd(), os.environ)
+        name = configure(Path.cwd(), os.environ, "--disposable" in sys.argv[1:])
         subprocess.run(
             ["docker", "compose", "--env-file", ".env", "-p", name, "up", "-d"],
             check=True,
             env={
                 k: v
                 for k, v in os.environ.items()
-                if k not in ("COMPOSE_PROJECT_NAME", "POSTGRES_PORT", "TIKA_PORT")
+                if k not in ("COMPOSE_PROJECT_NAME", "POSTGRES_PORT", "POSTGRES_FSYNC", "TIKA_PORT")
             },
         )

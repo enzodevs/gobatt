@@ -1,6 +1,7 @@
 package ratelimit_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sync"
@@ -27,6 +28,7 @@ func TestMain(m *testing.M) {
 // Two limiters stand in for two server instances sharing one database.
 func TestSharedWindow(t *testing.T) {
 	a, b := ratelimit.Limiter{Pool: pool}, ratelimit.Limiter{Pool: pool}
+	ctx := ratelimit.At(t.Context(), time.Now())
 	var allowed atomic.Int32
 	var wg sync.WaitGroup
 	for i := range 20 {
@@ -35,7 +37,7 @@ func TestSharedWindow(t *testing.T) {
 			if i%2 == 1 {
 				l = b
 			}
-			ok, err := l.Allow(t.Context(), "login:alice@example.test", 5, time.Hour)
+			ok, err := l.Allow(ctx, "login:alice@example.test", 5, time.Hour)
 			if err != nil {
 				t.Error(err)
 			}
@@ -48,23 +50,23 @@ func TestSharedWindow(t *testing.T) {
 	if allowed.Load() != 5 {
 		t.Fatalf("allowed %d of 20 concurrent hits, limit 5", allowed.Load())
 	}
-	if ok, err := a.Allow(t.Context(), "login:bob@example.test", 5, time.Hour); err != nil || !ok {
+	if ok, err := a.Allow(ctx, "login:bob@example.test", 5, time.Hour); err != nil || !ok {
 		t.Fatal("a different key shared the window", ok, err)
 	}
-	if err := a.Clear(t.Context(), "login:alice@example.test", "never counted"); err != nil {
+	if err := a.Clear(ctx, "login:alice@example.test", "never counted"); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 6 {
-		if ok, err := b.Allow(t.Context(), "login:alice@example.test", 5, time.Hour); err != nil || ok != (i < 5) {
+		if ok, err := b.Allow(ctx, "login:alice@example.test", 5, time.Hour); err != nil || ok != (i < 5) {
 			t.Fatal("a cleared key still counted", i, ok, err)
 		}
 	}
 	// A hit taken back leaves room for one more; one never counted changes nothing.
-	if err := a.Return(t.Context(), time.Hour, "login:alice@example.test", "never counted"); err != nil {
+	if err := a.Return(ctx, time.Hour, "login:alice@example.test", "never counted"); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 2 {
-		if ok, err := b.Allow(t.Context(), "login:alice@example.test", 5, time.Hour); err != nil || ok != (i == 0) {
+		if ok, err := b.Allow(ctx, "login:alice@example.test", 5, time.Hour); err != nil || ok != (i == 0) {
 			t.Fatal("a hit taken back", i, ok, err)
 		}
 	}
@@ -73,7 +75,7 @@ func TestSharedWindow(t *testing.T) {
 		limit int
 		per   time.Duration
 	}{{"", 1, time.Minute}, {"k", 0, time.Minute}, {"k", 1, time.Millisecond}, {"k", 1, 25 * time.Hour}} {
-		if ok, err := a.Allow(t.Context(), bad.key, bad.limit, bad.per); ok || err == nil {
+		if ok, err := a.Allow(ctx, bad.key, bad.limit, bad.per); ok || err == nil {
 			t.Fatal("invalid limit accepted", bad)
 		}
 	}
@@ -84,10 +86,33 @@ func TestSharedWindow(t *testing.T) {
 	if _, err := pool.Exec(t.Context(), "UPDATE rate_limits SET window_start=window_start-interval '2 days'"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Prune(t.Context()); err != nil {
+	if err := a.Prune(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := a.Allow(t.Context(), "login:alice@example.test", 5, time.Hour); err != nil || !ok {
+	if ok, err := a.Allow(ctx, "login:alice@example.test", 5, time.Hour); err != nil || !ok {
 		t.Fatal("pruned window still counted", ok, err)
 	}
+}
+
+// The window follows the instant of the context, to the second it ends.
+func TestWindowBoundary(t *testing.T) {
+	l := ratelimit.Limiter{Pool: pool}
+	end := time.Now().Truncate(15 * time.Minute).Add(15 * time.Minute)
+	before, after := ratelimit.At(t.Context(), end.Add(-time.Millisecond)), ratelimit.At(t.Context(), end)
+	allow := func(ctx context.Context, want bool) {
+		t.Helper()
+		if ok, err := l.Allow(ctx, "boundary", 1, 15*time.Minute); err != nil || ok != want {
+			t.Fatal("allowed", ok, "want", want, err)
+		}
+	}
+	allow(before, true)
+	allow(before, false)
+	allow(after, true)
+	allow(after, false)
+	// The window that has not begun: Return on the real clock would miss it.
+	if err := l.Return(after, 15*time.Minute, "boundary"); err != nil {
+		t.Fatal(err)
+	}
+	allow(before, false)
+	allow(after, true)
 }

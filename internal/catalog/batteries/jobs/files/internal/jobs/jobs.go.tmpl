@@ -6,6 +6,9 @@
 // the same build. A job already running when its process dies is resumed by
 // the next process that starts with the same executor ID (DBOS__VMID), so give
 // each host a stable ID and restart a lost host's ID once to recover its work.
+//
+// A started worker keeps one connection of the pool to LISTEN, and one worker
+// among all keeps a second one, for the lock of DBOS's background jobs.
 package jobs
 
 import (
@@ -38,6 +41,9 @@ const (
 	// only when a multi-step workflow changes its steps incompatibly, after
 	// draining the old workers (DBOS__APPVERSION overrides it).
 	Version = "1"
+	// minPool is the two connections a worker can keep and one to work with.
+	// With fewer, the server starts and then waits for a connection forever.
+	minPool = 3
 )
 
 type Config struct {
@@ -74,6 +80,9 @@ func New(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) (*Service, e
 	if err != nil {
 		return nil, err
 	}
+	if size := pool.Config().MaxConns; cfg.Enabled && size < minPool {
+		return nil, fmt.Errorf("jobs: a worker needs a pool of at least %d connections and this one has %d: raise pool_max_conns in DATABASE_URL or set WORKER_IN_SERVER=false", minPool, size)
+	}
 	d, err := dbos.NewContext(ctx, dbos.Config{AppName: appName, ApplicationVersion: Version, SystemDBPool: pool, SkipMigrations: true, Logger: log})
 	if err != nil {
 		return nil, err
@@ -99,9 +108,14 @@ func (s *Service) run(ctx dbos.Context, in envelope) (struct{}, error) {
 		dbos.WithStepRetryPredicate(retryable))
 }
 
-// Migrate creates or upgrades the DBOS schema; cmd/migrate runs it.
+// Migrate creates or upgrades the DBOS schema; cmd/migrate runs it. The
+// deadline of ctx, if any, replaces DBOS's own of two minutes.
 func Migrate(ctx context.Context, url string) error {
-	d, err := dbos.NewContext(ctx, dbos.Config{AppName: appName, DatabaseURL: url, Logger: slog.New(slog.DiscardHandler)})
+	cfg := dbos.Config{AppName: appName, DatabaseURL: url, Logger: slog.New(slog.DiscardHandler)}
+	if until, ok := ctx.Deadline(); ok {
+		cfg.SystemDBStartupTimeout = max(time.Until(until), time.Millisecond)
+	}
+	d, err := dbos.NewContext(ctx, cfg)
 	if err != nil {
 		return err
 	}

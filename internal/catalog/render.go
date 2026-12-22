@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/mod/semver"
 )
 
 var (
@@ -180,7 +182,8 @@ func RenderWidth(module, app, id string, order []Battery, width int) (map[string
 	for p, data := range files {
 		files[p] = bytes.ReplaceAll(fill(data, "backend", sections), []byte("example.com/stack"), []byte(module))
 	}
-	if id == Current {
+	// Releases before 2026.12.24 shipped this file unformatted; a merge base is what they shipped.
+	if semver.Compare("v"+id, "v2026.12.24") >= 0 {
 		const server = "cmd/server/batteries_gen.go"
 		files[server], err = format.Source(files[server])
 		if err != nil {

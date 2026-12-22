@@ -18,8 +18,14 @@ export GOWORK=off
 # analyzers break when the system go only switches toolchains through GOTOOLCHAIN.
 root="$(go env GOROOT 2>/dev/null)" && PATH="$root/bin:$PATH"
 fail=0
+# A step lasts from the end of the previous one; extra adds work that ran earlier.
+extra=0
+lap() { local now=${EPOCHREALTIME:-${SECONDS}.000000}; now=${now/[.,]/}; took=$(((now - last) / 1000)); last=$now; }
+last=0; lap
 step() {
-  printf '%s %s %s\n' "$(wc -c < "$GOBATT_GATE_LOG")" "$1" "$2" >> "$GOBATT_GATE_STEPS"
+  lap
+  printf '%s %s %s %s\n' "$(wc -c < "$GOBATT_GATE_LOG")" "$1" "$2" "$((took + extra))" >> "$GOBATT_GATE_STEPS"
+  extra=0
   printf '%-12s %s\n' "$1" "$2"; [ "$2" = pass ] || fail=1; }
 
 if cmp -s "$G/golangci.yml" .golangci.yml; then step drift pass; else
@@ -81,6 +87,7 @@ owned=$(go list ./... | rg -v '/internal/db/sqlc$' | paste -sd, -) || exit 2
 owned=$(go list ./... | paste -sd, -) || exit 2
 # gobatt:end-only
 out="$(go test -race -count=1 -coverpkg="$owned" -coverprofile="$profile" -json ./... 2>&1)"; rc=$?
+lap; testing=$took
 printf '%s\n' "$out" >"$events"
 if policy=$(python3 scripts/test-policy.py "$profile" "$events" 2>&1); then step critical pass; else step critical fail; fi
 echo "$policy"
@@ -88,6 +95,7 @@ pct=$(go tool cover -func="$profile" | awk '/^total:/ {gsub(/%/,"",$3); print $3
 if awk -v pct="$pct" 'BEGIN{exit !(pct >= 50)}'; then step statements pass; else step statements fail; fi
 echo "  owned statement coverage: ${pct:-unavailable}% (minimum 50%)"
 ran="$(jq -Rn '[inputs | fromjson? | select(.Test != null and .Action == "pass")] | length' <<<"$out")"
+extra=$testing
 if [ $rc -eq 0 ] && [ "${ran:-0}" -gt 0 ]; then step test pass
 elif [ $rc -eq 0 ]; then step test fail; echo "  no tests ran: write tests"
 else step test fail; jq -Rr 'fromjson? // {Output: (. + "\n")} | select(.Output != null) | .Output' <<<"$out" | rg -v '^=== (RUN|PAUSE|CONT)'; fi

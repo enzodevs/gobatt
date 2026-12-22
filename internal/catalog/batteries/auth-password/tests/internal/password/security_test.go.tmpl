@@ -68,14 +68,14 @@ func newWorldOn(t *testing.T, pool *pgxpool.Pool) *world {
 	passwords.Register(api)
 	w := &world{accounts: accounts, passwords: passwords, queue: queue.DBOS, mailDir: filepath.Join(t.TempDir(), "mail")}
 	// The product recognizes one host; its middleware vouches for that one only.
-	w.handler = accounts.Handler(mux, func(next http.Handler) http.Handler {
+	w.handler = frozen(accounts.Handler(mux, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 			if r.Host == "school.example" {
 				r = r.WithContext(httpx.WithOrigin(r.Context(), "https://school.example"))
 			}
 			next.ServeHTTP(rw, r)
 		})
-	}, slog.New(slog.DiscardHandler))
+	}, slog.New(slog.DiscardHandler)))
 	mailer, err := mail.New(mail.Config{Profile: "local", MailDir: w.mailDir}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)

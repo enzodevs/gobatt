@@ -2,6 +2,7 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -334,7 +335,7 @@ func withServices(ctx context.Context, dir string, run func() error) (err error)
 		_, e := command(cleanup, dir, "docker", "compose", "-p", project, "down", "--volumes")
 		err = errors.Join(err, e)
 	}()
-	if _, err := command(ctx, dir, "python3", "scripts/local-services.py"); err != nil {
+	if _, err := command(ctx, dir, "python3", "scripts/local-services.py", "--disposable"); err != nil {
 		return err
 	}
 	started = true
@@ -461,6 +462,9 @@ func NewWithWidth(ctx context.Context, target, mod string, names []string, width
 		return "", err
 	}
 	phase(ctx, "Publishing scaffold")
+	if err := keepDatabase(stage); err != nil {
+		return "", err
+	}
 	if env == nil {
 		head, err = scaffoldCommit(ctx, stage, false)
 		if err != nil {
@@ -481,6 +485,21 @@ func NewWithWidth(ctx context.Context, target, mod string, names []string, width
 		return scaffoldCommit(ctx, dest, true)
 	}
 	return head, nil
+}
+
+// keepDatabase makes the database safe again after the gate: the stage and its
+// .env become the user's project, and only the gate's own data was disposable.
+func keepDatabase(stage string) (err error) {
+	root, err := os.OpenRoot(stage)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	data, err := root.ReadFile(".env")
+	if err != nil {
+		return err
+	}
+	return root.WriteFile(".env", bytes.ReplaceAll(data, []byte("\nPOSTGRES_FSYNC=off\n"), []byte("\n")), 0o600)
 }
 
 func scaffoldCommit(ctx context.Context, dir string, published bool) (string, error) {

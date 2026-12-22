@@ -1,6 +1,6 @@
 # Scale Postgres connections: PgBouncer and a read replica
 
-Each server instance opens one pgx pool (pgxpool default: the larger of 4 and the CPU count), so instances × pool size must stay under Postgres `max_connections`. Cap each pool with `pool_max_conns` in the URL first; add PgBouncer only when that budget still runs out.
+Each server instance opens one pgx pool (the CPU count, and at least 10), so instances × pool size must stay under Postgres `max_connections`. Cap each pool with `pool_max_conns` in the URL first, at 3 or more where the job worker runs (it keeps up to two connections, and the server refuses to start with fewer than 3); add PgBouncer only when that budget still runs out.
 
 ## PgBouncer in transaction mode
 

@@ -35,7 +35,7 @@ Recorded with gobatt 0.1, whose catalog still had `chat` and `rag`. Each verdict
 
 <img align="right" src="brand/mascot-2.png" width="84" alt="">
 
-Use Go **1.27.5**, Git, a running Docker engine with Compose v5, sqlc, golangci-lint, govulncheck, Node with pnpm, Python 3, jq and ripgrep. The generated gate builds its pinned NilAway analyzer. CI’s host-tool installer takes its versions from the lockset. [Tool installer](scripts/install-tools.sh) · [CI setup](.github/workflows/ci.yml)
+Use Go **1.27.5**, Git, a running Docker Engine 25 or newer with Compose v5, sqlc, golangci-lint, govulncheck, Node with pnpm, Python 3, jq and ripgrep. The generated gate builds its pinned NilAway analyzer. CI’s host-tool installer takes its versions from the lockset. [Tool installer](scripts/install-tools.sh) · [CI setup](.github/workflows/ci.yml)
 
 Install the CLI:
 
@@ -75,7 +75,7 @@ Keep the checkout and tool setup steps, the service and package installation, `g
 
 | What was exercised | What the repository records |
 | --- | --- |
-| Battery combinations | Lockset 2026.12.24 covers **core alone**, **retrieval with and without vector**, and **all 17 code batteries together**. [Recorded matrix](internal/catalog/locksets/2026.12.24.json) |
+| Battery combinations | Lockset 2026.12.25 covers **core alone**, **retrieval with and without vector**, and **all 17 code batteries together**. [Recorded matrix](internal/catalog/locksets/2026.12.25.json) |
 | Planted defects (0.1) | The harness requires rejection of **15 defects**. Ten alter battery behavior and must fail their named regression test and the gate. Five exercise NilAway, a missing sealed-interface case, `musttag`, `nilnil` and `recvcheck`. Examples include a corrupted chat replay and a RAG citation shifted by one page. The 0.1.7 release ran this harness. It is heavy, so it runs by hand outside the repository. [Acceptance harness at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/acceptance.py) |
 | Database compatibility (0.1) | **PostgreSQL 18.7 and 19.0** both passed the then job-queue schema, pgvector distance and PostGIS intersection checks on Linux amd64. The current lockset ships 19.0. [Matrix and versions](docs/decisions/0002-postgres.md) |
 | Fresh agent (0.1) | The project reports a pass after **three rounds**. Using only the generated guidance, the agent had to build workspace-scoped bookmark search, prove isolation for identical titles, and justify an off-catalog phone library. Evaluation combines the gate with a human review of the query and tests. [Task and evaluation at v0.1.9](https://github.com/enzodevs/gobatt/blob/v0.1.9/tests/validator.md) |
@@ -122,7 +122,7 @@ gobatt gate      # writes the lint config, the gate scripts, gobatt.toml and a n
 gobatt check     # 11 steps: no Compose, generated contracts or API smoke test
 ```
 
-It needs Go, golangci-lint, govulncheck, Python 3, jq and ripgrep: no Docker, database or Node. The gate runs with a clean environment, so `GOFLAGS` or `GOVULNDB` in your shell cannot change its verdict. The rules are the backend's, minus the two that name its HTTP packages. The whole gate applies from the first run: a skipped test fails, a file outside the build fails (a file for another operating system counts) and half of the statements must be covered, counting every test together: a suite of integration tests alone can pass. `gobatt gate` refuses to replace a `.golangci.yml` or script that is yours and commits nothing. After a new gobatt release, run it again to refresh the gate; `gobatt doctor` names a linter on your PATH that is not the pinned one. In CI, install gobatt at this release and the pinned tools, then run `gobatt check`: it verifies the gate files before it runs them, which `scripts/check.sh` alone does not.
+It needs Go, golangci-lint, govulncheck, Python 3, jq and ripgrep: no Docker, database or Node. The gate runs with a clean environment, so `GOFLAGS` or `GOVULNDB` in your shell cannot change its verdict. It compiles with `-trimpath`: a test that finds its files with `runtime.Caller` must open them relative to its package instead. The rules are the backend's, minus the two that name its HTTP packages. The whole gate applies from the first run: a skipped test fails, a file outside the build fails (a file for another operating system counts) and half of the statements must be covered, counting every test together: a suite of integration tests alone can pass. `gobatt gate` refuses to replace a `.golangci.yml` or script that is yours and commits nothing. After a new gobatt release, run it again to refresh the gate; `gobatt doctor` names a linter on your PATH that is not the pinned one. In CI, install gobatt at this release and the pinned tools, then run `gobatt check`: it verifies the gate files before it runs them, which `scripts/check.sh` alone does not.
 
 ## 🧩 How it stays yours
 

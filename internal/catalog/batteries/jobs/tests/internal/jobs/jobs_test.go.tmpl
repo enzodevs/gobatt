@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -183,6 +184,71 @@ func TestWorkerConfiguration(t *testing.T) {
 	t.Setenv("WORKER_IN_SERVER", "invalid")
 	if _, err := jobs.Load(); err == nil {
 		t.Fatal("invalid worker configuration accepted")
+	}
+}
+
+// A worker keeps two connections. A pool of two would start and then hang the
+// whole server, so New refuses it; with one more, jobs run.
+func TestWorkerNeedsRoomInThePool(t *testing.T) {
+	open := func(size int32) *pgxpool.Pool {
+		t.Helper()
+		cfg := database.Config()
+		cfg.MaxConns, cfg.MinConns = size, 0
+		pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	small := open(2)
+	t.Setenv("WORKER_IN_SERVER", "true")
+	if _, err := jobs.New(t.Context(), small, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "pool_max_conns") {
+		t.Fatal("a worker accepted a pool of 2 connections:", err)
+	}
+	t.Setenv("WORKER_IN_SERVER", "false")
+	if _, err := jobs.New(t.Context(), small, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal("a server without the worker keeps no connection:", err)
+	}
+	t.Setenv("WORKER_IN_SERVER", "true")
+	pool := open(3)
+	s, err := jobs.New(t.Context(), pool, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := make(chan struct{}, 1)
+	if err := jobs.Register(s, "tight", func(ctx context.Context, _ note) error {
+		if err := pool.Ping(ctx); err != nil {
+			return err
+		}
+		ran <- struct{}{}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Stop(10 * time.Second); err != nil {
+			t.Error(err)
+		}
+	})
+	// Both connections are taken before the job is enqueued.
+	for deadline := time.Now().Add(20 * time.Second); pool.Stat().AcquiredConns() < 2; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the worker did not take its connections")
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return jobs.EnqueueTx(s, tx, "tight", note{}, "tight-1") }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ran:
+	case <-ctx.Done():
+		t.Fatal("the job did not run in a pool of 3")
 	}
 }
 

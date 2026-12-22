@@ -20,4 +20,6 @@ Rolling deploys: old and new instances share one queue, so an old one can take a
 
 Set `JOB_CONCURRENCY` (per process, 1–1000, default 4) and `WORKER_IN_SERVER=false` on web-only processes. With several hosts, give each a stable `DBOS__VMID`; work in flight on a host that is gone for good resumes when a process starts once with that host's ID.
 
+A worker keeps one connection of the pool for as long as it runs, and one worker among all keeps a second. The rest serve the jobs and the HTTP requests: when `JOB_CONCURRENCY` goes up and jobs hold transactions, raise `pool_max_conns` in `DATABASE_URL` with it (default: the CPU count, at least 10; minimum with a worker: 3). In a test that starts several services on one pool, count one connection for each and one more for all.
+
 Test a rolled-back transaction (no run), a duplicate id (one run) and a permanent failure (no retry). Finish with `gobatt check`.

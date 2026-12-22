@@ -3,6 +3,15 @@ services:
   postgres:
     init: true  # Reap orphaned probes outside the PostgreSQL postmaster.
     image: @@postgres@@
+    # POSTGRES_FSYNC=off trades safety after a power cut for speed on a busy disk.
+    command:
+      - postgres
+      - -c
+      - fsync=${POSTGRES_FSYNC:-on}
+      - -c
+      - synchronous_commit=${POSTGRES_FSYNC:-on}
+      - -c
+      - full_page_writes=${POSTGRES_FSYNC:-on}
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
@@ -22,5 +31,8 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
+      # Until the first success, probe often: start_interval counts only in start_period.
+      start_period: 30s
+      start_interval: 200ms
 volumes:
   pg@@pgmajor@@:

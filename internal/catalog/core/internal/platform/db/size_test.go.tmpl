@@ -1,0 +1,17 @@
+package db
+
+import "testing"
+
+// The size pgxpool gives a machine does not depend on the one that runs the
+// tests here: 4 is its default up to four CPUs.
+func TestPoolFloor(t *testing.T) {
+	for _, c := range []struct {
+		parsed int32
+		set    bool
+		want   int32
+	}{{4, false, 10}, {16, false, 16}, {4, true, 4}} {
+		if got := poolSize(c.parsed, c.set); got != c.want {
+			t.Errorf("poolSize(%d, %t) = %d, want %d", c.parsed, c.set, got, c.want)
+		}
+	}
+}

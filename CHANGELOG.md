@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.3
+
+Connections for the job worker on small machines, and tests that depend on neither the clock nor the load. Lockset 2026.12.25 keeps the Go modules, tools and images from 0.8.2. No migration is needed.
+
+- **Fixed:** the tests of `jobs` could hang until the ten-minute timeout on a machine with four CPUs or fewer. pgxpool gives such a machine 4 connections, and DBOS keeps one for each started instance plus one for the instance that runs its background jobs: the three instances of `TestScheduleAcrossInstances` took all four.
+- **Changed:** `db.Open` opens a pool of at least 10 connections (before, the CPU count and at least 4) unless the URL sets `pool_max_conns`. Connections open on demand. If you run many server instances on small machines, check instances × 10 against the `max_connections` of Postgres, or set `pool_max_conns`.
+- **Changed, `jobs`:** a server with `WORKER_IN_SERVER=true` and a pool under 3 refuses to start and says why. Before, `pool_max_conns=2` started and then every request and job waited forever. A server without the worker accepts any size.
+- **Fixed:** tests that count up to a rate limit failed when a window ended in the middle: `TestAccountLifecycle` around every quarter of an hour. `ratelimit.At(ctx, now)` gives a test the instant its limits read, for `Allow`, `AllowIn` and `Return`; the tests of `auth-password` and `auth-code` use it. If a test of yours expects a 429, wrap its handler the same way. The server still reads the clock of the database.
+- **Fixed:** on an overloaded machine every package could fail at once with `system database startup timed out after 2m0s`. The real bound was one minute in `internal/testdb` for creating and migrating the database, work that each package repeats. It is now five minutes, and the error says how long it took. A server that is down or refuses the credentials still fails at once. `jobs.Migrate` follows the deadline of its context instead of DBOS's two minutes; `cmd/migrate` sets none and keeps those.
+- **Changed:** the gate prints the seconds each step took. The database is ready sooner: it is probed every 200 ms while it starts, not every 2 s. This needs Docker Engine 25 or newer.
+- **Changed:** while `new`, `add`, `remove` and `upgrade` run their gate, and in the generated CI, the database is one that goes away and does not wait for the disk (`POSTGRES_FSYNC=off`), which matters when several gates share one. `new` takes the line out of `.env` before it publishes the project, so your own database keeps its safety; set it yourself if you can lose the data. In a CI workflow you copied, add `--disposable` to `scripts/local-services.py`.
+- **Changed:** the gate and `scripts/gen.sh` compile with `-trimpath`, so every checkout of a project shares one set of entries in the Go build cache. Before, each directory added its own copy of every package, and the generated-code step, which works in a new temporary directory, added one on each run. The gate sets `GOFLAGS` itself: neither your shell nor `go env -w` reaches it, where `-skip` could hide a failing test. Code that finds its files with `runtime.Caller` gets an import path instead of a directory under this flag: a test already runs in the directory of its package, so open `testdata/...` directly. Old entries leave the cache on their own after some days without use.
+- A `pool_max_conns` you added to `internal/testdb/testdb.go` for this can go; it does no harm if it stays.
+
 ## 0.8.2
 
 A gobatt project can live in a subdirectory of a larger Git repository. Lockset 2026.12.24 keeps the Go modules, tools and images from 0.8.1. No migration is needed.

@@ -22,6 +22,7 @@ import (
 	"example.com/stack/internal/logincode"
 	"example.com/stack/internal/platform/httpx"
 	"example.com/stack/internal/platform/mail"
+	"example.com/stack/internal/platform/ratelimit"
 	"example.com/stack/internal/testdb"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -31,6 +32,16 @@ import (
 )
 
 var pool *pgxpool.Pool
+
+// started is the instant every rate limit in these tests reads: windows start
+// on the clock, and a real one would end in the middle of a test now and then.
+var started = time.Now()
+
+func frozen(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(ratelimit.At(r.Context(), started)))
+	})
+}
 
 func TestMain(m *testing.M) {
 	code, err := testdb.Run(func(p *pgxpool.Pool) int { pool = p; return m.Run() })
@@ -79,7 +90,7 @@ func newWorld(t *testing.T, limits logincode.Limits) *world {
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	accounts.Register(api)
 	codes.Register(api)
-	w.handler = accounts.Handler(mux, nil, slog.New(slog.DiscardHandler))
+	w.handler = frozen(accounts.Handler(mux, nil, slog.New(slog.DiscardHandler)))
 	return w
 }
 

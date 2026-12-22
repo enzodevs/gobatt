@@ -495,3 +495,197 @@ func TestPostgresReadiness(t *testing.T) {
 		t.Fatal("prior release lost its original health check")
 	}
 }
+
+// 0.8.2 shipped formatted wiring, so its merge base stays formatted after the
+// release that follows it.
+func TestArchivedServerKeepsItsFormat(t *testing.T) {
+	files, err := Render("example.test/api", "API", "2026.12.24", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := files["cmd/server/batteries_gen.go"]
+	if formatted, err := format.Source(src); err != nil || !bytes.Equal(src, formatted) {
+		t.Fatal("0.8.2 wiring lost its formatting", err)
+	}
+}
+
+// A job worker keeps two connections of the pool, so a small one is refused.
+func TestPoolRoom(t *testing.T) {
+	entries, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := Resolve(entries, []string{"jobs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Render("example.test/api", "API", Current, order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(files["internal/platform/db/db.go"], []byte("poolSize(cfg.MaxConns, set)")) || !bytes.Contains(files["internal/jobs/jobs.go"], []byte("size < minPool")) {
+		t.Fatal("the pool lost its floor or the worker its check")
+	}
+	prior, err := Render("example.test/api", "API", "2026.12.24", order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(prior["internal/platform/db/db.go"], []byte("minPool")) {
+		t.Fatal("0.8.2 lost its archived pool")
+	}
+}
+
+// The race tests run before two smaller steps are reported: their time belongs
+// to the step named test, not to the first one printed after them.
+func TestGateTimesItsSteps(t *testing.T) {
+	files, err := Render("example.test/app", "app", Current, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, functions, found := strings.Cut(string(files["scripts/gate-check.sh"]), "\nfail=0\n")
+	functions, _, ended := strings.Cut(functions, "\n\n")
+	if !found || !ended {
+		t.Fatal("the gate no longer declares its steps first")
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "scripts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stub := "fail=0\n" + functions + "\nstep drift pass\nsleep 0.4\nlap; testing=$took\nstep critical pass\nextra=$testing\nstep test pass\nstep vuln \"$1\"\nexit $fail\n"
+	for name, data := range map[string][]byte{"gate-check.sh": []byte(stub), "gate-report.py": files["scripts/gate-report.py"]} {
+		if err := os.WriteFile(filepath.Join(dir, "scripts", name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TMPDIR", dir)
+	for status, want := range map[string]string{"pass": "check: pass (4 steps, 0 failed)", "fail": "check: fail (4 steps, 1 failed)"} {
+		cmd := exec.CommandContext(t.Context(), "python3", "scripts/gate-report.py", status)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		var drift, critical, test, vuln float64
+		_, times, _ := strings.Cut(string(out), "seconds: ")
+		if _, scan := fmt.Sscanf(times, "drift %f, critical %f, test %f, vuln %f", &drift, &critical, &test, &vuln); scan != nil || (err == nil) != (status == "pass") || !strings.Contains(string(out), want) {
+			t.Fatalf("%s: %v %v\n%s", status, scan, err, out)
+		}
+		if test < 0.4 || critical >= test {
+			t.Fatalf("the tests' time went to another step:\n%s", out)
+		}
+	}
+}
+
+// Only a checkout that goes away gives up the safety of its database.
+func TestDisposableDatabase(t *testing.T) {
+	files, err := Render("example.test/app", "app", Current, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []string{"fsync", "synchronous_commit", "full_page_writes"} {
+		if !strings.Contains(string(files["compose.yaml"]), "- "+setting+"=${POSTGRES_FSYNC:-on}\n") {
+			t.Error("not safe by default:", setting)
+		}
+	}
+	if !strings.Contains(string(files["scripts/gate-env.py"]), " POSTGRES_FSYNC ") {
+		t.Error("the gate would restart the database with other settings")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("HOME", t.TempDir())
+	if err := os.Mkdir(filepath.Join(os.Getenv("HOME"), ".cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{nil, {"--disposable"}} {
+		dir := t.TempDir()
+		for _, name := range []string{".env.example", "scripts/local-services.py"} {
+			if err := os.WriteFile(filepath.Join(dir, path.Base(name)), files[name], 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.CommandContext(t.Context(), "python3", append([]string{"local-services.py"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		env, err := os.ReadFile(filepath.Join(dir, ".env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(env), "\nPOSTGRES_FSYNC=off\n"); got != (args != nil) {
+			t.Fatalf("%v: database without fsync = %v", args, got)
+		}
+	}
+}
+
+// Two copies of a project in different directories must compile to the same
+// entries of the build cache, whatever flags the host carries: every checkout
+// of an agent once added its own copy of each package.
+func TestGateSharesTheBuildCache(t *testing.T) {
+	backend, err := Render("example.test/app", "app", Current, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, err := RenderGate(Current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The gate reads HOME, and with it the flags of `go env -w`.
+	cache, err := exec.CommandContext(t.Context(), "go", "env", "GOCACHE").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOCACHE", strings.TrimSpace(string(cache)))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	settings := filepath.Join(os.Getenv("HOME"), ".config", "go")
+	if err := os.MkdirAll(settings, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settings, "env"), []byte("GOFLAGS=-skip=TestBroken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOFLAGS", "-skip=TestBroken")
+	module := map[string][]byte{
+		"go.mod":       []byte("module example.test/app\n\ngo 1.27\n"),
+		"app.go":       []byte("package app\n\nfunc One() int { return 1 }\n"),
+		"app_test.go":  []byte("package app\n\nimport \"testing\"\n\nfunc TestBroken(t *testing.T) { t.Fatal(One()) }\n"),
+		".env.example": nil, ".env": nil,
+	}
+	for name, script := range map[string][]byte{"backend": backend["scripts/gate-env.py"], "gate": gate["scripts/gate-env.py"]} {
+		run := func(dir string, args ...string) (string, error) {
+			cmd := exec.CommandContext(t.Context(), "python3", append([]string{"-I", "gate-env.py"}, args...)...)
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		var entries [2]string
+		for i := range entries {
+			dir := t.TempDir()
+			for file, data := range module {
+				if err := os.WriteFile(filepath.Join(dir, file), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "gate-env.py"), script, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// BuildID names the action and its content; Export is the file in the cache.
+			for _, mode := range []string{"-test", "-cover"} { // go list does not take both
+				out, err := run(dir, "go", "list", "-export", "-race", mode, "-f", "{{if .Export}}{{if not .Standard}}{{.ImportPath}} {{.BuildID}} {{.Export}}{{end}}{{end}}", "./...")
+				if err != nil {
+					t.Fatalf("%s: %v\n%s", name, err, out)
+				}
+				entries[i] += out
+			}
+			if i == 0 {
+				if out, err := run(dir, "go", "test", "./..."); err == nil {
+					t.Fatalf("%s: a flag of the host hid a failing test:\n%s", name, out)
+				}
+			}
+		}
+		if strings.Count(entries[0], "-d\n") != 4 || entries[0] != entries[1] {
+			t.Errorf("%s: two directories, two sets of cache entries:\n%s\n%s", name, entries[0], entries[1])
+		}
+	}
+}

@@ -18,6 +18,23 @@ const MaxWindow = 24 * time.Hour
 
 type Limiter struct{ Pool *pgxpool.Pool }
 
+type clock struct{}
+
+// At makes the limits counted under ctx read now instead of the database's
+// clock. It is for tests: windows start on the clock, so a test that counts up
+// to a limit at 12:14:59 would otherwise get a new window halfway through.
+func At(ctx context.Context, now time.Time) context.Context {
+	return context.WithValue(ctx, clock{}, now)
+}
+
+// instant is what At set, or nil for the database's clock.
+func instant(ctx context.Context) *time.Time {
+	if now, ok := ctx.Value(clock{}).(time.Time); ok {
+		return &now
+	}
+	return nil
+}
+
 // Allow records one hit for key in the current fixed window of length per and
 // reports whether the window still holds at most limit hits. Keys are stored
 // as SHA-256 digests, so an email address can be part of a key. Windows start
@@ -39,9 +56,9 @@ func AllowIn(ctx context.Context, db interface {
 	digest := sha256.Sum256([]byte(key))
 	var hits int
 	err := db.QueryRow(ctx, `INSERT INTO rate_limits(key,window_start,hits)
-VALUES($1,date_bin(make_interval(secs=>$2),now(),'2000-01-01'),1)
+VALUES($1,date_bin(make_interval(secs=>$2),coalesce($4::timestamptz,now()),'2000-01-01'),1)
 ON CONFLICT(key,window_start) DO UPDATE SET hits=rate_limits.hits+1 WHERE rate_limits.hits<$3
-RETURNING hits`, digest[:], per.Seconds(), limit).Scan(&hits)
+RETURNING hits`, digest[:], per.Seconds(), limit, instant(ctx)).Scan(&hits)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -52,7 +69,7 @@ RETURNING hits`, digest[:], per.Seconds(), limit).Scan(&hits)
 // window, for an attempt the limit turned out not to be about.
 func (l Limiter) Return(ctx context.Context, per time.Duration, keys ...string) error {
 	_, err := l.Pool.Exec(ctx, `UPDATE rate_limits SET hits=hits-1
-WHERE key = ANY($1) AND window_start=date_bin(make_interval(secs=>$2),now(),'2000-01-01') AND hits>0`, digests(keys), per.Seconds())
+WHERE key = ANY($1) AND window_start=date_bin(make_interval(secs=>$2),coalesce($3::timestamptz,now()),'2000-01-01') AND hits>0`, digests(keys), per.Seconds(), instant(ctx))
 	return err
 }
 
